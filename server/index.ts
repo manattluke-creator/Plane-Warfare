@@ -1,13 +1,16 @@
 /**
  * Plane Warfare multiplayer server: a single small Node process (HTTP health check + WebSockets).
- * Runs TypeScript directly (`node server/index.ts`, Node >= 22.18). No secrets are required;
- * configuration comes from optional environment variables only.
+ * Runs TypeScript directly (`node server/index.ts`, Node >= 22.18). Configuration comes from
+ * environment variables only; PROFILE_SECRET (never committed) signs players' saved progress.
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { AIRCRAFT } from '../src/shared/aircraft.ts';
-import { PROTOCOL_VERSION, sanitizeName, type GameMode, type ServerMessage } from '../src/shared/protocol.ts';
+import { AIRCRAFT, UPGRADE_CATS, UPGRADE_MAX, cleanLevels, upgradeCost } from '../src/shared/aircraft.ts';
+import {
+  PROTOCOL_VERSION, sanitizeName,
+  type GameMode, type PlayerStats, type RewardReason, type ServerMessage,
+} from '../src/shared/protocol.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -22,6 +25,95 @@ interface Client {
   ws: WebSocket; name: string; aircraft: number;
   room: GameRoom | null; pid: number;
   msgs: number; alive: boolean;
+  profile: Profile | null; dirty: boolean;
+}
+
+// ---- progression ------------------------------------------------------------------------------
+// Players have no accounts. The server owns each profile and hands the browser a signed copy to
+// keep; on the next visit the browser presents it and the signature proves it is unmodified.
+// Nothing is written to this server's (temporary) disk and no database is needed.
+
+interface Profile { id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats }
+
+const START_COINS = 200;
+const PERSIST = !!process.env.PROFILE_SECRET;
+const SECRET = process.env.PROFILE_SECRET || randomBytes(32).toString('hex');
+if (!PERSIST) console.warn('PROFILE_SECRET is not set: saved progress will not survive a server restart.');
+/** Latest known state of profiles seen since start-up; stops an older save being replayed while awake. */
+const profiles = new Map<string, Profile>();
+
+const mac = (body: string): Buffer => createHmac('sha256', SECRET).update(body).digest();
+const whole = (v: unknown, max: number): number => Math.min(max, Math.max(0, Math.floor(Number(v) || 0)));
+
+function signProfile(p: Profile): string {
+  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, n: p.n, c: p.coins, u: p.up, s: p.stats })).toString('base64url');
+  return `${body}.${mac(body).toString('base64url')}`;
+}
+
+function readSave(save: unknown): Profile | null {
+  if (typeof save !== 'string' || save.length > 1800) return null;
+  const [body, sig] = save.split('.');
+  if (!body || !sig) return null;
+  const given = Buffer.from(sig, 'base64url'), want = mac(body);
+  if (given.length !== want.length || !timingSafeEqual(given, want)) return null;
+  try {
+    const d = JSON.parse(Buffer.from(body, 'base64url').toString()) as Record<string, unknown>;
+    if (d.v !== 1 || typeof d.id !== 'string') return null;
+    const u = (d.u ?? {}) as Record<string, unknown>, st = (d.s ?? {}) as Record<string, unknown>;
+    const up: Record<string, number[]> = {};
+    for (const a of AIRCRAFT) if (u[a.key]) up[a.key] = cleanLevels(u[a.key]);
+    return {
+      id: d.id.slice(0, 32), n: whole(d.n, 1e9), coins: whole(d.c, 1e7), up,
+      stats: {
+        kills: whole(st.kills, 1e7), deaths: whole(st.deaths, 1e7), assists: whole(st.assists, 1e7), targets: whole(st.targets, 1e7),
+        wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned: whole(st.earned, 1e9),
+      },
+    };
+  } catch { return null; }
+}
+
+function loadProfile(save: unknown): Profile {
+  let p = readSave(save);
+  if (p) {
+    const known = profiles.get(p.id);
+    if (known && known.n >= p.n) return known;
+  } else {
+    p = { id: randomBytes(12).toString('base64url'), n: 0, coins: START_COINS, up: {}, stats: { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 } };
+  }
+  if (profiles.size > 20_000) profiles.clear();
+  profiles.set(p.id, p);
+  return p;
+}
+
+function sendProfile(c: Client): void {
+  const p = c.profile;
+  if (!p) return;
+  c.dirty = false;
+  send(c, { t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: signProfile(p), persist: PERSIST });
+}
+
+const STAT: Partial<Record<RewardReason, keyof PlayerStats>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
+
+function reward(c: Client | undefined, coins: number, why: RewardReason): void {
+  const p = c?.profile;
+  if (!c || !p) return;
+  p.n++;
+  p.coins = Math.min(1e7, p.coins + coins);
+  p.stats.earned += coins;
+  const stat = STAT[why];
+  if (stat) p.stats[stat]++;
+  c.dirty = true;
+}
+
+function buy(c: Client, aircraft: unknown, cat: unknown): void {
+  const p = c.profile, def = AIRCRAFT[Number(aircraft)], i = Number(cat);
+  if (!p || !def || !Number.isInteger(i) || i < 0 || i >= UPGRADE_CATS.length) return;
+  const levels = (p.up[def.key] ??= cleanLevels(null));
+  const cost = upgradeCost(levels[i]);
+  if (levels[i] >= UPGRADE_MAX) { send(c, { t: 'error', msg: 'That upgrade is already at its maximum level.' }); return; }
+  if (p.coins < cost) { send(c, { t: 'error', msg: 'Not enough coins for that upgrade.' }); return; }
+  p.coins -= cost; levels[i]++; p.n++;
+  sendProfile(c);
 }
 
 const clients = new Set<Client>();
@@ -47,7 +139,10 @@ function makeCode(): string {
 function createRoom(mode: GameMode, name: string, isPublic: boolean): GameRoom | null {
   if (rooms.size >= MAX_ROOMS) return null;
   const list = new Map<number, Client>();
-  const room = new GameRoom({ code: makeCode(), name, mode, isPublic }, (pid, msg) => {
+  const room = new GameRoom({
+    code: makeCode(), name, mode, isPublic,
+    onReward: (pid, coins, why) => reward(list.get(pid), coins, why),
+  }, (pid, msg) => {
     const c = list.get(pid);
     if (c && c.ws.readyState === c.ws.OPEN) c.ws.send(msg);
   });
@@ -59,6 +154,7 @@ function createRoom(mode: GameMode, name: string, isPublic: boolean): GameRoom |
 function attach(c: Client, room: GameRoom, pid: number, token: string): void {
   c.room = room; c.pid = pid;
   members.get(room)!.set(pid, c);
+  room.setUpgrades(pid, c.profile?.up ?? null);
   emptySince.delete(room);
   send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic });
 }
@@ -118,6 +214,8 @@ function onText(c: Client, text: string): void {
       c.name = sanitizeName(m.name);
       c.aircraft = AIRCRAFT[Number(m.aircraft)] ? Number(m.aircraft) : 0;
       send(c, { t: 'hello', v: PROTOCOL_VERSION });
+      c.profile = loadProfile(m.save);
+      sendProfile(c);
       break;
     case 'list':
       send(c, { t: 'rooms', rooms: [...rooms.values()].filter((r) => r.isPublic).map((r) => r.info()) });
@@ -138,7 +236,11 @@ function onText(c: Client, text: string): void {
       break;
     }
     case 'resume':
+      if (!c.profile) c.profile = loadProfile(m.save);
       resume(c, m.token);
+      break;
+    case 'buy':
+      buy(c, m.a, m.cat);
       break;
     case 'leave':
       leaveRoom(c, false);
@@ -173,7 +275,7 @@ const http = createServer((req, res) => {
     let players = 0;
     for (const r of rooms.values()) players += r.humanCount();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, game: 'plane-warfare', v: PROTOCOL_VERSION, rooms: rooms.size, players }));
+    res.end(JSON.stringify({ ok: true, game: 'plane-warfare', v: PROTOCOL_VERSION, rooms: rooms.size, players, persist: PERSIST }));
   } else {
     res.writeHead(404);
     res.end();
@@ -187,7 +289,7 @@ const wss = new WebSocketServer({
 
 wss.on('connection', (ws) => {
   if (clients.size >= MAX_CLIENTS) { ws.close(1013, 'Server full'); return; }
-  const c: Client = { ws, name: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true };
+  const c: Client = { ws, name: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, profile: null, dirty: false };
   clients.add(c);
   ws.on('message', (data, isBinary) => onMessage(c, data, isBinary));
   ws.on('pong', () => { c.alive = true; });
@@ -208,7 +310,7 @@ setInterval(() => {
   if (steps === 4) acc = 0;
 }, 5);
 
-setInterval(() => { for (const c of clients) c.msgs = 0; }, 1000);
+setInterval(() => { for (const c of clients) { c.msgs = 0; if (c.dirty) sendProfile(c); } }, 1000);
 
 setInterval(() => {
   const now = Date.now();

@@ -10,10 +10,11 @@ import { aircraftDef } from '../src/shared/aircraft.ts';
 import { createFlightState, steerToward, type FlightInput } from '../src/shared/flight.ts';
 import {
   BTN_FIRE, BTN_MISSILE, NO_TARGET, PROTOCOL_VERSION, RF_OFFLINE, decodeSnapshot, encodeInput, quantizeInput,
-  type GameEvent, type InputPacket, type MatchInfo, type RosterRow, type RoomInfo, type ServerMessage, type Snapshot,
+  type GameEvent, type InputPacket, type MatchInfo, type ProfileMessage, type RosterRow, type RoomInfo, type ServerMessage, type Snapshot,
 } from '../src/shared/protocol.ts';
 import { MAX_PLAYERS } from '../src/shared/room.ts';
-import { BULLET_SPEED } from '../src/shared/weapons.ts';
+import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
+import { upgradeCost } from '../src/shared/aircraft.ts';
 
 const PORT = 20000 + Math.floor(Math.random() * 20000);
 const HTTP = `http://127.0.0.1:${PORT}`, WS = `ws://127.0.0.1:${PORT}/ws`;
@@ -22,7 +23,7 @@ let server: ChildProcess;
 const bots: Bot[] = [];
 
 before(async () => {
-  server = spawn(process.execPath, ['server/index.ts'], { env: { ...process.env, PORT: String(PORT) }, stdio: 'ignore' });
+  server = spawn(process.execPath, ['server/index.ts'], { env: { ...process.env, PORT: String(PORT), PROFILE_SECRET: 'test-only-secret' }, stdio: 'ignore' });
   for (let i = 0; i < 50; i++) {
     try { if ((await fetch(`${HTTP}/health`)).ok) return; } catch { /* not listening yet */ }
     await sleep(100);
@@ -39,6 +40,8 @@ class Bot {
   id = -1; token = ''; code = '';
   roster: RosterRow[] = []; match: MatchInfo | null = null; snap: Snapshot | null = null;
   events: GameEvent[] = []; snaps = 0; bytes = 0; closed = false;
+  /** Latest server-owned progression, and the signed save to present next time. */
+  profile: ProfileMessage | null = null; save = '';
   private seq = 0;
   private waiters: { ok: (m: ServerMessage) => void; types: string[] }[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -64,12 +67,15 @@ class Bot {
       else if (m.t === 'roster') this.roster = m.p;
       else if (m.t === 'match') this.match = m;
       else if (m.t === 'ev') this.events.push(...m.e);
+      else if (m.t === 'profile') { this.profile = m; this.save = m.save; }
       const i = this.waiters.findIndex((w) => w.types.includes(m.t));
       if (i >= 0) this.waiters.splice(i, 1)[0].ok(m);
     };
     await new Promise<void>((ok, fail) => { this.ws.onopen = () => ok(); this.ws.onerror = () => fail(new Error('connect failed')); });
-    const hello = await this.ask({ t: 'hello', name: this.name, aircraft: this.aircraft }, 'hello');
+    this.profile = null;
+    const hello = await this.ask({ t: 'hello', name: this.name, aircraft: this.aircraft, save: this.save }, 'hello');
     assert.equal(hello.t === 'hello' && hello.v, PROTOCOL_VERSION);
+    await until(() => !!this.profile, 2000, 'profile after hello');
     return this;
   }
 
@@ -199,6 +205,10 @@ test('combat over the network: hits, kill, scoreboard and respawn reach both cli
   assert.ok(hunter.events.some((e) => e.k === 'hit' && e.a === hunter.id && e.v === target.id), 'hit events were sent');
   await until(() => hunter.me()?.[4] === 1 && target.me()?.[5] === 1, 2000, 'scoreboard update');
   assert.equal(target.roster.find((r) => r[0] === hunter.id)![7], 100, 'kill score');
+  // (The exact amount depends on the anti-farming rules, which the simulation tests cover.)
+  await until(() => hunter.profile!.coins >= 200 + COIN_KILL_IDLE && hunter.profile!.stats.kills === 1, 3000, 'the kill to be paid into the hunter\'s profile');
+  await until(() => target.profile!.stats.deaths === 1, 3000, 'the death to be recorded');
+  assert.equal(target.profile!.coins, 200, 'being shot down earns nothing');
   await until(() => !target.snap!.own, 1000, 'target to be dead');
   await until(() => !!target.snap!.own, 7000, 'target to respawn');
   assert.equal(Math.round(target.snap!.own!.hp), aircraftDef(4).hp, 'respawned at full health');
@@ -275,4 +285,50 @@ test('malformed and hostile messages do not crash the server', async () => {
   const h = await (await fetch(`${HTTP}/health`)).json() as { ok: boolean };
   assert.equal(h.ok, true);
   assert.equal(server.exitCode, null, 'server process is still running');
+});
+
+test('progression: anonymous signed profile, upgrade purchases, persistence across connections, tamper and replay protection', async () => {
+  const h = await (await fetch(`${HTTP}/health`)).json() as { persist: boolean };
+  assert.equal(h.persist, true);
+  const a = await new Bot('Saver').connect();
+  assert.equal(a.profile!.coins, 200, 'new players get the starting coins');
+  assert.equal(a.profile!.persist, true);
+  const fresh = a.save;
+
+  // Buy engine level 1 for the Skylance; the second level is then unaffordable.
+  const bought = await a.ask({ t: 'buy', a: 0, cat: 0 }, 'profile', 'error');
+  assert.ok(bought.t === 'profile');
+  assert.deepEqual([a.profile!.coins, a.profile!.up.skylance?.[0]], [200 - upgradeCost(0), 1]);
+  const refused = await a.ask({ t: 'buy', a: 0, cat: 0 }, 'profile', 'error');
+  assert.ok(refused.t === 'error' && /coins/.test(refused.msg), 'cannot spend coins you do not have');
+  for (const junk of [{ t: 'buy', a: 99, cat: 0 }, { t: 'buy', a: 0, cat: 77 }, { t: 'buy', a: 0, cat: 'x' }, { t: 'buy' }]) a.send(junk);
+  await sleep(200);
+  assert.equal(a.profile!.coins, 200 - upgradeCost(0), 'invalid purchases change nothing');
+  const saved = a.save;
+  a.close();
+
+  // A brand-new connection presenting the save gets the same progress back.
+  const b = new Bot('Saver'); b.save = saved;
+  await b.connect();
+  assert.deepEqual([b.profile!.coins, b.profile!.up.skylance?.[0]], [200 - upgradeCost(0), 1], 'progress restored from the signed save');
+
+  // The upgrade is applied by the server in a match.
+  const w = await b.enter({ t: 'create', mode: 'ffa', name: 'Loadout', pub: false });
+  assert.ok(w.code);
+  b.close();
+
+  // Edited saves are rejected: the player simply starts over.
+  const [body, sig] = saved.split('.');
+  const forged = JSON.parse(Buffer.from(body, 'base64url').toString());
+  forged.c = 999999;
+  const cheat = new Bot('Cheat'); cheat.save = `${Buffer.from(JSON.stringify(forged)).toString('base64url')}.${sig}`;
+  await cheat.connect();
+  assert.equal(cheat.profile!.coins, 200, 'a forged balance is ignored');
+  cheat.close();
+
+  // Replaying the older save (from before the purchase) does not refund the coins.
+  const replay = new Bot('Replay'); replay.save = fresh;
+  await replay.connect();
+  assert.deepEqual([replay.profile!.coins, replay.profile!.up.skylance?.[0]], [200 - upgradeCost(0), 1], 'an older save cannot roll progress back');
+  replay.close();
 });

@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, UPGRADE_CATS, aircraftDef, cleanLevels, upgradeCost, upgradedDef } from '../src/shared/aircraft.ts';
 import { createFlightState, stepFlight, type FlightInput } from '../src/shared/flight.ts';
-import { AIRFIELDS, MAP_HALF, spawnPoints, terrainHeight } from '../src/shared/map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, TARGET_KINDS, spawnPoints, terrainHeight, type GroundTarget } from '../src/shared/map.ts';
 import {
-  BTN_FIRE, BTN_MISSILE, NO_TARGET, decodeInput, decodeSnapshot, encodeInput, quantizeInput, sanitizeName,
-  type GameEvent, type GameMode, type InputPacket, type Snapshot,
+  BTN_BOMB, BTN_FIRE, BTN_MISSILE, NO_TARGET, decodeInput, decodeSnapshot, encodeInput, quantizeInput, sanitizeName,
+  type GameEvent, type GameMode, type InputPacket, type RewardReason, type Snapshot,
 } from '../src/shared/protocol.ts';
 import { DT, GameRoom, MAX_PLAYERS, RECONNECT_MS, RESULTS_MS, SCORE_LIMIT, type Player } from '../src/shared/room.ts';
+import * as W from '../src/shared/weapons.ts';
 
 function harness(mode: GameMode, drones?: number) {
   const events: GameEvent[] = [];
   const snaps = new Map<number, Snapshot>();
-  const room = new GameRoom({ code: 'TEST1', name: 'Test', mode, isPublic: true, drones }, (pid, msg) => {
+  const rewards: { pid: number; n: number; why: RewardReason }[] = [];
+  const room = new GameRoom({ code: 'TEST1', name: 'Test', mode, isPublic: true, drones, onReward: (pid, n, why) => rewards.push({ pid, n, why }) }, (pid, msg) => {
     if (typeof msg === 'string') {
       const m = JSON.parse(msg);
       if (m.t === 'ev' && pid === listener) events.push(...m.e);
@@ -42,7 +44,7 @@ function harness(mode: GameMode, drones?: number) {
     if (listener < 0) listener = p.id;
     return p;
   };
-  return { room, events, snaps, input, run, join, match: () => lastMatch };
+  return { room, events, snaps, input, run, join, rewards, match: () => lastMatch };
 }
 
 /** Puts `b` dead ahead of `a` (or behind, for negative distances), both flying north at the same speed. */
@@ -304,4 +306,202 @@ test('practice: drones fly for two minutes without crashing and are labelled as 
   const crashes = h.events.filter((e) => e.k === 'kill' && e.w !== 'gun' && e.victim !== me.id);
   assert.equal(crashes.length, 0, `drones crashed: ${JSON.stringify(crashes)}`);
   assert.equal(h.room.phase, 'playing');
+});
+
+// ---- Combat & Progression update ------------------------------------------------------------
+
+/** Puts `p` where a bomb released now, flying north at 150 m/s, lands on `g`. */
+function bombRun(p: Player, g: GroundTarget, height = 300): void {
+  const t = Math.sqrt((2 * height) / W.BOMB_GRAVITY);
+  p.state.pos.set(g.x, g.y + height, g.z + 150 * t);
+  p.state.quat.identity(); p.state.vel.set(0, 0, -150); p.state.ang.set(0, 0, 0);
+  p.protectUntil = 0;
+}
+const park = (...ps: Player[]): void => { ps.forEach((p, i) => { p.state.pos.set(i * 400, 2200, 3000); p.state.quat.identity(); p.state.vel.set(0, 0, -150); p.state.ang.set(0, 0, 0); }); };
+const coins = (h: ReturnType<typeof harness>, p: Player, why?: RewardReason): number =>
+  h.rewards.filter((r) => r.pid === p.id && (!why || r.why === why)).reduce((t, r) => t + r.n, 0);
+const targetOf = (type: string, team: number): GroundTarget => GROUND_TARGETS.find((g) => g.type === type && g.team === team)!;
+
+test('upgrades: five levels, rising prices, modest and bounded stat gains', () => {
+  const costs = [0, 1, 2, 3, 4].map(upgradeCost);
+  assert.ok(costs.every((c, i) => c > 0 && (i === 0 || c > costs[i - 1])), 'prices rise');
+  assert.equal(upgradeCost(5), 0);
+  assert.deepEqual(cleanLevels([9, -3, 'x', 2.7]), [5, 0, 0, 2, 0, 0, 0, 0, 0]);
+  for (const base of AIRCRAFT) {
+    assert.equal(upgradedDef(base, cleanLevels(null)), base, 'no upgrades = stock aircraft');
+    const max = upgradedDef(base, UPGRADE_CATS.map(() => 5));
+    assert.ok(max.maxSpeed / base.maxSpeed > 1.03 && max.maxSpeed / base.maxSpeed < 1.08);
+    assert.ok(max.pitchRate / base.pitchRate <= 1.11 && max.hp / base.hp <= 1.21 && max.gun.damage / base.gun.damage <= 1.13);
+    assert.ok(max.missiles > base.missiles && max.bombs > base.bombs && max.gun.reload < base.gun.reload);
+  }
+  // The server applies a player's levels at spawn.
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B');
+  h.room.setUpgrades(a.id, { skylance: [0, 0, 0, 0, 5, 0, 5, 5, 0] });
+  h.run(2.5, () => { h.input(a); h.input(b); });
+  assert.deepEqual([a.hp, a.missiles, a.bombs], [144, 7, 6]);
+  assert.deepEqual([b.hp, b.missiles, b.bombs], [120, 4, 3]);
+});
+
+test('missiles: limited stock per life, and the selected target is the one locked', () => {
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B'), c = h.join('C');
+  const all = (o: Partial<InputPacket> = {}) => () => { h.input(a, o); h.input(b); h.input(c); };
+  h.run(2.5, all());
+  // B dead ahead, C a little to the right: auto picks B, selecting C locks C.
+  const place = (): void => { lineUp(a, b, 600); c.state.pos.set(90, 2000, 2400); c.state.quat.identity(); c.state.vel.set(0, 0, -150); c.protectUntil = 0; };
+  place();
+  h.run(1, all());
+  assert.equal(a.lockId, b.id);
+  place();
+  h.run(1, all({ target: c.id }));
+  assert.equal(a.lockId, c.id, 'the pilot\'s chosen target wins');
+  let launched = 0;
+  for (let i = 0; i < 6; i++) {
+    a.pylons.fill(0); park(a); b.state.pos.set(0, 2000, -3000); c.state.pos.set(0, 2000, -3400);
+    h.events.length = 0;
+    h.run(0.1, all({ buttons: BTN_MISSILE }));
+    h.run(0.2, all());
+    if (h.events.some((e) => e.k === 'launch')) launched++;
+  }
+  assert.equal(launched, aircraftDef(0).missiles, 'no more launches once the stock is gone');
+  assert.equal(a.missiles, 0);
+});
+
+test('bombs: fall, destroy a ground target, pay the bomber, and the target respawns', () => {
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B');
+  const both = (o: Partial<InputPacket> = {}) => () => { h.input(a, o); h.input(b); };
+  h.run(2.5, both());
+  const tank = targetOf('tank', -1);
+  bombRun(a, tank); park(b);
+  h.run(0.04, both({ buttons: BTN_BOMB }));
+  assert.equal(a.bombs, aircraftDef(0).bombs - 1);
+  const drop = h.events.find((e) => e.k === 'bomb');
+  assert.ok(drop && drop.o === a.id);
+  h.run(1, both()); park(a, b);
+  h.run(5, both());
+  assert.equal(h.room.targetState(tank.id).alive, false, 'tank destroyed');
+  assert.ok(h.events.some((e) => e.k === 'tdead' && e.id === tank.id && e.by === a.id && e.w === 'bomb'));
+  assert.equal(a.score, W.TARGET_SCORE);
+  assert.equal(coins(h, a, 'target'), TARGET_KINDS.tank.coins);
+  assert.equal(coins(h, a, 'bomb'), W.COIN_BOMB_BONUS);
+  assert.ok(h.events.some((e) => e.k === 'coin' && e.id === a.id));
+  // Bombs re-arm over time.
+  for (let i = 0; i < 14; i++) { park(a, b); h.run(1, both()); }
+  assert.equal(a.bombs, aircraftDef(0).bombs);
+  // A bunker survives one bomb and reports its damage.
+  const bunker = targetOf('bunker', -1);
+  bombRun(a, bunker); h.run(0.04, both({ buttons: BTN_BOMB })); h.run(1, both()); park(a, b); h.run(5, both());
+  const st = h.room.targetState(bunker.id);
+  assert.ok(st.alive && st.hp < TARGET_KINDS.bunker.hp, 'bunker damaged, not destroyed');
+  assert.ok(h.events.some((e) => e.k === 'tgt' && e.id === bunker.id && e.hp > 0 && e.hp < 100));
+  // Destroyed targets come back.
+  for (let i = 0; i < W.TARGET_RESPAWN_MS / 1000; i++) { park(a, b); h.run(1, both()); }
+  assert.equal(h.room.targetState(tank.id).alive, true);
+  assert.ok(h.events.some((e) => e.k === 'tup' && e.id === tank.id));
+});
+
+test('ground targets: no bombing your own base in Team Deathmatch; guns hurt soft targets', () => {
+  const h = harness('tdm');
+  const a = h.join('A'), b = h.join('B');
+  const both = (o: Partial<InputPacket> = {}) => () => { h.input(a, o); h.input(b); };
+  h.run(2.5, both());
+  assert.equal(a.team, 0);
+  for (const [team, hurt] of [[0, false], [1, true]] as const) {
+    const depot = targetOf('depot', team);
+    bombRun(a, depot); park(b);
+    h.run(0.04, both({ buttons: BTN_BOMB })); h.run(1, both()); park(a, b); h.run(5, both());
+    assert.equal(h.room.targetState(depot.id).hp < TARGET_KINDS.depot.hp, hurt, team === 0 ? 'own depot untouched' : 'enemy depot damaged');
+  }
+  // Strafe an enemy tank: dive straight at it from 500 m.
+  const tank = targetOf('tank', 1);
+  for (let i = 0; i < 40 && h.room.targetState(tank.id).alive; i++) {
+    a.state.pos.set(tank.x, tank.y + 300, tank.z + 400); a.state.vel.set(0, -90, -120); a.protectUntil = h.room.time + 5000;
+    a.state.quat.setFromUnitVectors(new Vector3(0, 0, -1), new Vector3(0, -0.6, -0.8)); a.state.ang.set(0, 0, 0);
+    park(b); a.reloadLeft = 0; a.ammo = 400;
+    h.run(0.5, both({ buttons: BTN_FIRE }));
+  }
+  assert.equal(h.room.targetState(tank.id).alive, false, 'tank destroyed by gunfire');
+  assert.equal(coins(h, a, 'bomb'), 0, 'no bombing bonus for a gun kill');
+});
+
+test('anti-aircraft guns: hurt enemies in range, spare their own team, and miss more when the target manoeuvres', () => {
+  const dmg = (mode: GameMode, team: number, weave: boolean): number => {
+    const h = harness(mode);
+    const a = h.join('A'), b = h.join('B');
+    h.run(2.5, () => { h.input(a); h.input(b); });
+    const gun = targetOf('aa', team), hp = a.hp;
+    for (let i = 0; i < 20 * 30 && a.alive; i++) {
+      a.state.pos.set(gun.x, gun.y + 350, gun.z); a.state.vel.set(0, 0, -150); a.protectUntil = 0;
+      if (weave) a.state.ang.set(1.2, 0, 0); else { a.state.quat.identity(); a.state.ang.set(0, 0, 0); }
+      park(b); b.state.pos.x = 4000;
+      h.input(a); h.input(b); h.room.tick();
+    }
+    if (hp > a.hp) assert.ok(h.events.some((e) => e.k === 'flak'));
+    return hp - a.hp;
+  };
+  const straight = dmg('ffa', -1, false);
+  assert.ok(straight > 20, `steady flight over a gun costs health (${straight})`);
+  assert.ok(dmg('ffa', -1, true) < straight * 0.7, 'weaving takes clearly less flak');
+  assert.equal(dmg('tdm', 0, false), 0, 'a base does not shoot its own team');
+});
+
+test('coins: paid only in live online matches, with anti-farming rules', () => {
+  // Practice pays nothing.
+  const pr = harness('practice', 1);
+  const me = pr.join('Me');
+  pr.run(3, () => pr.input(me));
+  const drone = [...pr.room.players.values()].find((p) => p.drone)!;
+  lineUp(me, drone, 250);
+  pr.run(3, () => { pr.input(me, { buttons: BTN_FIRE }); drone.state.quat.identity(); });
+  assert.ok(drone.deaths >= 1, 'drone shot down');
+  assert.equal(pr.rewards.length, 0, 'no rewards in practice');
+
+  // Alone in a warm-up room: bombing targets pays nothing.
+  const solo = harness('ffa');
+  const s = solo.join('Solo');
+  solo.run(1, () => solo.input(s));
+  assert.equal(solo.room.phase, 'warmup');
+  const tank = targetOf('tank', -1);
+  bombRun(s, tank); solo.run(0.04, () => solo.input(s, { buttons: BTN_BOMB })); solo.run(1, () => solo.input(s)); park(s); solo.run(5, () => solo.input(s));
+  assert.equal(solo.room.targetState(tank.id).alive, false);
+  assert.equal(solo.rewards.length, 0, 'no rewards before a match starts');
+
+  // Live match: full pay for an active victim, token pay for an idle or farmed one.
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B');
+  h.run(2.5, () => { h.input(a); h.input(b); });
+  const shootDown = (victimFlies: boolean): number => {
+    const before = coins(h, a, 'kill');
+    for (let i = 0; i < 90; i++) { park(a, b); a.state.pos.x = 3000; h.input(a); h.input(b, victimFlies ? { roll: 0.1 } : {}); h.room.tick(); }
+    lineUp(a, b, 250);
+    h.run(3, () => { h.input(a, { buttons: BTN_FIRE }); h.input(b); });
+    assert.ok(!b.alive);
+    for (let i = 0; i < 150; i++) { park(a, b); a.state.pos.x = 3000; h.input(a); h.input(b); h.room.tick(); }
+    return coins(h, a, 'kill') - before;
+  };
+  assert.equal(shootDown(false), W.COIN_KILL_IDLE, 'an idle victim is worth little');
+  const paid = [1, 2, 3, 4, 5].map(() => shootDown(true));
+  assert.deepEqual(paid, [W.COIN_KILL, W.COIN_KILL, W.COIN_KILL, W.COIN_KILL_REPEAT, W.COIN_KILL_REPEAT], 'farming one victim stops paying');
+  assert.equal(h.rewards.filter((r) => r.pid === b.id && r.why === 'death').length, 6);
+  assert.equal(coins(h, b), 0);
+});
+
+test('coins: match completion and win bonuses go to pilots who actually flew', () => {
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B'), c = h.join('C');
+  h.run(2.5, () => { h.input(a); h.input(b); h.input(c); });
+  // A and C fly for over a minute; B never touches the controls.
+  for (let i = 0; i < 70 * 30; i++) { park(a, b, c); h.input(a, { roll: 0.1 }); h.input(b); h.input(c, { roll: -0.1 }); h.room.tick(); }
+  a.kills = SCORE_LIMIT.ffa - 1; a.score = a.kills * 100;
+  lineUp(a, b, 250); c.state.pos.set(3000, 2200, 0);
+  h.run(3, () => { h.input(a, { buttons: BTN_FIRE }); h.input(b); h.input(c); });
+  assert.equal(h.room.phase, 'ended');
+  assert.deepEqual([coins(h, a, 'match'), coins(h, a, 'win')], [W.COIN_MATCH, W.COIN_WIN]);
+  assert.deepEqual([coins(h, c, 'match'), coins(h, c, 'win')], [W.COIN_MATCH, 0]);
+  assert.equal(coins(h, b), 0, 'an idle player earns nothing');
+  const total = h.rewards.length;
+  h.run(5, () => { h.input(a, { buttons: BTN_FIRE }); h.input(b); h.input(c); });
+  assert.equal(h.rewards.length, total, 'nothing is paid on the results screen');
 });

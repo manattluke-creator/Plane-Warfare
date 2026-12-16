@@ -97,3 +97,59 @@ const RING_SPAWNS: SpawnPoint[] = Array.from({ length: 12 }, (_, i) => {
 export function spawnPoints(mode: string, team: number): SpawnPoint[] {
   return mode === 'tdm' && team >= 0 ? TDM_SPAWNS[clamp(team, 0, 1)] : RING_SPAWNS;
 }
+
+// ---- ground targets ---------------------------------------------------------------------------
+
+export type TargetType = 'bunker' | 'depot' | 'radar' | 'aa' | 'tank';
+/** gun = share of machine-gun damage that gets through (bunkers need bombs). */
+export interface TargetKind { name: string; hp: number; coins: number; radius: number; gun: number }
+export const TARGET_KINDS: Record<TargetType, TargetKind> = {
+  bunker: { name: 'Command bunker', hp: 260, coins: 60, radius: 16, gun: 0.1 },
+  depot: { name: 'Supply depot', hp: 180, coins: 45, radius: 15, gun: 0.25 },
+  radar: { name: 'Radar station', hp: 120, coins: 40, radius: 12, gun: 0.5 },
+  aa: { name: 'Anti-aircraft gun', hp: 110, coins: 50, radius: 9, gun: 0.6 },
+  tank: { name: 'Tank', hp: 90, coins: 30, radius: 8, gun: 0.4 },
+};
+/** team: 0 = Red base, 1 = Blue base, -1 = neutral. */
+export interface GroundTarget { id: number; type: TargetType; x: number; y: number; z: number; team: number; rot: number }
+
+/** +1 / -1: the side of the runway (along x) that the hangars stand on. */
+export function airfieldSide(a: Airfield): number {
+  let best = Infinity, side = 1;
+  for (const is of ISLANDS) { const d = Math.hypot(is.x - a.x, is.z - a.z); if (d < best) { best = d; side = is.x >= a.x ? 1 : -1; } }
+  return side;
+}
+
+function buildTargets(): GroundTarget[] {
+  const out: GroundTarget[] = [];
+  const add = (type: TargetType, x: number, z: number, team: number): void => {
+    out.push({ id: out.length, type, x, y: terrainHeight(x, z), z, team, rot: hash(x, z) * Math.PI * 2 });
+  };
+  for (const a of AIRFIELDS) {
+    const s = -airfieldSide(a), L = a.length;
+    const layout: [TargetType, number, number][] = a.team >= 0
+      ? [['bunker', 150, 0], ['depot', 195, -0.3], ['radar', 205, 0.33], ['aa', 110, -0.45], ['aa', 110, 0.45], ['tank', 90, -0.15], ['tank', 95, 0.18]]
+      : [['depot', 150, 0], ['radar', 175, 0.3], ['aa', 110, -0.35], ['tank', 95, 0.12]];
+    for (const [type, dx, fz] of layout) add(type, a.x + s * dx, Math.round(a.z + fz * L), a.team);
+  }
+  const order: TargetType[] = ['tank', 'radar', 'depot', 'aa', 'bunker'];
+  let n = 0;
+  for (const is of ISLANDS) {
+    if (AIRFIELDS.some((a) => Math.hypot(a.x - is.x, a.z - is.z) < is.r)) continue;
+    const want = is.r > 700 ? 3 : is.r > 420 ? 2 : 1;
+    for (let k = 0, placed = 0; k < 60 && placed < want; k++) {
+      const ang = is.seed * 1.7 + k * 2.399, rad = is.r * (0.3 + 0.5 * hash(is.seed, k));
+      const x = Math.round(is.x + Math.cos(ang) * rad), z = Math.round(is.z + Math.sin(ang) * rad);
+      const h = terrainHeight(x, z);
+      if (h < 5 || h > 70) continue;
+      let rough = 0;
+      for (const [ox, oz] of [[14, 0], [-14, 0], [0, 14], [0, -14]]) rough = Math.max(rough, Math.abs(terrainHeight(x + ox, z + oz) - h));
+      if (rough > 3 || out.some((t) => Math.hypot(t.x - x, t.z - z) < 160)) continue;
+      add(order[n++ % order.length], x, z, -1);
+      placed++;
+    }
+  }
+  return out;
+}
+
+export const GROUND_TARGETS: GroundTarget[] = buildTargets();

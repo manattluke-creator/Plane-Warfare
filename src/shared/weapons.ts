@@ -28,3 +28,36 @@ export const ASSIST_MIN_DMG = 15;
 export const CRASH_CREDIT_MS = 10000;
 /** Practice drones deal reduced damage. */
 export const DRONE_DAMAGE = 0.35;
+
+// Bombs.
+export const BOMB_GRAVITY = 30;
+/** Seconds between drops while the bomb key is held. */
+export const BOMB_CD = 0.45;
+export const BOMB_BLAST = 55;
+export const BOMB_DAMAGE = 150;
+export const BOMB_PLANE_BLAST = 35;
+export const BOMB_PLANE_DAMAGE = 90;
+
+// Ground targets and their anti-aircraft guns.
+export const TARGET_RESPAWN_MS = 90_000;
+export const TARGET_SCORE = 25;
+export const AA_RANGE = 900;
+export const AA_INTERVAL = 0.6;
+export const AA_DAMAGE = 8;
+export const AA_HIT = 0.5;
+
+// Coins. Only awarded by the server, only in a live online match.
+export const COIN_KILL = 50;
+/** Paid instead of COIN_KILL when the victim never touched the controls, or was farmed repeatedly. */
+export const COIN_KILL_IDLE = 10;
+/** A victim with fewer ticks of control input than this in the match counts as idle. */
+export const COIN_IDLE_TICKS = 60;
+export const COIN_KILL_REPEAT = 15;
+export const COIN_REPEAT_AFTER = 4;
+export const COIN_ASSIST = 20;
+export const COIN_BOMB_BONUS = 15;
+export const COIN_WIN = 60;
+export const COIN_MATCH = 40;
+/** A match must last this long, and a player must have flown this many ticks, for the end-of-match payout. */
+export const COIN_MIN_MATCH_MS = 60_000;
+export const COIN_MIN_ACTIVE_TICKS = 450;

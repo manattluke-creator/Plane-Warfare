@@ -3,15 +3,18 @@
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
 import { Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef, type AircraftDef } from './aircraft.ts';
+import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { createFlightState, steerToward, stepFlight, type FlightInput } from './flight.ts';
-import { HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, spawnPoints, terrainHeight, type SpawnPoint } from './map.ts';
+import {
+  GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, TARGET_KINDS, spawnPoints, terrainHeight,
+  type GroundTarget, type SpawnPoint,
+} from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
 import {
-  BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
+  BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
   decodeInput, encodeBody, encodeSnapshot,
   type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
-  type RoomInfo, type RosterRow, type Weapon,
+  type RewardReason, type RoomInfo, type RosterRow, type Weapon,
 } from './protocol.ts';
 import * as W from './weapons.ts';
 
@@ -32,10 +35,16 @@ const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
 const va = new Vector3(), vb = new Vector3(), vf = new Vector3();
 
-export interface RoomOptions { code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number }
+export interface RoomOptions {
+  code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number;
+  /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
+  onReward?: (playerId: number, coins: number, why: RewardReason) => void;
+}
 export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
 
 interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number }
+interface Bomb { id: number; owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
+interface TargetState { hp: number; alive: boolean; respawnAt: number; cd: number }
 interface Missile { id: number; owner: number; team: number; target: number; pos: Vector3; dir: Vector3; speed: number; ttl: number; age: number }
 
 export class Player {
@@ -54,6 +63,14 @@ export class Player {
   oob = 0; lockId = -1; lockTime = 0;
   hist = new Float32Array(HISTORY * 3); histTick = new Int32Array(HISTORY).fill(-1);
   waypoint = new Vector3(); waypointUntil = 0;
+  /** Stats in use this life: the aircraft's base stats plus the owner's upgrades. */
+  def: AircraftDef = aircraftDef(0);
+  /** Upgrade levels per aircraft key (owned by the server's profile store). */
+  upgrades: Record<string, number[]> | null = null;
+  missiles = 0; bombs = 0; bombRegen = 0; bombCd = 0; wantTarget = NO_TARGET;
+  /** Ticks with real control input this match. Used to keep idle players from earning or being farmed. */
+  activeTicks = 0;
+  killsOn = new Map<number, number>(); needTargets = true;
 
   constructor(id: number, name: string, drone: boolean) {
     this.id = id; this.name = name; this.drone = drone;
@@ -72,12 +89,18 @@ export class GameRoom {
   private events: GameEvent[] = [];
   private hits = new Map<number, Extract<GameEvent, { k: 'hit' }>>();
   private rosterDirty = true; private matchDirty = true; private rosterAt = -1e9;
-  private missileId = 0;
+  private missileId = 0; private bombId = 0;
+  private bombs: Bomb[] = [];
+  private targets: TargetState[] = GROUND_TARGETS.map((g) => ({ hp: TARGET_KINDS[g.type].hp, alive: true, respawnAt: 0, cd: 0 }));
+  private targetHits = new Set<number>();
+  private startedAt = 0;
+  private onReward: RoomOptions['onReward'];
   private rng: () => number;
 
   constructor(opts: RoomOptions, send: SendFn) {
     this.code = opts.code; this.name = opts.name; this.mode = opts.mode; this.isPublic = opts.isPublic;
     this.send = send;
+    this.onReward = opts.onReward;
     this.rng = mulberry32(hashString(opts.code) || 1);
     if (opts.mode === 'practice') {
       this.phase = 'playing';
@@ -122,7 +145,7 @@ export class GameRoom {
   reconnect(id: number): Player | null {
     const p = this.players.get(id);
     if (!p || p.connected) return null;
-    p.connected = true; p.starve = 0;
+    p.connected = true; p.starve = 0; p.needTargets = true;
     p.respawnAt = Math.max(p.respawnAt, this.time + 1000);
     this.rosterDirty = this.matchDirty = true;
     return p;
@@ -132,6 +155,15 @@ export class GameRoom {
     const p = this.players.get(id);
     if (p) p.nextAircraft = aircraftDef(aircraft).id;
   }
+
+  /** Upgrade levels per aircraft key; they take effect at the player's next spawn. */
+  setUpgrades(id: number, upgrades: Record<string, number[]> | null): void {
+    const p = this.players.get(id);
+    if (p) p.upgrades = upgrades;
+  }
+
+  /** Read-only view of ground target state (tests and debugging). */
+  targetState(i: number): Readonly<TargetState> { return this.targets[i]; }
 
   setPing(id: number, ms: number): void {
     const p = this.players.get(id);
@@ -207,6 +239,8 @@ export class GameRoom {
     this.updatePlayers();
     this.updateBullets();
     this.updateMissiles();
+    this.updateBombs();
+    this.updateTargets();
     this.updateMatch();
     this.flush();
   }
@@ -215,13 +249,15 @@ export class GameRoom {
     p.lastSeq = inp.seq;
     p.lag = clamp(this.time - inp.viewTime, 0, 400);
     p.input.pitch = inp.pitch; p.input.yaw = inp.yaw; p.input.roll = inp.roll; p.input.throttle = inp.throttle;
+    p.wantTarget = inp.target;
+    if (p.alive && (inp.buttons !== 0 || Math.abs(inp.pitch) > 0.05 || Math.abs(inp.roll) > 0.05 || Math.abs(inp.yaw) > 0.05)) p.activeTicks++;
     const pressed = inp.buttons & ~p.buttons;
     p.buttons = inp.buttons;
     if (p.alive) this.stepPlayer(p, inp.buttons, pressed, inp.target);
   }
 
   private stepPlayer(p: Player, buttons: number, pressed: number, target: number): void {
-    const def = aircraftDef(p.aircraft);
+    const def = p.def;
     p.input.brake = (buttons & BTN_BRAKE) !== 0;
     stepFlight(p.state, p.input, def, DT);
     const live = this.phase !== 'ended';
@@ -235,6 +271,7 @@ export class GameRoom {
     } else if (p.gunCd < 0) p.gunCd = 0;
     if ((pressed & BTN_RELOAD) !== 0 && p.reloadLeft <= 0 && p.ammo < def.gun.ammo) p.reloadLeft = def.gun.reload;
     if (live && (pressed & BTN_MISSILE) !== 0) this.launchMissile(p, def, target);
+    if (live && (buttons & BTN_BOMB) !== 0 && p.bombs > 0 && p.bombCd <= 0) this.dropBomb(p, def);
   }
 
   private fireBullet(p: Player, def: AircraftDef): void {
@@ -252,7 +289,8 @@ export class GameRoom {
 
   private launchMissile(p: Player, def: AircraftDef, target: number): void {
     const slot = p.pylons.findIndex((c) => c <= 0);
-    if (slot < 0) return;
+    if (slot < 0 || p.missiles <= 0) return;
+    p.missiles--;
     // A guided shot needs a lock the server has tracked itself; otherwise the missile flies straight.
     const t = this.players.get(target);
     const locked = t && t.alive && this.isEnemy(p, t) && p.lockId === t.id
@@ -269,6 +307,16 @@ export class GameRoom {
     this.events.push({ k: 'launch', id: p.id, x: pos.x, y: pos.y, z: pos.z });
   }
 
+  private dropBomb(p: Player, def: AircraftDef): void {
+    const s = p.state;
+    va.set(0, -1.6, 0).applyQuaternion(s.quat).add(s.pos);
+    this.bombId = (this.bombId % 60000) + 1;
+    this.bombs.push({ id: this.bombId, owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
+    if (p.bombs === def.bombs) p.bombRegen = def.bombReload;
+    p.bombs--; p.bombCd = W.BOMB_CD; p.protectUntil = 0;
+    this.events.push({ k: 'bomb', id: this.bombId, o: p.id, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
+  }
+
   /** Position of `p` a number of ticks ago (lag compensation); falls back to the present. */
   private histPos(p: Player, ticksAgo: number, out: Vector3): Vector3 {
     const t = this.tickN - Math.min(ticksAgo, HISTORY - 1);
@@ -283,8 +331,10 @@ export class GameRoom {
         if ((p.connected || p.drone) && this.phase !== 'ended' && this.time >= p.respawnAt) this.spawn(p);
         continue;
       }
-      const def = aircraftDef(p.aircraft);
+      const def = p.def;
       if (p.reloadLeft > 0 && (p.reloadLeft -= DT) <= 0) { p.reloadLeft = 0; p.ammo = def.gun.ammo; }
+      if (p.bombCd > 0) p.bombCd -= DT;
+      if (p.bombs < def.bombs && (p.bombRegen -= DT) <= 0) { p.bombs++; p.bombRegen = def.bombReload; }
       for (let i = 0; i < p.pylons.length; i++) if (p.pylons[i] > 0) p.pylons[i] = Math.max(0, p.pylons[i] - DT);
       const s = p.state.pos;
       if (s.y < Math.max(0, terrainHeight(s.x, s.z)) + 2.5) { this.kill(p, -1, 'crash'); continue; }
@@ -301,22 +351,27 @@ export class GameRoom {
   private trackLock(p: Player): void {
     vf.copy(FWD).applyQuaternion(p.state.quat);
     const lagTicks = Math.round(p.lag / TICK_MS);
-    let best = -1, bestAng = W.LOCK_CONE * 1.35;
+    let best = -1, bestAng = W.LOCK_CONE * 1.35, wanted = false;
     for (const t of this.players.values()) {
       if (!t.alive || !this.isEnemy(p, t)) continue;
       this.histPos(t, lagTicks, va).sub(p.state.pos);
       const d = va.length();
       if (d > W.LOCK_RANGE * 1.15 || d < 1) continue;
       const ang = Math.acos(clamp(va.dot(vf) / d, -1, 1));
+      if (t.id === p.wantTarget && ang < W.LOCK_CONE * 1.35) wanted = true;
       if (ang < bestAng) { bestAng = ang; best = t.id; }
     }
+    // The pilot's selected target wins over whichever enemy happens to be nearest the nose.
+    if (wanted) best = p.wantTarget;
     if (best >= 0 && best === p.lockId) p.lockTime += DT;
     else { p.lockId = best; p.lockTime = 0; }
   }
 
   private spawn(p: Player): void {
     p.aircraft = p.nextAircraft;
-    const def = aircraftDef(p.aircraft);
+    const base = aircraftDef(p.aircraft), levels = p.upgrades?.[base.key] ?? null;
+    const def = p.def = upgradedDef(base, levels);
+    if (!p.drone && p.connected) this.send(p.id, JSON.stringify({ t: 'loadout', a: p.aircraft, lv: levels ?? [] }));
     const sp = this.pickSpawn(p);
     const s = p.state;
     s.pos.set(sp.x, sp.y, sp.z);
@@ -326,6 +381,7 @@ export class GameRoom {
     s.throttle = p.input.throttle = 0.8;
     p.alive = true; p.hp = def.hp; p.ammo = def.gun.ammo; p.reloadLeft = 0; p.gunCd = 0;
     p.pylons = def.pylons.map(() => 0);
+    p.missiles = def.missiles; p.bombs = def.bombs; p.bombRegen = def.bombReload; p.bombCd = 0;
     p.protectUntil = this.time + W.SPAWN_PROTECT_MS;
     p.oob = 0; p.lockId = -1; p.lockTime = 0; p.starve = 0;
     p.dmgBy.clear(); p.lastHitBy = -1;
@@ -371,6 +427,7 @@ export class GameRoom {
             break;
           }
         }
+        if (!dead && b.y < 120) dead = this.bulletVsTargets(b, x0, y0, z0);
       }
       if (dead) { bs[i] = bs[bs.length - 1]; bs.pop(); }
     }
@@ -413,6 +470,106 @@ export class GameRoom {
     }
   }
 
+  // ---- bombs and ground targets -------------------------------------------------------------
+
+  /** In Team Deathmatch a team cannot attack its own base. */
+  private canHitTarget(team: number, g: GroundTarget): boolean {
+    return this.mode !== 'tdm' || g.team < 0 || g.team !== team;
+  }
+
+  private bulletVsTargets(b: Bullet, x0: number, y0: number, z0: number): boolean {
+    for (let i = 0; i < GROUND_TARGETS.length; i++) {
+      const g = GROUND_TARGETS[i];
+      if (!this.targets[i].alive || Math.abs(g.x - b.x) > 60 || Math.abs(g.z - b.z) > 60 || !this.canHitTarget(b.team, g)) continue;
+      const kind = TARGET_KINDS[g.type];
+      if (segSphere(x0, y0, z0, b.x, b.y, b.z, g.x, g.y + kind.radius * 0.4, g.z, kind.radius) < 0) continue;
+      this.damageTarget(i, b.dmg * kind.gun, b.owner, 'gun');
+      return true;
+    }
+    return false;
+  }
+
+  private damageTarget(i: number, dmg: number, from: number, w: Weapon): void {
+    const st = this.targets[i], g = GROUND_TARGETS[i], kind = TARGET_KINDS[g.type];
+    if (!st.alive || this.phase === 'ended') return;
+    st.hp -= dmg;
+    if (st.hp > 0) { this.targetHits.add(i); return; }
+    st.hp = 0; st.alive = false; st.respawnAt = this.time + W.TARGET_RESPAWN_MS;
+    this.targetHits.delete(i);
+    this.events.push({ k: 'tdead', id: i, by: from, w });
+    this.events.push({ k: 'boom', x: g.x, y: g.y + 4, z: g.z, s: 1.3 });
+    const p = this.players.get(from);
+    if (!p) return;
+    p.score += W.TARGET_SCORE;
+    this.rosterDirty = true;
+    if (this.pays(p)) {
+      this.reward(p, kind.coins, 'target');
+      if (w === 'bomb') this.reward(p, W.COIN_BOMB_BONUS, 'bomb');
+    }
+  }
+
+  private updateBombs(): void {
+    const bs = this.bombs;
+    for (let i = bs.length - 1; i >= 0; i--) {
+      const b = bs[i];
+      b.vy -= W.BOMB_GRAVITY * DT;
+      b.x += b.vx * DT; b.y += b.vy * DT; b.z += b.vz * DT;
+      const ground = Math.max(0, terrainHeight(b.x, b.z));
+      if (b.y > ground) continue;
+      for (let k = 0; k < GROUND_TARGETS.length; k++) {
+        const g = GROUND_TARGETS[k];
+        if (!this.targets[k].alive || !this.canHitTarget(b.team, g)) continue;
+        const d = Math.hypot(g.x - b.x, g.z - b.z) - TARGET_KINDS[g.type].radius * 0.5;
+        if (d < W.BOMB_BLAST) this.damageTarget(k, W.BOMB_DAMAGE * (1 - 0.7 * clamp(d / W.BOMB_BLAST, 0, 1)), b.owner, 'bomb');
+      }
+      for (const p of this.players.values()) {
+        if (!p.alive || p.id === b.owner || (b.team >= 0 && p.team === b.team)) continue;
+        const d = Math.hypot(p.state.pos.x - b.x, p.state.pos.y - ground, p.state.pos.z - b.z);
+        if (d < W.BOMB_PLANE_BLAST) this.damage(p, W.BOMB_PLANE_DAMAGE * (1 - d / W.BOMB_PLANE_BLAST), b.owner, 'bomb', b.x, ground, b.z);
+      }
+      this.events.push({ k: 'boom', x: b.x, y: ground, z: b.z, s: 1.5 });
+      bs[i] = bs[bs.length - 1]; bs.pop();
+    }
+  }
+
+  /** Target respawns and the anti-aircraft guns: no shells are simulated, just a hit chance that manoeuvring lowers. */
+  private updateTargets(): void {
+    const live = this.phase !== 'ended';
+    for (let i = 0; i < GROUND_TARGETS.length; i++) {
+      const st = this.targets[i], g = GROUND_TARGETS[i];
+      if (!st.alive) {
+        if (this.time >= st.respawnAt) { st.alive = true; st.hp = TARGET_KINDS[g.type].hp; this.events.push({ k: 'tup', id: i }); }
+        continue;
+      }
+      if (g.type !== 'aa' || !live || (st.cd -= DT) > 0) continue;
+      st.cd = W.AA_INTERVAL;
+      let near: Player | null = null, nd = W.AA_RANGE;
+      for (const p of this.players.values()) {
+        if (!p.alive || this.time < p.protectUntil || (g.team >= 0 && p.team === g.team)) continue;
+        const d = Math.hypot(p.state.pos.x - g.x, p.state.pos.y - g.y, p.state.pos.z - g.z);
+        if (d < nd) { nd = d; near = p; }
+      }
+      if (!near) continue;
+      const chance = W.AA_HIT * (1 - 0.75 * clamp(near.state.ang.length(), 0, 1)) * (1 - 0.5 * nd / W.AA_RANGE);
+      const hit = this.rng() < chance, miss = hit ? 6 : 30, c = near.state.pos;
+      const x = c.x + (this.rng() - 0.5) * miss, y = c.y + (this.rng() - 0.5) * miss, z = c.z + (this.rng() - 0.5) * miss;
+      this.events.push({ k: 'flak', x, y, z });
+      if (hit) this.damage(near, W.AA_DAMAGE, -1, 'aa', x, y, z);
+    }
+  }
+
+  // ---- rewards ----------------------------------------------------------------------------------
+
+  /** Coins exist only in live online matches: never in practice, the warm-up or on the results screen. */
+  private pays(p: Player): boolean {
+    return this.mode !== 'practice' && this.phase === 'playing' && !p.drone;
+  }
+
+  private reward(p: Player, coins: number, why: RewardReason): void {
+    this.onReward?.(p.id, coins, why);
+    if (coins > 0) this.events.push({ k: 'coin', id: p.id, n: coins, why });
+  }
+
   private damage(t: Player, dmg: number, from: number, w: Weapon, x: number, y: number, z: number): void {
     if (!t.alive || this.time < t.protectUntil || this.phase === 'ended') return;
     t.hp -= dmg;
@@ -437,12 +594,19 @@ export class GameRoom {
     if (killer) {
       killer.kills++; killer.score += 100;
       if (this.mode === 'tdm' && killer.team >= 0) { this.teamScores[killer.team]++; this.matchDirty = true; }
-    } else v.score = Math.max(0, v.score - 25);
+      if (this.pays(killer)) {
+        // Shooting a parked or repeatedly farmed aircraft pays little.
+        const repeats = killer.killsOn.get(v.id) ?? 0;
+        killer.killsOn.set(v.id, repeats + 1);
+        this.reward(killer, v.activeTicks < W.COIN_IDLE_TICKS ? W.COIN_KILL_IDLE : repeats >= W.COIN_REPEAT_AFTER ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill');
+      }
+    } else if (w === 'crash' || w === 'boundary') v.score = Math.max(0, v.score - 25);
+    if (this.pays(v)) this.reward(v, 0, 'death');
     const assists: number[] = [];
     for (const [id, rec] of v.dmgBy) {
       if (id === killer?.id || this.time - rec.t > W.ASSIST_MS || rec.dmg < W.ASSIST_MIN_DMG) continue;
       const a = this.players.get(id);
-      if (a) { a.assists++; a.score += 50; assists.push(id); }
+      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, W.COIN_ASSIST, 'assist'); }
     }
     v.dmgBy.clear(); v.lastHitBy = -1;
     const s = v.state.pos;
@@ -507,8 +671,10 @@ export class GameRoom {
 
   private startMatch(): void {
     this.phase = 'playing'; this.endsAt = this.time + MATCH_MS;
-    this.teamScores = [0, 0]; this.winner = -1;
-    this.bullets.length = 0; this.missiles.length = 0;
+    this.teamScores = [0, 0]; this.winner = -1; this.startedAt = this.time;
+    this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0;
+    this.targets.forEach((st, i) => { st.alive = true; st.hp = TARGET_KINDS[GROUND_TARGETS[i].type].hp; st.cd = 0; });
+    this.targetHits.clear();
     if (this.mode === 'tdm') {
       // Even the teams out, moving the most recent joiners first.
       const humans = [...this.players.values()].filter((p) => !p.drone);
@@ -521,6 +687,7 @@ export class GameRoom {
     }
     for (const p of this.players.values()) {
       p.kills = p.deaths = p.assists = p.score = 0;
+      p.activeTicks = 0; p.killsOn.clear(); p.needTargets = true;
       p.dmgBy.clear(); p.lastHitBy = -1;
       p.alive = false; p.respawnAt = this.time + 1500;
     }
@@ -529,7 +696,7 @@ export class GameRoom {
   }
 
   private endMatch(): void {
-    this.phase = 'ended'; this.endsAt = this.time + RESULTS_MS;
+    this.endsAt = this.time + RESULTS_MS;
     if (this.mode === 'tdm') {
       this.winner = this.teamScores[0] === this.teamScores[1] ? -1 : this.teamScores[0] > this.teamScores[1] ? 0 : 1;
     } else {
@@ -539,6 +706,16 @@ export class GameRoom {
       }
       this.winner = best && !tie ? best.id : -1;
     }
+    // End-of-match payout, for pilots who actually flew in a match that actually happened.
+    if (this.time - this.startedAt >= W.COIN_MIN_MATCH_MS) {
+      for (const p of this.players.values()) {
+        if (p.drone || !p.connected || !this.pays(p)) continue;
+        if (p.activeTicks < W.COIN_MIN_ACTIVE_TICKS && p.kills + p.assists === 0) continue;
+        this.reward(p, W.COIN_MATCH, 'match');
+        if (this.winner >= 0 && (this.mode === 'tdm' ? p.team === this.winner : p.id === this.winner)) this.reward(p, W.COIN_WIN, 'win');
+      }
+    }
+    this.phase = 'ended';
     this.rosterDirty = this.matchDirty = true;
   }
 
@@ -550,6 +727,17 @@ export class GameRoom {
 
   private flush(): void {
     if (this.hits.size > 0) { for (const h of this.hits.values()) this.events.push(h); this.hits.clear(); }
+    if (this.targetHits.size > 0) {
+      for (const i of this.targetHits) this.events.push({ k: 'tgt', id: i, hp: Math.ceil((100 * this.targets[i].hp) / TARGET_KINDS[GROUND_TARGETS[i].type].hp) });
+      this.targetHits.clear();
+    }
+    for (const p of this.players.values()) {
+      if (!p.needTargets || p.drone || !p.connected) continue;
+      p.needTargets = false;
+      this.send(p.id, JSON.stringify({
+        t: 'targets', s: this.targets.map((st, i) => (st.alive ? Math.ceil((100 * st.hp) / TARGET_KINDS[GROUND_TARGETS[i].type].hp) : 0)),
+      }));
+    }
     if (this.events.length > 0) {
       this.broadcast(JSON.stringify({ t: 'ev', e: this.events }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
       this.events.length = 0;
@@ -572,7 +760,7 @@ export class GameRoom {
         id: p.id, aircraft: p.aircraft,
         flags: (p.firing ? PF_FIRING : 0) | (this.time < p.protectUntil ? PF_PROTECTED : 0) | (p.input.brake ? PF_BRAKE : 0),
         x: s.pos.x, y: s.pos.y, z: s.pos.z, qx: s.quat.x, qy: s.quat.y, qz: s.quat.z, qw: s.quat.w,
-        vx: s.vel.x, vy: s.vel.y, vz: s.vel.z, hp: p.hp / aircraftDef(p.aircraft).hp,
+        vx: s.vel.x, vy: s.vel.y, vz: s.vel.z, hp: p.hp / p.def.hp,
         throttle: s.throttle, pitch: p.input.pitch, yaw: p.input.yaw, roll: p.input.roll,
       });
       p.firing = false;
@@ -584,10 +772,11 @@ export class GameRoom {
     const body = encodeBody(planes, missiles);
     for (const p of this.players.values()) {
       if (p.drone || !p.connected) continue;
-      const def = aircraftDef(p.aircraft);
+      const def = p.def;
       const own = p.alive ? {
         pos: p.state.pos, quat: p.state.quat, vel: p.state.vel, ang: p.state.ang, throttle: p.state.throttle,
         hp: p.hp, ammo: p.ammo, reload: p.reloadLeft / def.gun.reload, pylons: p.pylons.map((c) => c / def.missileReload),
+        missiles: p.missiles, bombs: p.bombs, bombRegen: p.bombs < def.bombs ? p.bombRegen / def.bombReload : 0,
       } : null;
       this.send(p.id, encodeSnapshot(this.time, this.tickN, p.lastSeq, own, body));
     }

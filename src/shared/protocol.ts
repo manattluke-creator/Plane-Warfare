@@ -5,11 +5,12 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
-export type Weapon = 'gun' | 'missile' | 'crash' | 'boundary';
+export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
+export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'win' | 'match' | 'death';
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -18,6 +19,7 @@ export const BTN_FIRE = 1;
 export const BTN_MISSILE = 2;
 export const BTN_BRAKE = 4;
 export const BTN_RELOAD = 8;
+export const BTN_BOMB = 16;
 
 export const PF_FIRING = 1;
 export const PF_PROTECTED = 2;
@@ -49,7 +51,27 @@ export type GameEvent =
   | { k: 'boom'; x: number; y: number; z: number; s: number }
   | { k: 'launch'; id: number; x: number; y: number; z: number }
   | { k: 'spawn'; id: number }
-  | { k: 'start' };
+  | { k: 'start' }
+  /** A bomb was released; clients fly it locally from this state until the matching boom. */
+  | { k: 'bomb'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
+  /** Ground target `id` now has `hp` percent of its health left. */
+  | { k: 'tgt'; id: number; hp: number }
+  | { k: 'tdead'; id: number; by: number; w: Weapon }
+  | { k: 'tup'; id: number }
+  | { k: 'flak'; x: number; y: number; z: number }
+  | { k: 'coin'; id: number; n: number; why: RewardReason };
+
+export interface PlayerStats { kills: number; deaths: number; assists: number; targets: number; wins: number; matches: number; earned: number }
+/** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
+export interface ProfileMessage {
+  coins: number;
+  /** Upgrade levels per aircraft key. */
+  up: Record<string, number[]>;
+  stats: PlayerStats;
+  save: string;
+  /** False when the server cannot keep progress across restarts. */
+  persist: boolean;
+}
 
 export type ServerMessage =
   | { t: 'hello'; v: number }
@@ -59,6 +81,11 @@ export type ServerMessage =
   | ({ t: 'match' } & MatchInfo)
   | { t: 'ev'; e: GameEvent[] }
   | { t: 'pong'; c: number }
+  /** Health percent of every ground target (0 = destroyed), sent on joining and at match start. */
+  | { t: 'targets'; s: number[] }
+  /** Aircraft and upgrade levels the server applied at this player's latest spawn. */
+  | { t: 'loadout'; a: number; lv: number[] }
+  | ({ t: 'profile' } & ProfileMessage)
   | { t: 'error'; msg: string };
 
 export interface InputPacket {
@@ -135,11 +162,15 @@ export interface OwnState {
   reload: number;
   /** Per-pylon cooldown fraction remaining (0 = ready). */
   pylons: number[];
+  missiles: number; bombs: number;
+  /** Fraction of the next bomb's re-arm time remaining (0 = full). */
+  bombRegen: number;
 }
 export interface OwnSnap {
   /** pos(3) quat(4) vel(3) ang(3) throttle(1) */
   f: Float32Array;
   hp: number; ammo: number; reload: number; pylons: number[];
+  missiles: number; bombs: number; bombRegen: number;
 }
 export interface Snapshot {
   time: number; tick: number; ack: number;
@@ -150,7 +181,7 @@ export interface Snapshot {
 export interface SnapshotBody { bytes: Uint8Array; planes: number; missiles: number }
 
 const HEADER_BYTES = 16;
-const OWN_BYTES = 66;
+const OWN_BYTES = 69;
 const PLANE_BYTES = 34;
 const MISSILE_BYTES = 22;
 
@@ -204,7 +235,8 @@ export function encodeSnapshot(time: number, tick: number, ack: number, own: Own
     v.setUint8(o + 4, u8f(own.reload));
     v.setUint8(o + 5, Math.min(own.pylons.length, 4));
     for (let i = 0; i < 4; i++) v.setUint8(o + 6 + i, u8f(own.pylons[i] ?? 0));
-    o += 10;
+    v.setUint8(o + 10, clamp(own.missiles, 0, 255)); v.setUint8(o + 11, clamp(own.bombs, 0, 255)); v.setUint8(o + 12, u8f(own.bombRegen));
+    o += 13;
   }
   out.set(body.bytes, o);
   return out;
@@ -228,8 +260,11 @@ export function decodeSnapshot(data: ArrayBuffer | Uint8Array): Snapshot | null 
     const n = v.getUint8(o + 5);
     const pylons: number[] = [];
     for (let i = 0; i < n; i++) pylons.push(v.getUint8(o + 6 + i) / 255);
-    snap.own = { f, hp: v.getUint16(o, true), ammo: v.getUint16(o + 2, true), reload: v.getUint8(o + 4) / 255, pylons };
-    o += 10;
+    snap.own = {
+      f, hp: v.getUint16(o, true), ammo: v.getUint16(o + 2, true), reload: v.getUint8(o + 4) / 255, pylons,
+      missiles: v.getUint8(o + 10), bombs: v.getUint8(o + 11), bombRegen: v.getUint8(o + 12) / 255,
+    };
+    o += 13;
   }
   for (let i = 0; i < np; i++) {
     snap.planes.push({

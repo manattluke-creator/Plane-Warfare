@@ -88,7 +88,7 @@ export function stepFlight(s: FlightState, inp: FlightInput, def: AircraftDef, d
   const thrust = def.accel * s.throttle * thin;
   const drag = ((def.accel * speed * speed) / (def.maxSpeed * def.maxSpeed)) * (inp.brake ? 2.6 : 1);
   // Hard turns bleed energy.
-  const turnDrag = (Math.abs(s.ang.x) / def.pitchRate) * speed * 0.13;
+  const turnDrag = (Math.abs(s.ang.x) / def.pitchRate) * speed * 0.13 * def.turnDrag;
   const newSpeed = clamp(speed + (thrust - drag - turnDrag - GRAVITY * fwd.y) * dt, 0, def.maxSpeed * 1.5);
 
   // Lift pulls the velocity vector onto the nose; the wing "grips" less when slow.
