@@ -215,3 +215,16 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .lb-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.25rem 1rem; font-size: 0.85rem; }
 .lb-stats div { display: flex; justify-content: space-between; gap: 0.6rem; border-bottom: 1px solid rgb(255 255 255 / 0.08); padding: 0.15rem 0; } .lb-stats span { color: #a9b8c4; }
 @media (max-height: 720px) { .nav.pair { gap: 0.3rem; } }
+
+/* Flight School */
+#tutor { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); width: min(44rem, calc(100% - 470px)); min-width: 20rem; z-index: 4; pointer-events: none;
+  background: rgb(4 14 22 / 0.72); border: 1px solid rgb(255 255 255 / 0.18); border-left: 4px solid #ffd27a; padding: 6px 12px 5px; color: #fff; font-size: 0.86rem; line-height: 1.35; }
+#tutor.ok { border-left-color: #7dffa6; } #tutor.ok #tutor-text { color: #b9ffcf; }
+#tutor-title { font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: #ffd27a; font-weight: 700; }
+#tutor-foot { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.7rem; color: #a9b8c4; margin-top: 3px; } #tutor-dots { color: #7dffa6; letter-spacing: 0.1em; white-space: nowrap; }
+.lessons { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.6rem 0 0.8rem; }
+.lesson { display: flex; align-items: center; gap: 0.7rem; background: rgb(255 255 255 / 0.05); padding: 0.3rem 0.4rem 0.3rem 0.7rem; }
+.lesson i { font-style: normal; width: 1.4rem; text-align: center; font-weight: 800; color: #ffd27a; } .lesson.done i { color: #7dffa6; }
+.lesson div { flex: 1; min-width: 0; } .lesson b { display: block; font-size: 0.92rem; } .lesson small { color: #a9b8c4; font-size: 0.76rem; }
+.panel .lesson button { padding: 0.3rem 0.7rem; font-size: 0.78rem; border-left-width: 3px; white-space: nowrap; }
+@media (max-height: 720px) { .lesson small { display: none; } .lessons { gap: 0.2rem; margin: 0.4rem 0 0.5rem; } #tutor { top: 50px; font-size: 0.8rem; } }

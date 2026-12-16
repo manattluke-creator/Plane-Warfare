@@ -10,6 +10,7 @@
   <body>
     <canvas id="scene"></canvas>
     <div id="hud" hidden></div>
+    <div id="tutor" hidden><div id="tutor-title"></div><div id="tutor-text"></div><div id="tutor-foot"><span id="tutor-dots"></span><span id="tutor-keys"></span></div></div>
 
     <div id="menu">
       <div class="menu-col">
@@ -30,7 +31,10 @@
           <button data-panel="browser">Server Browser</button>
           <button data-panel="create">Create Private Server</button>
           <button data-panel="aircraft">Hangar &amp; Upgrades <span id="nav-aircraft" class="muted"></span></button>
-          <button data-act="practice">Practice Mode</button>
+          <div class="nav pair">
+            <button data-panel="training">Flight School <span id="nav-training" class="muted"></span></button>
+            <button data-act="practice">Practice Mode</button>
+          </div>
           <div class="nav pair" id="nav-accounts" hidden>
             <button data-panel="leaders">Leaderboards</button>
             <button data-panel="account">Account <span id="nav-account-who"></span></button>
@@ -42,6 +46,7 @@
         </nav>
         <nav id="nav-pause" class="nav" hidden>
           <button data-act="resume" class="primary">Resume</button>
+          <button data-panel="training" id="btn-lessons" hidden>Lessons</button>
           <button data-panel="aircraft">Hangar &amp; Upgrades</button>
           <button data-panel="settings">Settings</button>
           <button data-panel="controls">Controls</button>
@@ -124,6 +129,13 @@
             <h3 class="sub">Sign out</h3>
             <div class="row"><button id="acct-logout" type="button">Log out</button><button id="acct-logout-all" type="button">Log out on every computer</button></div>
           </div>
+        </section>
+
+        <section class="panel" id="panel-training" hidden>
+          <header><h2>Flight School</h2><span id="lessons-note" class="muted"></span></header>
+          <p class="muted">Optional training, flown offline against harmless drones. Take the lessons in any order, skip any of them and replay them whenever you like. Nothing here earns coins, XP or leaderboard points.</p>
+          <div id="lessons" class="lessons"></div>
+          <div class="row"><button id="lessons-go" class="primary"></button><button id="lessons-reset" class="small">Clear ticks</button></div>
         </section>
 
         <section class="panel" id="panel-leaders" hidden>

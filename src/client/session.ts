@@ -20,7 +20,7 @@ import * as W from '../shared/weapons.ts';
 import * as S from '../shared/supply.ts';
 import { keyboardControls, type KeyCommand } from './flyByWire.ts';
 import type { Game } from './game.ts';
-import type { Incoming, Link } from './net.ts';
+import { LocalLink, type Incoming, type Link } from './net.ts';
 import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
 import { profile } from './profile.ts';
 import { CAMERAS, keyName, saveSettings } from './settings.ts';
@@ -95,6 +95,10 @@ export class Session {
   // Camera.
   private camQ = new Quaternion(); private shake = 0; private orbit = 0; private deathPos = new Vector3(0, 800, 0); private respawnAt = 0;
   private boardShown = false; private rosterDirty = true; private disposed = false;
+  /** Flight School: the tutorial gives the instructions, so the usual prompts stay quiet. */
+  readonly training: boolean;
+  /** Every game event, as it arrives (the tutorial watches for what the pilot has done). */
+  onEvent: ((e: GameEvent) => void) | null = null;
   // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
   private supplyWas = 0; private supplyNear = -1; private supplyDist = 0;
 
@@ -103,6 +107,7 @@ export class Session {
     this.link = link;
     this.myId = welcome.id;
     this.code = welcome.mode === 'practice' ? '' : welcome.code;
+    this.training = link instanceof LocalLink && link.tutorial;
     this.myAircraft = game.settings.aircraft;
     this.def = aircraftDef(this.myAircraft);
     game.targets.reset();
@@ -114,7 +119,7 @@ export class Session {
     };
     link.sendJson({ t: 'aircraft', id: this.myAircraft });
     game.hud.show(true);
-    game.hud.center(welcome.name.toUpperCase(), welcome.mode === 'practice' ? 'Shoot down the training drones' : 'Get ready', 2600);
+    game.hud.center(welcome.name.toUpperCase(), this.training ? '' : welcome.mode === 'practice' ? 'Shoot down the training drones' : 'Get ready', 2600);
     game.camera.position.set(0, 1500, 0);
   }
 
@@ -132,6 +137,15 @@ export class Session {
 
   /** Position the world should treat as "the player" (boundary curtains), or null while dead. */
   focus(): Vector3 | null { return this.alive ? this.pos : null; }
+
+  /** What the tutorial needs to know about the pilot's aircraft this frame. */
+  tutor(): { alive: boolean; pos: Vector3; speed: number; heading: number; nose: number; throttle: number; own: OwnSnap | null; def: AircraftDef; lockReady: boolean; lockId: number; sel: number } {
+    const f = va.copy(FWD).applyQuaternion(this.quat);
+    return {
+      alive: this.alive, pos: this.pos, speed: this.pred.vel.length(), heading: Math.atan2(-f.x, -f.z), nose: f.y, throttle: this.throttle,
+      own: this.own, def: this.def, lockReady: this.lockReady, lockId: this.lockId, sel: this.targetSel,
+    };
+  }
 
   /** State summary for automated tests. */
   debug(): Record<string, unknown> {
@@ -297,6 +311,7 @@ export class Session {
   private onEvents(list: GameEvent[]): void {
     const g = this.game, hud = g.hud, ear = g.camera.position;
     for (const e of list) {
+      this.onEvent?.(e);
       switch (e.k) {
         case 'hit':
           g.fx.spark(va.set(e.x, e.y, e.z));
@@ -867,7 +882,7 @@ export class Session {
   /** Key reminder for the first part of a sortie, written from the player's own bindings. */
   private helpLine(): string {
     const s = this.game.settings, k = s.keys, n = keyName;
-    if (performance.now() > this.helpUntil) return '';
+    if (performance.now() > this.helpUntil || this.training) return '';
     const fly = s.control === 'keyboard'
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
       : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
@@ -911,7 +926,7 @@ export class Session {
       else if (m.mode === 'ffa') {
         const top = this.rows.reduce<RosterRow | null>((a, r) => (!a || r[4] > a[4] ? r : a), null);
         scoreLine = `KILLS ${me?.[4] ?? 0} / ${m.scoreLimit}` + (top && top[0] !== this.myId ? `   ·   Leader: ${top[1]} ${top[4]}` : '');
-      } else scoreLine = `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
+      } else scoreLine = this.training ? 'FLIGHT SCHOOL   ·   nothing here counts towards coins, XP or leaderboards' : `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
       if (!practice) {
         if (m.phase === 'playing') timer = mmss(m.endsAt - serverNow);
         else if (m.phase === 'ended') timer = `Next match in ${Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000))}`;

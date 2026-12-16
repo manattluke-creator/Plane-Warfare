@@ -85,6 +85,8 @@ export class Input {
   act(a: Action): boolean { return this.keys.has(this.binds[a]); }
   /** True only on the frame the key bound to `a` went down. */
   actHit(a: Action): boolean { return this.keyHits.has(this.binds[a]); }
+  /** True only on the frame this physical key went down (fixed keys such as Enter in the tutorial). */
+  hit(code: string): boolean { return this.keyHits.has(code); }
   /** +1 / 0 / -1 from a pair of opposing actions. */
   axis(plus: Action, minus: Action): number { return (this.act(plus) ? 1 : 0) - (this.act(minus) ? 1 : 0); }
   mouseDown(button: number): boolean { return (this.buttons & (1 << button)) !== 0; }

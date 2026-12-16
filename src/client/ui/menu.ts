@@ -3,6 +3,7 @@ import { AIRCRAFT, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, cleanLevels, upgrade
 import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
+import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
 import { sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
 import { AccountPanels } from './account.ts';
@@ -143,6 +144,7 @@ export class Menu {
     });
     $('modal-cancel').addEventListener('click', () => { $('modal').hidden = true; this.settle(false); });
     $('binds-reset').addEventListener('click', () => { Object.assign(this.s.keys, defaultKeys()); saveSettings(this.s); this.buildBinds(); });
+    $('lessons-reset').addEventListener('click', () => { resetLessons(); this.buildLessons(); });
     onProfile(() => this.showProfile(true));
     this.accounts = new AccountPanels({
       relink: () => { if (!this.game.session) this.lobby(true).catch(() => { /* reported on the status line */ }); },
@@ -187,6 +189,7 @@ export class Menu {
     $('nav-main').hidden = false;
     $('nav-pause').hidden = true;
     $('name-field').hidden = false;
+    this.buildLessons();
     this.openPanel('');
     this.previewSkin();
     if (message) this.alert(message);
@@ -200,6 +203,7 @@ export class Menu {
     $('nav-pause').hidden = false;
     $('name-field').hidden = true;
     $('btn-invite').hidden = !this.game.session?.inviteCode();
+    $('btn-lessons').hidden = !this.game.tutorial;
     this.openPanel('');
   }
 
@@ -213,9 +217,39 @@ export class Menu {
     if (name === 'browser') void this.refreshRooms();
     if (name === 'settings') this.setCamera(String(this.s.camera));
     if (name === 'aircraft') { this.showUpgrades(); this.showSkins(); }
+    if (name === 'training') this.buildLessons();
     this.accounts?.open(name);
     this.previewSkin();
     this.stopCapture();
+  }
+
+  /** The Flight School panel: every lesson with its tick, and a button to start, continue or replay. */
+  private buildLessons(): void {
+    const done = lessonsDone(), list = $('lessons'), next = LESSONS.findIndex((l) => !done.has(l.id)), now = this.game.tutorial?.current ?? -1;
+    list.replaceChildren();
+    LESSONS.forEach((l, i) => {
+      const row = list.appendChild(document.createElement('div'));
+      row.className = done.has(l.id) ? 'lesson done' : 'lesson';
+      row.appendChild(document.createElement('i')).textContent = done.has(l.id) ? '✓' : String(i + 1);
+      const text = row.appendChild(document.createElement('div'));
+      text.appendChild(document.createElement('b')).textContent = l.name + (i === now ? '  (flying now)' : '');
+      text.appendChild(document.createElement('small')).textContent = l.blurb;
+      const go = row.appendChild(document.createElement('button'));
+      go.textContent = i === now ? 'Restart' : done.has(l.id) ? 'Replay' : 'Start';
+      go.addEventListener('click', () => this.startLesson(i));
+    });
+    $('lessons-note').textContent = `${done.size} of ${LESSONS.length} completed`;
+    $('nav-training').textContent = done.size === 0 ? 'start here' : done.size >= LESSONS.length ? '✓' : `${done.size}/${LESSONS.length}`;
+    const go = $<HTMLButtonElement>('lessons-go');
+    go.textContent = done.size === 0 ? 'Start Flight School' : next < 0 ? 'Fly every lesson again' : `Continue: ${LESSONS[next].name}`;
+    go.onclick = () => this.startLesson(next < 0 ? 0 : next);
+  }
+
+  private startLesson(i: number): void {
+    if (this.game.session && !this.game.tutorial) return;
+    this.hide();
+    if (this.game.tutorial) { this.game.tutorial.go(i); this.game.resume(); }
+    else this.game.startTutorial(this.s.name, i);
   }
 
   private settle(ok: boolean): void {

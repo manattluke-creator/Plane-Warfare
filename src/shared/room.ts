@@ -41,6 +41,8 @@ const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quate
 
 export interface RoomOptions {
   code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number;
+  /** Practice only: anti-aircraft guns hold their fire (the tutorial stages its own threats). */
+  calm?: boolean;
   /** Top the room up with AI pilots while few people are in it. */
   bots?: boolean;
   /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
@@ -86,6 +88,8 @@ export class Player {
   /** Airfield resupply: state code shown to the pilot, loading timer, fractional rounds, and when the pilot was last hit or last used a weapon. */
   /** Ground targets destroyed by this pilot's bombs in the current bombing run, and when the last one fell. */
   run = 0; runAt = -1e9;
+  /** Practice drones only: flies its route and never shoots (a target for the tutorial). */
+  passive = false;
   supply = SUPPLY_NONE; supT = 0; ammoAcc = 0; hurtAt = -1e9; shotAt = -1e9; landed = false;
   /** Ticks with real control input this match. Used to keep idle players from earning or being farmed. */
   activeTicks = 0;
@@ -123,6 +127,7 @@ export class GameRoom {
   readonly bots: boolean;
   private botWorld: BotWorld | null = null;
   private botSeq = 0;
+  private calm: boolean;
 
   constructor(opts: RoomOptions, send: SendFn) {
     this.code = opts.code; this.name = opts.name; this.mode = opts.mode; this.isPublic = opts.isPublic;
@@ -130,6 +135,7 @@ export class GameRoom {
     this.onReward = opts.onReward;
     this.bots = opts.bots === true && opts.mode !== 'practice';
     this.rng = mulberry32(hashString(opts.code) || 1);
+    this.calm = opts.calm === true && opts.mode === 'practice';
     if (opts.mode === 'practice') {
       this.phase = 'playing';
       for (let i = 0; i < (opts.drones ?? 5); i++) this.addPlayer(`Drone ${i + 1}`, i % AIRCRAFT.length, true);
@@ -194,6 +200,73 @@ export class GameRoom {
   setUpgrades(id: number, upgrades: Record<string, number[]> | null): void {
     const p = this.players.get(id);
     if (p) p.upgrades = upgrades;
+  }
+
+  // ---- training aids (Practice Mode only; the tutorial stages its lessons with these) -------------
+
+  /** Puts an aircraft at a point, flying level on `heading` (radians, 0 = north, positive = towards the west) at `speed`. */
+  drillPlace(id: number, x: number, y: number, z: number, heading: number, speed: number): void {
+    const p = this.players.get(id);
+    if (!p || this.mode !== 'practice') return;
+    const s = p.state;
+    s.pos.set(x, y, z);
+    s.quat.setFromAxisAngle(UP, heading);
+    s.vel.set(-Math.sin(heading), 0, -Math.cos(heading)).multiplyScalar(speed);
+    s.ang.set(0, 0, 0);
+    p.histTick.fill(-1);
+    p.lockId = -1; p.lockTime = 0; p.oob = 0;
+  }
+
+  /** Adds a practice drone that appears at once; a passive one flies towards (wx, wy, wz) and never fires. */
+  drillDrone(name: string, aircraft: number, passive: boolean, wx = 0, wy = 1200, wz = 0): Player | null {
+    if (this.mode !== 'practice') return null;
+    const p = this.addPlayer(name, aircraft, true);
+    if (!p) return null;
+    p.passive = passive;
+    p.waypoint.set(wx, wy, wz); p.waypointUntil = passive ? 1e12 : 0;
+    p.respawnAt = this.time;
+    this.spawn(p);
+    p.protectUntil = 0;
+    return p;
+  }
+
+  /** Removes every drone and everything in flight, and rebuilds the ground targets. */
+  drillClear(): void {
+    if (this.mode !== 'practice') return;
+    for (const p of [...this.players.values()]) if (p.drone) this.removePlayer(p.id);
+    this.missiles.length = 0; this.bombs.length = 0; this.bullets.length = 0; this.flares.length = 0;
+    for (let i = 0; i < this.targets.length; i++) {
+      const st = this.targets[i];
+      if (!st.alive) this.events.push({ k: 'tup', id: i });
+      st.alive = true; st.hp = TARGET_KINDS[GROUND_TARGETS[i].type].hp; st.respawnAt = 0;
+    }
+    this.sites.forEach((ss, i) => { ss.alive = SITES[i].targets.length; ss.contrib.clear(); });
+  }
+
+  /** Launches an unowned missile from `back` metres behind an aircraft, homing on it. */
+  drillMissile(targetId: number, back: number): void {
+    const t = this.players.get(targetId);
+    if (!t || !t.alive || this.mode !== 'practice') return;
+    const dir = new Vector3(0, 0, -1).applyQuaternion(t.state.quat);
+    this.missileId = (this.missileId % 65000) + 1;
+    this.missiles.push({
+      id: this.missileId, owner: -1, team: -1, target: t.id, pos: t.state.pos.clone().addScaledVector(dir, -back), dir,
+      speed: W.MISSILE_SPEED * 0.8, ttl: W.MISSILE_LIFE, age: 1, decoy: -1,
+    });
+    t.protectUntil = 0;
+    this.events.push({ k: 'launch', id: -1, x: t.state.pos.x - dir.x * back, y: t.state.pos.y - dir.y * back, z: t.state.pos.z - dir.z * back });
+  }
+
+  /** Sets an aircraft's hull (as a fraction) and stores, for lessons that start damaged or need full racks. */
+  drillStores(id: number, hull: number, missiles: number, bombs: number, flares: number): void {
+    const p = this.players.get(id);
+    if (!p || !p.alive || this.mode !== 'practice') return;
+    const def = p.def;
+    p.hp = clamp(hull, 0.05, 1) * def.hp;
+    p.missiles = clamp(Math.round(missiles), 0, def.missiles); p.bombs = clamp(Math.round(bombs), 0, def.bombs); p.flares = clamp(Math.round(flares), 0, W.FLARES);
+    p.pylons = def.pylons.map(() => 0); p.flareCd = 0; p.bombCd = 0;
+    p.ammo = def.gun.ammo; p.reloadLeft = 0;
+    p.hurtAt = p.shotAt = -1e9;
   }
 
   /** Read-only view of ground target state (tests and debugging). */
@@ -816,7 +889,7 @@ export class GameRoom {
       this.sites[GROUND_TARGETS[i].site].alive++;
       this.events.push({ k: 'tup', id: i });
     }
-    if (this.phase === 'ended') return;
+    if (this.phase === 'ended' || this.calm) return;
     for (const site of SITES) {
       const ss = this.sites[site.id];
       if (site.aa.length === 0 || (ss.cd -= DT) > 0) continue;
@@ -922,6 +995,7 @@ export class GameRoom {
       if (d < td) { td = d; target = o; }
     }
     let fire = false;
+    if (p.passive) target = null;
     if (target) {
       va.copy(target.state.pos).addScaledVector(target.state.vel, td / W.BULLET_SPEED).sub(pos).normalize();
       va.x += Math.sin(this.time * 0.0011 + p.id) * 0.04; va.y += Math.cos(this.time * 0.0013 + p.id * 2) * 0.04;
@@ -942,7 +1016,7 @@ export class GameRoom {
     if (pos.y > 2400) { va.y = Math.min(va.y, -0.3); va.normalize(); }
     if (Math.abs(pos.x) > MAP_HALF - 700 || Math.abs(pos.z) > MAP_HALF - 700) va.lerp(vb.set(-pos.x, 0, -pos.z).normalize(), 0.7).normalize();
     steerToward(s, va, p.input, 3);
-    p.input.pitch *= 0.85; p.input.roll *= 0.85; p.input.throttle = 0.85;
+    p.input.pitch *= 0.85; p.input.roll *= 0.85; p.input.throttle = p.passive ? 0.42 : 0.85;
     p.buttons = fire ? BTN_FIRE : 0;
   }
 

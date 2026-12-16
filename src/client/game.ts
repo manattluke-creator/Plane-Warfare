@@ -6,12 +6,13 @@ import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene
 import type { ServerMessage } from '../shared/protocol.ts';
 import { Sfx } from './audio.ts';
 import { Input } from './input.ts';
-import type { Link } from './net.ts';
+import { LocalLink, type Link } from './net.ts';
 import { Effects } from './render/effects.ts';
 import { PlaneModel, TEAM_NONE } from './render/models.ts';
 import { TargetsView } from './render/targets.ts';
 import { SKY_HORIZON, SUN_DIR, World } from './render/world.ts';
 import { Session } from './session.ts';
+import { Tutorial } from './tutorial.ts';
 import { PRESETS, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
 import { Hud } from './ui/hud.ts';
 
@@ -31,6 +32,8 @@ export class Game {
   world!: World;
   quality!: QualityPreset;
   session: Session | null = null;
+  /** Flight School, while its lessons are running. */
+  tutorial: Tutorial | null = null;
   onSessionEnd: ((reason?: string) => void) | null = null;
   onPause: (() => void) | null = null;
 
@@ -128,7 +131,17 @@ export class Game {
     if (!this.session) this.resize();
   }
 
+  /** Starts Flight School at lesson `lesson`: an offline practice room that the tutorial drives. */
+  startTutorial(name: string, lesson: number): void {
+    const link = new LocalLink(name, this.settings.aircraft, true);
+    this.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Flight School', mode: 'practice', isPublic: false });
+    this.tutorial = new Tutorial(this, this.session!, link, lesson);
+    this.tutorial.onLeave = () => this.finish();
+  }
+
   start(link: Link, welcome: Extract<ServerMessage, { t: 'welcome' }>): void {
+    this.tutorial?.dispose();
+    this.tutorial = null;
     this.session?.dispose();
     if (this.showcase) { this.scene.remove(this.showcase.root); this.showcase = null; }
     this.link = link;
@@ -161,6 +174,8 @@ export class Game {
   /** Ends the current match and returns to the main menu, optionally explaining why. */
   finish(reason?: string): void {
     if (!this.session) return;
+    this.tutorial?.dispose();
+    this.tutorial = null;
     this.session.dispose();
     this.session = null;
     this.link = null;
@@ -183,7 +198,7 @@ export class Game {
 
     if (this.session) {
       // A paused practice flight stands still; an online match cannot, the server keeps flying it.
-      if (!this.paused || this.link?.online) this.session.update(dt);
+      if (!this.paused || this.link?.online) { this.session.update(dt); this.tutorial?.update(dt); }
     } else this.flyShowcase(dt);
     this.fx.update(dt);
     this.world.update(this.camera.position, this.session?.focus() ?? null, this.session?.supplyMask() ?? 0, this.session?.supplyPulse() ?? 0);

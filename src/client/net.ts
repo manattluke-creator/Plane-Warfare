@@ -227,11 +227,14 @@ export class LocalLink implements Link {
   onMessage: ((m: Incoming) => void) | null = null;
   onStatus: ((s: LinkStatus, why?: string) => void) | null = null;
   readonly playerId: number;
-  private room: GameRoom;
+  /** The room runs in this browser; the tutorial stages its lessons through it. */
+  readonly room: GameRoom;
+  readonly tutorial: boolean;
   private acc = 0;
 
-  constructor(name: string, aircraft: number) {
-    this.room = new GameRoom({ code: 'LOCAL', name: 'Practice Range', mode: 'practice', isPublic: false, drones: 5 }, (pid, msg) => {
+  constructor(name: string, aircraft: number, tutorial = false) {
+    this.tutorial = tutorial;
+    this.room = new GameRoom({ code: 'LOCAL', name: tutorial ? 'Flight School' : 'Practice Range', mode: 'practice', isPublic: false, drones: tutorial ? 0 : 5, calm: tutorial }, (pid, msg) => {
       if (pid === this.playerId) this.onMessage?.(typeof msg === 'string' ? (JSON.parse(msg) as ServerMessage) : msg);
     });
     this.playerId = this.room.addPlayer(name, aircraft)!.id;
