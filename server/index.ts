@@ -15,7 +15,7 @@ import { DAY_MS, addProgress, claimMission, dayOf, missionKind, missionsView, ms
 import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
-import { xpFor } from '../src/shared/ranks.ts';
+import { rankIndex, xpFor } from '../src/shared/ranks.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
 import { migrate, openDb, type Sql } from './db.ts';
 import { MAX_COINS, accountFrom, freshProfile, mergeGuest, profileBody, profileFrom, rollPeriods, weekOf, type Profile } from './profile.ts';
@@ -174,6 +174,7 @@ function reward(c: Client | undefined, coins: number, why: RewardReason, n = 0):
   if (why === 'kill' && n === 1) p.stats.pvp++;
   if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);
   if (why === 'multi') p.stats.multi = Math.min(1e7, (p.stats.multi ?? 0) + 1);
+  if (xp > 0) c.room?.setRank(c.pid, rankIndex(p.stats.xp));
   for (const t of [p.d, p.w]) {
     if (!t) continue;
     t.xp += xp;
@@ -535,6 +536,7 @@ function attach(c: Client, room: GameRoom, pid: number, token: string): void {
   members.get(room)!.set(pid, c);
   room.setUpgrades(pid, c.profile?.up ?? null);
   room.setSkins(pid, c.profile?.k ?? null);
+  room.setRank(pid, rankIndex(c.profile?.stats.xp ?? 0));
   emptySince.delete(room);
   send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic });
 }

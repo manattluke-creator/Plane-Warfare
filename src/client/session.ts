@@ -10,8 +10,9 @@ import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, 
 import { nextZoom, validZoom } from './ui/minimap.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
+import { RANKS } from '../shared/ranks.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED,
+  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, RF_DRONE,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
@@ -24,6 +25,7 @@ import { LocalLink, type Incoming, type Link } from './net.ts';
 import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
 import { profile } from './profile.ts';
 import { CAMERAS, keyName, saveSettings } from './settings.ts';
+import { spectateList, spectatePick, spectateStep } from './spectate.ts';
 import { Track } from './track.ts';
 
 /** Other aircraft are drawn this far in the past so there are always two snapshots to blend between. */
@@ -102,6 +104,8 @@ export class Session {
   // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
   private supplyWas = 0; private supplyNear = -1; private supplyDist = 0;
   private adopt = false;
+  // Spectating while waiting to respawn: who is being watched, who shot us down, and the smoothed camera.
+  private specId = -1; private killerId = -1; private specCam = new Vector3(); private specQ = new Quaternion(); private specFresh = true;
 
   constructor(game: Game, link: Link, welcome: Extract<ServerMessage, { t: 'welcome' }>) {
     this.game = game;
@@ -271,6 +275,7 @@ export class Session {
       this.alive = false; this.own = null;
       this.deathPos.copy(this.pos);
       this.respawnAt = now + W.RESPAWN_MS;
+      this.specId = -1; this.specFresh = true;
     }
   }
 
@@ -410,6 +415,7 @@ export class Session {
           else if (e.assists.includes(this.myId)) hud.center('ASSIST', `${victim}  +50`, 1800);
           if (e.victim === this.myId) {
             this.streak = 0;
+            this.killerId = e.killer;
             hud.center(e.killer >= 0 ? `SHOT DOWN BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : 'YOU CRASHED', '', 3000);
           }
           break;
@@ -462,6 +468,11 @@ export class Session {
     }
     if (inp.actHit('target')) this.cycleTarget();
     if (inp.actHit('level')) { this.leveling = true; this.holdPitch = 0; }
+    // Waiting to respawn: step through the aircraft that may be watched. None of this reaches the server.
+    if (!this.alive) {
+      if (inp.actHit('turnRight') || inp.hit('ArrowRight') || inp.mouseHit(0)) this.stepSpectate(1);
+      else if (inp.actHit('turnLeft') || inp.hit('ArrowLeft') || inp.mouseHit(2)) this.stepSpectate(-1);
+    }
 
     this.acc += dt;
     let steps = 0;
@@ -630,6 +641,43 @@ export class Session {
     this.game.sfx.lockTick();
   }
 
+  /**
+   * Aircraft a waiting pilot may watch. In team games only the pilot's own side, people and AI alike,
+   * so a spectator never follows an opponent around; with no teams there is nobody to favour.
+   */
+  private spectateIds(): number[] {
+    const flying: { id: number; team: number }[] = [];
+    for (const v of this.planes.values()) if (v.shown) flying.push({ id: v.id, team: this.roster.get(v.id)?.[2] ?? -1 });
+    return spectateList(this.match?.mode ?? 'ffa', this.myId, this.roster.get(this.myId)?.[2] ?? -1, flying);
+  }
+
+  /** The aircraft being watched, choosing one when there is none (or it has gone): the killer where allowed, else the nearest. */
+  private spectated(): PlaneView | null {
+    if (this.alive || this.match?.phase === 'ended') return null;
+    const list = this.spectateIds();
+    let nearest = -1, best = Infinity;
+    for (const id of list) { const d = this.planes.get(id)!.pos.distanceToSquared(this.deathPos); if (d < best) { best = d; nearest = id; } }
+    const id = spectatePick(list, this.specId, this.killerId, nearest);
+    if (id !== this.specId) { this.specId = id; this.specFresh = true; }
+    return this.planes.get(id) ?? null;
+  }
+
+  private stepSpectate(dir: number): void {
+    const list = this.spectateIds();
+    if (list.length < 2 || this.match?.phase === 'ended') return;
+    this.specId = spectateStep(list, this.specId, dir);
+    this.specFresh = true;
+    this.game.sfx.lockTick();
+  }
+
+  /** Name, aircraft, rank, hull and score of the aircraft being watched, for the spectator panel. */
+  private spectateLine(): string {
+    const v = this.spectated(), r = v ? this.roster.get(v.id) : undefined;
+    if (!v || !r) return '';
+    const rank = r[9] & RF_DRONE ? 'AI pilot' : RANKS[r[11]] ? `${RANKS[r[11]].mark} ${RANKS[r[11]].name}` : 'Pilot';
+    return `${r[1]}  ·  ${v.model.def.name}  ·  ${rank}  ·  Hull ${Math.round(clamp(v.hp, 0, 1) * 100)}%  ·  Score ${r[7]}  (${r[4]} K / ${r[5]} D)`;
+  }
+
   private updateCamera(dt: number): void {
     const g = this.game, cam = g.camera, s = g.settings;
     let fov = s.fov;
@@ -668,10 +716,30 @@ export class Session {
       }
       fov += clamp(this.pred.vel.length() / this.def.maxSpeed - 0.6, 0, 0.7) * (s.camera === 2 ? 0 : 16);
     } else {
-      // Death camera: slow orbit around the wreck.
-      this.orbit += dt * 0.35;
-      cam.position.set(this.deathPos.x + Math.cos(this.orbit) * 70, this.deathPos.y + 28, this.deathPos.z + Math.sin(this.orbit) * 70);
-      cam.lookAt(this.deathPos);
+      const sv = this.spectated();
+      if (sv) {
+        // Spectating: a chase camera that eases after the aircraft, so cuts between pilots and snapshot steps stay smooth.
+        const f = va.copy(FWD).applyQuaternion(sv.quat);
+        vb.copy(UP).applyQuaternion(sv.quat);
+        const w = 0.62 * clamp(vb.y * 2, 0, 1) * (1 - f.y * f.y);
+        vb.multiplyScalar(1 - w).addScaledVector(UP, w);
+        qa.setFromRotationMatrix(m4.lookAt(ZERO, f, vb));
+        if (this.specFresh) { this.specQ.copy(qa); }
+        else this.specQ.slerp(qa, 1 - Math.exp(-5 * dt));
+        vc.set(0, 6.4, 24).applyQuaternion(this.specQ).add(sv.pos);
+        // A new subject: glide across for a moment if it is near, cut if it is far away.
+        if (this.specFresh && this.specCam.distanceToSquared(vc) > 1500 * 1500) this.specCam.copy(vc);
+        else this.specCam.lerp(vc, 1 - Math.exp(-(this.specFresh ? 4 : 12) * dt));
+        if (this.specCam.distanceToSquared(vc) < 9) this.specFresh = false;
+        cam.position.copy(this.specCam);
+        cam.quaternion.copy(this.specQ);
+      } else {
+        // Death camera: slow orbit around the wreck.
+        this.orbit += dt * 0.35;
+        cam.position.set(this.deathPos.x + Math.cos(this.orbit) * 70, this.deathPos.y + 28, this.deathPos.z + Math.sin(this.orbit) * 70);
+        cam.lookAt(this.deathPos);
+        this.specCam.copy(cam.position);
+      }
     }
     if (this.shake > 0.01) {
       cam.position.x += (Math.random() - 0.5) * this.shake; cam.position.y += (Math.random() - 0.5) * this.shake; cam.position.z += (Math.random() - 0.5) * this.shake;
@@ -920,6 +988,7 @@ export class Session {
       this.supplyDist = best;
     }
     const supply = this.supplyStatus();
+    const spec = this.spectateLine();
 
     const me = this.roster.get(this.myId);
     const serverNow = performance.now() + this.offset;
@@ -950,6 +1019,7 @@ export class Session {
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
       flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(g.settings.keys.flare),
       supplyLine: supply.line, supplyFrac: supply.frac, supplyOn: supply.on,
+      spec, specKeys: spec ? `${g.settings.control === 'keyboard' ? `${keyName(g.settings.keys.turnLeft)} / ${keyName(g.settings.keys.turnRight)}` : 'Click / right-click, or ← / →'}: next or previous pilot${m?.mode === 'tdm' ? '  ·  your team only' : ''}` : '',
       target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,
     }, dt);
     g.hud.setHint(g.input.enabled && g.input.wantLock && !g.input.locked ? 'Click to take control of your aircraft' : '');

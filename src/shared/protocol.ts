@@ -50,8 +50,8 @@ export interface MatchInfo {
   /** Winning team (TDM) or player id (FFA); -1 for none/draw. */
   winner: number;
 }
-/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin] */
-export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number];
+/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin, rank] */
+export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number, number];
 
 export type GameEvent =
   | { k: 'hit'; a: number; v: number; d: number; x: number; y: number; z: number }

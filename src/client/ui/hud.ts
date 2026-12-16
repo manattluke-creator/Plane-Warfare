@@ -30,6 +30,8 @@ export interface HudStatus {
   flares: number; flareCd: number; flareKey: string;
   /** Airfield resupply: message ('' hides the panel), overall progress 0..1 (-1 = no bar) and whether it is under way. */
   supplyLine: string; supplyFrac: number; supplyOn: boolean;
+  /** While waiting to respawn: who is being watched ('' = nobody) and the key reminder under it. */
+  spec: string; specKeys: string;
   /** One-line description of the selected target, or ''. */
   target: string;
   /** Key reminder shown along the bottom, or ''. */
@@ -66,7 +68,7 @@ export class Hud {
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
-  private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private supplyEl: HTMLElement; private supplyText: HTMLElement; private supplyBar: HTMLElement; private toasts: HTMLElement;
+  private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private specEl: HTMLElement; private specText: HTMLElement; private specKeys: HTMLElement; private supplyEl: HTMLElement; private supplyText: HTMLElement; private supplyBar: HTMLElement; private toasts: HTMLElement;
   readonly map: Minimap;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
@@ -103,6 +105,11 @@ export class Hud {
     this.streakRow.classList.add('hud-streak');
     this.targetEl = el('div', 'hud-target', root);
     this.toasts = el('div', 'hud-toasts', root);
+    this.specEl = el('div', 'hud-spec', root);
+    el('div', 'hud-spec-tag', this.specEl, 'SPECTATING');
+    this.specText = el('div', 'hud-spec-main', this.specEl);
+    this.specKeys = el('div', 'hud-spec-keys', this.specEl);
+    this.specEl.hidden = true;
     this.supplyEl = el('div', 'hud-supply', root);
     this.supplyText = el('div', '', this.supplyEl);
     this.supplyBar = el('div', 'hud-fill', el('div', 'hud-bar', this.supplyEl));
@@ -433,6 +440,8 @@ export class Hud {
     this.coinEl.textContent = `+${s.coins}`;
     this.streakRow.hidden = s.streak < 2;
     if (s.streak >= 2) this.streakEl.textContent = `×${s.streak}${streakRank(s.streak) ? ` ${streakRank(s.streak)!.name.toUpperCase()}` : ''}`;
+    this.specEl.hidden = !s.spec;
+    if (s.spec) { this.specText.textContent = s.spec; this.specKeys.textContent = s.specKeys; }
     this.supplyEl.hidden = !s.supplyLine;
     if (s.supplyLine) {
       this.supplyText.textContent = s.supplyLine;

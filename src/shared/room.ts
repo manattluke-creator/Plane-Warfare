@@ -62,6 +62,8 @@ export class Player {
   team = -1; aircraft = 0; nextAircraft = 0;
   /** Paint scheme flown this life (cosmetic), and the owner's equipped scheme per aircraft key. */
   skin = 0; skins: SkinState | null = null;
+  /** Index into RANKS, for display only (-1 = none: AI pilots and drones). */
+  rank = -1;
   /** AI pilot state for online bots (null for people and for practice drones). */
   bot: BotState | null = null;
   connected = true; token = ''; leftAt = 0; ping = 0;
@@ -196,6 +198,14 @@ export class GameRoom {
     if (p) p.skins = skins;
   }
 
+  /** The pilot's rank (an index into RANKS), shown to spectators and nowhere else in the simulation. */
+  setRank(id: number, rank: number): void {
+    const p = this.players.get(id);
+    if (!p || p.drone || p.rank === rank) return;
+    p.rank = clamp(Math.round(rank), -1, 50);
+    this.rosterDirty = true;
+  }
+
   /** Upgrade levels per aircraft key; they take effect at the player's next spawn. */
   setUpgrades(id: number, upgrades: Record<string, number[]> | null): void {
     const p = this.players.get(id);
@@ -305,7 +315,7 @@ export class GameRoom {
     const rows: RosterRow[] = [];
     for (const p of this.players.values()) {
       rows.push([p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
-        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE), p.skin]);
+        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE), p.skin, p.rank]);
     }
     return rows;
   }

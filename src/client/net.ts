@@ -4,6 +4,7 @@
  */
 import type { ServerMessage } from '../shared/protocol.ts';
 import { GameRoom, TICK_MS } from '../shared/room.ts';
+import { rankIndex } from '../shared/ranks.ts';
 import { serverNotice, sessionToken } from './account.ts';
 import { profile, savedToken, setProfile } from './profile.ts';
 
@@ -241,6 +242,7 @@ export class LocalLink implements Link {
     // Practice flies the aircraft as upgraded online, but the practice room never pays coins.
     this.room.setUpgrades(this.playerId, profile()?.up ?? null);
     this.room.setSkins(this.playerId, profile()?.skins ?? null);
+    this.room.setRank(this.playerId, rankIndex(profile()?.stats?.xp ?? 0));
   }
 
   sendJson(o: Record<string, unknown>): void {
