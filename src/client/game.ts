@@ -44,6 +44,7 @@ export class Game {
   private showT = 0;
   private stats = $('stats');
   private last = performance.now();
+  private cullT = 0;
   private frames = 0; private statT = 0; private worst = 0; private cpu = 0;
   // Auto quality: resolution scale that follows the measured frame rate.
   private scale = 1; private slow = 0; private fast = 0; private probe = 0; private probeFps = 0; private holdUntil = 0;
@@ -86,8 +87,10 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
     if (s.quality !== 'auto') this.scale = 1;
-    this.input.wantLock = s.control !== 'keyboard';
+    this.input.wantLock = s.control === 'mouseAim' || s.control === 'direct';
+    this.sfx.setLevels(s.sfxVol, s.engineOn, s.engineVol);
     if (!this.input.wantLock) this.input.unlock();
+    document.body.classList.toggle('pointer-steer', s.control === 'pointer');
     this.sfx.setVolume(s.volume);
     this.stats.hidden = !s.showFps;
     this.resize();
@@ -174,6 +177,7 @@ export class Game {
     } else this.flyShowcase(dt);
     this.fx.update(dt);
     this.world.update(this.camera.position, this.session?.focus() ?? null);
+    if ((this.cullT -= dt) <= 0) { this.cullT = 0.5; this.targets.cull(this.camera.position, this.quality.viewDist); }
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
     this.cpu += performance.now() - now;

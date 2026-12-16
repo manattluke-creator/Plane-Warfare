@@ -9,7 +9,7 @@ import {
   MeshLambertMaterial, PlaneGeometry, Quaternion, SphereGeometry, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { AIRFIELDS, ISLANDS, MAP_CEILING, MAP_HALF, noise2, terrainHeight, type Airfield, type Island } from '../../shared/map.ts';
+import { AIRFIELDS, ISLANDS, MAP_CEILING, MAP_HALF, inSite, noise2, terrainHeight, type Airfield, type Island } from '../../shared/map.ts';
 import { clamp, mulberry32 } from '../../shared/math.ts';
 import type { QualityPreset } from '../settings.ts';
 import { TEAM_BLUE, TEAM_NONE, TEAM_RED, prep } from './models.ts';
@@ -103,7 +103,7 @@ function airfieldGeometry(a: Airfield): BufferGeometry {
 }
 
 function nearAirfield(x: number, z: number): boolean {
-  return AIRFIELDS.some((a) => Math.abs(x - a.x) < 330 && Math.abs(z - a.z) < a.length * 0.6 + 80);
+  return inSite(x, z, 30) || AIRFIELDS.some((a) => Math.abs(x - a.x) < 330 && Math.abs(z - a.z) < a.length * 0.6 + 80);
 }
 
 const houseGeometry = mergeGeometries([

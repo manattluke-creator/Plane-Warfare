@@ -7,10 +7,10 @@
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
 import { copyFlightState, createFlightState, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
-import { GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, TARGET_KINDS, terrainHeight, type GroundTarget } from '../shared/map.ts';
+import { GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import {
-  BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
+  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
 import { DT } from '../shared/room.ts';
@@ -28,7 +28,7 @@ const INTERP_MS = 130;
 const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0), ZERO = new Vector3();
 const va = new Vector3(), vb = new Vector3(), vc = new Vector3(), qa = new Quaternion(), m4 = new Matrix4();
 const COIN_TEXT: Record<RewardReason, string> = {
-  kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus',
+  kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus', complex: 'Whole site destroyed',
   win: 'Victory bonus', match: 'Match completed', death: '',
 };
 const range = (d: number): string => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`);
@@ -77,6 +77,9 @@ export class Session {
   // Ground targets (health percent, 0 = destroyed), bombing aid and earnings.
   private targetHp: number[] = GROUND_TARGETS.map(() => 100);
   private near: GroundTarget[] = []; private nearT = 0;
+  private siteAlive: number[] = SITES.map((s) => s.targets.length); private nearSite: Site | null = null; private farSites: Site[] = [];
+  // Gun aiming: smoothed lead offset to the enemy being aimed at, and the aim-assist state shown on the HUD.
+  private lead = new Vector3(); private leadId = -1; private leadHalf = 0; private assistState = 0;
   private impact = new Vector3(); private impactOk = false; private impactT = 0;
   private targetSel = -1; private targetLine = '';
   private earned = 0; private balance = -1; private helpUntil = performance.now() + 45_000;
@@ -163,7 +166,7 @@ export class Session {
         break;
       case 'targets':
         this.targetHp = m.s.slice(0, GROUND_TARGETS.length);
-        this.targetHp.forEach((hp, i) => this.game.targets.set(i, hp > 0));
+        this.targetHp.forEach((hp, i) => this.game.targets.setHp(i, hp));
         break;
       case 'loadout':
         if (AIRCRAFT[m.a]) { this.myAircraft = m.a; this.def = upgradedDef(aircraftDef(m.a), m.lv); }
@@ -301,7 +304,14 @@ export class Session {
           break;
         case 'tgt':
           this.targetHp[e.id] = e.hp;
+          g.targets.setHp(e.id, e.hp);
           break;
+        case 'site': {
+          const s = SITES[e.id];
+          if (!s) break;
+          hud.center(`${s.name.toUpperCase()} DESTROYED`, e.by === this.myId ? 'You struck the final blow' : `Final blow: ${this.name(e.by)}`, 3200);
+          break;
+        }
         case 'tup':
           this.targetHp[e.id] = 100;
           g.targets.set(e.id, true);
@@ -355,6 +365,14 @@ export class Session {
     if (s.control === 'mouseAim') {
       this.aimYaw -= inp.mouseX * k;
       this.aimPitch = clamp(this.aimPitch - inp.mouseY * k * inv, -1.5, 1.5);
+    } else if (s.control === 'pointer' && this.alive) {
+      // Pointer steering. Left and right: the aim point sits off the nose by an angle that grows with the pointer's
+      // distance from the screen centre, so the turn tightens the farther out it is and the centre flies straight.
+      // Up and down: the pointer's height is the climb angle itself, so returning to the centre levels the aircraft.
+      const shape = (v: number): number => { const a = Math.max(0, Math.abs(v) - 0.06) / 0.94; return Math.sign(v) * a * (0.6 + 0.4 * a); };
+      const f = va.copy(FWD).applyQuaternion(this.pred.quat), gain = clamp(s.sensitivity, 0.5, 1.6);
+      this.aimYaw = Math.atan2(-f.x, -f.z) - shape(inp.px) * 0.28 * gain;
+      this.aimPitch = -shape(inp.py) * 0.8 * inv;
     } else if (s.control === 'direct') {
       const ease = Math.exp(-1.6 * dt);
       this.stickX = clamp(this.stickX + inp.mouseX * k * 2.2, -1, 1) * ease;
@@ -414,7 +432,7 @@ export class Session {
         keyboardControls(this.pred, this.def, c, this.ctl);
         pkt.pitch = this.ctl.pitch; pkt.yaw = this.ctl.yaw; pkt.roll = this.ctl.roll;
       } else {
-        if (s.control === 'mouseAim') {
+        if (s.control === 'mouseAim' || s.control === 'pointer') {
           steerToward(this.pred, this.aim, this.ctl);
           pkt.pitch = this.ctl.pitch; pkt.yaw = this.ctl.yaw; pkt.roll = this.ctl.roll;
         } else { pkt.pitch = -this.stickY * inv; pkt.roll = this.stickX; }
@@ -423,6 +441,7 @@ export class Session {
         if (kt !== 0) pkt.yaw = kt;
       }
       if (inp.mouseDown(0) || inp.act('fire')) pkt.buttons |= BTN_FIRE;
+      if (s.aimAssist) pkt.buttons |= BTN_ASSIST;
       if (inp.act('brake')) pkt.buttons |= BTN_BRAKE;
       if (inp.act('bomb')) pkt.buttons |= BTN_BOMB;
       if (this.wantMissile) pkt.buttons |= BTN_MISSILE;
@@ -447,15 +466,18 @@ export class Session {
     const own = this.own;
     if ((pkt.buttons & BTN_FIRE) !== 0 && own && own.ammo > 0 && own.reload <= 0 && this.match?.phase !== 'ended') {
       this.gunT -= DT;
-      while (this.gunT <= 0) { this.gunT += 120 / def.gun.rpm; this.tracer(this.pred.pos, this.pred.quat, this.pred.vel, def, this.gunIdx++); }
+      // With the crosshair in the aim box the server guides the rounds, so draw them going to the aim point.
+      const to = this.assistState === 2 && this.leadId >= 0 ? va.copy(this.lead).normalize() : null;
+      while (this.gunT <= 0) { this.gunT += 120 / def.gun.rpm; this.tracer(this.pred.pos, this.pred.quat, this.pred.vel, def, this.gunIdx++, to); }
       if ((this.gunSoundT -= DT) <= 0) { this.gunSoundT = 0.09; g.sfx.gun(); }
     } else this.gunT = 0;
   }
 
-  private tracer(pos: Vector3, quat: Quaternion, vel: Vector3, def: AircraftDef, idx: number): void {
+  private tracer(pos: Vector3, quat: Quaternion, vel: Vector3, def: AircraftDef, idx: number, dir: Vector3 | null = null): void {
     const m = def.gun.mounts[idx % def.gun.mounts.length];
     vb.set(m[0], m[1], m[2] - 1).applyQuaternion(quat).add(pos);
-    vc.copy(FWD).applyQuaternion(quat).multiplyScalar(W.BULLET_SPEED).add(vel);
+    if (dir) vc.copy(dir); else vc.copy(FWD).applyQuaternion(quat);
+    vc.multiplyScalar(W.BULLET_SPEED).add(vel);
     this.game.fx.tracer(vb, vc, W.BULLET_LIFE * 0.85);
     this.game.fx.muzzle(vb, vel);
   }
@@ -499,6 +521,11 @@ export class Session {
       if (m.vel.lengthSq() > 1) m.mesh.quaternion.setFromUnitVectors(FWD, vb.copy(m.vel).normalize());
       if ((m.trailT -= dt) <= 0) { m.trailT = 0.03; g.fx.missileTrail(m.pos); }
     }
+  }
+
+  private friendlySite(s: Site): boolean {
+    const mine = this.roster.get(this.myId)?.[2] ?? -1;
+    return this.match?.mode === 'tdm' && s.team >= 0 && s.team === mine;
   }
 
   private friendlyTarget(t: GroundTarget): boolean {
@@ -576,18 +603,30 @@ export class Session {
     cam.updateMatrixWorld();
   }
 
-  /** Nearest standing ground targets (refreshed twice a second) and where a bomb dropped now would land. */
+  /** Standing targets near the aircraft, the site they belong to, and where a bomb dropped now would land. */
   private scanGround(dt: number): void {
     if ((this.nearT -= dt) <= 0) {
-      this.nearT = 0.5;
+      this.nearT = 0.4;
       const list: { t: GroundTarget; d: number }[] = [];
-      for (const t of GROUND_TARGETS) {
-        if (this.targetHp[t.id] <= 0) continue;
-        const d = Math.hypot(t.x - this.pos.x, t.z - this.pos.z);
-        if (d < 4000) list.push({ t, d });
+      let site: Site | null = null, sd = 2600;
+      for (const s of SITES) {
+        const d = Math.hypot(s.x - this.pos.x, s.z - this.pos.z) - s.r;
+        let alive = 0;
+        for (const id of s.targets) if (this.targetHp[id] > 0) alive++;
+        this.siteAlive[s.id] = alive;
+        if (d < sd && !this.friendlySite(s)) { sd = d; site = s; }
+        if (d > 1700) continue;
+        for (const id of s.targets) {
+          if (this.targetHp[id] <= 0) continue;
+          const t = GROUND_TARGETS[id];
+          list.push({ t, d: Math.hypot(t.x - this.pos.x, t.z - this.pos.z) });
+        }
       }
       list.sort((a, b) => a.d - b.d);
-      this.near = list.slice(0, 8).map((e) => e.t);
+      this.near = list.slice(0, 22).map((e) => e.t);
+      const d2 = (s: Site): number => (s.x - this.pos.x) ** 2 + (s.z - this.pos.z) ** 2;
+      this.farSites = SITES.filter((s) => d2(s) < 5500 ** 2 && (this.siteAlive[s.id] > 0 || s === site)).sort((a, b) => d2(a) - d2(b)).slice(0, 4);
+      this.nearSite = site;
     }
     if ((this.impactT -= dt) <= 0) {
       this.impactT = 0.1;
@@ -604,11 +643,36 @@ export class Session {
     }
   }
 
+  /**
+   * Predicted aim point for guns against `v` (smoothed so it glides as the enemy manoeuvres) and whether
+   * the crosshair is inside its aim-assist box. Mirrors the server's test; the server has the final say.
+   */
+  private aimAt(v: PlaneView, dt: number): void {
+    const rel = vb.subVectors(v.pos, this.pos), own = this.pred.vel;
+    const tof = W.leadTime(rel.x, rel.y, rel.z, v.vel.x - own.x, v.vel.y - own.y, v.vel.z - own.z, W.BULLET_SPEED);
+    this.assistState = 0;
+    if (tof <= 0) { this.leadId = -1; return; }
+    rel.addScaledVector(v.vel, tof).addScaledVector(own, -tof);
+    if (this.leadId === v.id) this.lead.lerp(rel, 1 - Math.exp(-16 * dt)); else this.lead.copy(rel);
+    this.leadId = v.id;
+    const dist = this.lead.length(), half = W.assistHalf(dist);
+    this.leadHalf = half;
+    if (!this.game.settings.aimAssist || dist > W.ASSIST_RANGE || dist < 15 || (v.flags & PF_PROTECTED) !== 0) return;
+    const l = vc.copy(this.lead).applyQuaternion(qa.copy(this.quat).invert());
+    const inside = l.z < 0 && Math.abs(Math.atan2(l.x, -l.z)) < half && Math.abs(Math.atan2(l.y, -l.z)) < half;
+    this.assistState = inside ? 2 : 1;
+    for (let k = 1; k <= 6; k++) {
+      const f = k / 7, y = this.pos.y + this.lead.y * f;
+      if (y < 1100 && y < terrainHeight(this.pos.x + this.lead.x * f, this.pos.z + this.lead.z * f)) { this.assistState = 3; break; }
+    }
+  }
+
   /** Missile lock logic plus everything drawn on the HUD canvas. */
   private drawHud(dt: number): void {
     const g = this.game, hud = g.hud;
     hud.begin();
     this.targetLine = '';
+    this.assistState = 0;
     if (this.alive) {
       this.scanGround(dt);
       const fwd = va.copy(FWD).applyQuaternion(this.quat);
@@ -635,14 +699,25 @@ export class Session {
         if (lock >= 1) g.sfx.lockOn(); else g.sfx.lockTick();
       }
       const practice = this.match?.mode === 'practice';
+
+      // Ground: distant sites as one marker each, the structures of nearby sites individually.
+      // Only the few nearest are named, so the sky does not fill with labels; the radar shows the rest.
+      for (const s of this.farSites) {
+        const d = Math.hypot(s.x - this.pos.x, s.z - this.pos.z);
+        if (d > 1500 + s.r) hud.siteMarker(vb.set(s.x, s.y + 40, s.z), s.name, this.siteAlive[s.id] / s.targets.length, d, this.friendlySite(s));
+      }
+      let labels = 0;
       for (const t of this.near) {
         const d = vb.set(t.x, t.y + 6, t.z).distanceTo(this.pos), friend = this.friendlyTarget(t);
-        hud.groundMarker(vb, friend || d > 2200 ? '' : `${TARGET_KINDS[t.type].name} ${range(d)}`, this.targetHp[t.id] / 100, friend);
+        const named = !friend && labels < 4 && d < 1300 && fwd.angleTo(vc.subVectors(vb, this.pos)) < 0.5;
+        if (named) labels++;
+        hud.groundMarker(vb, named ? `${TARGET_KINDS[t.type].name} ${range(d)}` : '', this.targetHp[t.id] / 100, friend);
       }
       if (this.impactOk) hud.impact(this.impact);
+
       for (const v of this.planes.values()) {
         if (!v.shown || v.id === this.myId) continue;
-        hud.marker(v.pos, this.name(v.id), v.pos.distanceTo(this.pos), this.isFriend(v.id), v.id === this.lockId ? lock : -1, v.hp);
+        hud.marker(v.pos, this.name(v.id), v.pos.distanceTo(this.pos), this.isFriend(v.id), v.id === this.lockId ? lock : -1, v.hp, v === sel);
       }
       const shown = sel ?? target ?? null;
       if (shown) {
@@ -651,23 +726,22 @@ export class Session {
         const state = shown.id !== this.lockId ? (stock <= 0 ? 'NO MISSILES' : d > W.LOCK_RANGE ? 'OUT OF RANGE' : !canLock ? 'RELOADING' : 'NOT IN SIGHT')
           : lock >= 1 ? 'LOCKED · FIRE' : `LOCKING ${Math.round(lock * 100)}%`;
         this.targetLine = `TARGET  ${this.name(shown.id)} · ${shown.model.def.name} · ${range(d)} · HP ${Math.round(shown.hp * 100)}%  —  ${state}`;
-      } else {
-        const t = this.near.find((n) => !this.friendlyTarget(n));
-        if (t) {
-          const d = Math.hypot(t.x - this.pos.x, t.z - this.pos.z), kind = TARGET_KINDS[t.type];
-          if (d < 2500) this.targetLine = `GROUND TARGET  ${kind.name} · ${range(d)} · ${Math.round(this.targetHp[t.id])}%` + (practice ? '' : ` · ${kind.coins} coins`);
-        }
+      } else if (this.nearSite) {
+        const s = this.nearSite, left = this.siteAlive[s.id], d = Math.max(0, Math.hypot(s.x - this.pos.x, s.z - this.pos.z) - s.r);
+        this.targetLine = `${s.name.toUpperCase()}  ${left}/${s.targets.length} targets · ${Math.round((100 * left) / s.targets.length)}% standing · ${range(d)}`
+          + (left === 0 ? ' · DESTROYED' : practice ? '' : ` · bonus ${s.bonus} coins`);
       }
-      if (lead) {
-        const tof = lead.pos.distanceTo(this.pos) / W.BULLET_SPEED;
-        hud.leadPip(vb.copy(lead.pos).addScaledVector(lead.vel, tof).addScaledVector(this.pred.vel, -tof));
-      }
-      hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800));
-      if (g.settings.control === 'mouseAim') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
+
+      // Guns: the selected enemy if it is in front, otherwise whoever is nearest the crosshair.
+      const gunAt = sel && fwd.angleTo(vb.subVectors(sel.pos, this.pos)) < 0.6 && sel.pos.distanceTo(this.pos) < 1400 ? sel : lead;
+      if (gunAt) {
+        this.aimAt(gunAt, dt);
+        if (this.leadId >= 0) hud.aimBox(vb.copy(this.pos).add(this.lead), this.leadHalf, this.assistState);
+      } else this.leadId = -1;
+      hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2);
+      if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
       hud.radarBegin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z));
-      for (const t of GROUND_TARGETS) {
-        if (this.targetHp[t.id] > 0) hud.radarGround(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
-      }
+      for (const s of SITES) hud.radarSite(s.x - this.pos.x, s.z - this.pos.z, this.friendlySite(s), this.siteAlive[s.id] > 0);
       for (const v of this.planes.values()) {
         if (v.shown && v.id !== this.myId) hud.radarBlip(v.pos.x - this.pos.x, v.pos.z - this.pos.z, this.isFriend(v.id));
       }
@@ -692,7 +766,7 @@ export class Session {
     if (performance.now() > this.helpUntil) return '';
     const fly = s.control === 'keyboard'
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
-      : 'Mouse steers';
+      : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
     return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
   }
 

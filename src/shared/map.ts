@@ -55,8 +55,8 @@ export function noise2(x: number, z: number): number {
   return lerp(a, b, v) * 2 - 1;
 }
 
-/** Ground height in metres; sea level is 0 and anything below it is under water. */
-export function terrainHeight(x: number, z: number): number {
+/** Natural ground height before military sites are levelled. */
+function baseHeight(x: number, z: number): number {
   let h = -60;
   for (const is of ISLANDS) {
     const dx = x - is.x, dz = z - is.z;
@@ -81,6 +81,66 @@ export function terrainHeight(x: number, z: number): number {
   return h;
 }
 
+// ---- military sites ---------------------------------------------------------------------------
+
+export type SiteKind = 'airbase' | 'camp' | 'town' | 'industry' | 'outpost';
+/** hx/hz: half-extents of a strip site laid out beside a runway (0 for round sites of radius r). */
+interface SiteDef { kind: SiteKind; name: string; x: number; z: number; r: number; team: number; hx: number; hz: number }
+
+/** +1 / -1: the side of the runway (along x) that the hangars stand on. */
+export function airfieldSide(a: Airfield): number {
+  let best = Infinity, side = 1;
+  for (const is of ISLANDS) { const d = Math.hypot(is.x - a.x, is.z - a.z); if (d < best) { best = d; side = is.x >= a.x ? 1 : -1; } }
+  return side;
+}
+
+const SITE_DEFS: SiteDef[] = ((): SiteDef[] => {
+  const d: SiteDef[] = [];
+  const strip = (a: Airfield, kind: SiteKind, name: string, hz: number): void => {
+    d.push({ kind, name, x: a.x - airfieldSide(a) * 160, z: a.z, r: hz, team: a.team, hx: 85, hz });
+  };
+  const round = (kind: SiteKind, name: string, x: number, z: number, r: number, team: number): void => {
+    d.push({ kind, name, x, z, r, team, hx: 0, hz: 0 });
+  };
+  strip(AIRFIELDS[0], 'airbase', 'Redstone Airbase', 430);
+  strip(AIRFIELDS[1], 'airbase', 'Bluewater Airbase', 430);
+  round('camp', 'Camp Ember', -3480, -890, 200, 0);
+  round('camp', 'Camp Frost', 3480, 890, 200, 1);
+  round('camp', 'Camp Viper', 2000, -1960, 200, -1);
+  round('camp', 'Camp Jackal', -2000, 1975, 200, -1);
+  round('town', 'Redwater', -2950, 720, 190, 0);
+  round('town', 'Bluehaven', 2950, -720, 190, 1);
+  round('town', 'Port Halden', 250, -990, 190, -1);
+  round('industry', 'Kestrel Refinery', -200, 980, 200, -1);
+  round('industry', 'Ironworks Yard', 2060, 2480, 180, -1);
+  strip(AIRFIELDS[2], 'industry', 'Northfield Fuel Depot', 260);
+  const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'];
+  ISLANDS.slice(7).forEach((is, i) => {
+    const l = Math.hypot(is.x, is.z);
+    round('outpost', `Outpost ${names[i]}`, Math.round(is.x - (is.x / l) * is.r * 0.72), Math.round(is.z - (is.z / l) * is.r * 0.72), 85, -1);
+  });
+  return d;
+})();
+
+/** Level ground under each round site (strip sites stand on the already flat airfield apron). */
+const PADS = SITE_DEFS.filter((d) => d.hx === 0).map((d) => {
+  let sum = baseHeight(d.x, d.z);
+  for (let k = 0; k < 8; k++) sum += baseHeight(d.x + Math.cos(k * 0.785) * d.r * 0.6, d.z + Math.sin(k * 0.785) * d.r * 0.6);
+  return { x: d.x, z: d.z, r: d.r, elev: clamp(sum / 9, 9, 38) };
+});
+
+/** Ground height in metres; sea level is 0 and anything below it is under water. */
+export function terrainHeight(x: number, z: number): number {
+  let h = baseHeight(x, z);
+  for (const p of PADS) {
+    const dx = x - p.x, dz = z - p.z, lim = p.r + 90;
+    if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
+    const d = Math.sqrt(dx * dx + dz * dz) - p.r;
+    if (d < 90) h = lerp(h, p.elev, 1 - smoothstep(0, 90, d));
+  }
+  return h;
+}
+
 const TDM_SPAWNS: SpawnPoint[][] = [0, 1].map((team) => {
   const side = team === 0 ? -1 : 1;
   return Array.from({ length: 6 }, (_, i) => ({
@@ -100,56 +160,108 @@ export function spawnPoints(mode: string, team: number): SpawnPoint[] {
 
 // ---- ground targets ---------------------------------------------------------------------------
 
-export type TargetType = 'bunker' | 'depot' | 'radar' | 'aa' | 'tank';
-/** gun = share of machine-gun damage that gets through (bunkers need bombs). */
+export type TargetType = 'command' | 'bunker' | 'hangar' | 'depot' | 'barracks' | 'house' | 'radar' | 'fuel' | 'aa' | 'tank' | 'truck' | 'tower' | 'tent';
+/** gun = share of machine-gun damage that gets through (hardened buildings need bombs). */
 export interface TargetKind { name: string; hp: number; coins: number; radius: number; gun: number }
 export const TARGET_KINDS: Record<TargetType, TargetKind> = {
-  bunker: { name: 'Command bunker', hp: 260, coins: 60, radius: 16, gun: 0.1 },
-  depot: { name: 'Supply depot', hp: 180, coins: 45, radius: 15, gun: 0.25 },
+  command: { name: 'Command centre', hp: 300, coins: 70, radius: 16, gun: 0.1 },
+  bunker: { name: 'Bunker', hp: 240, coins: 50, radius: 14, gun: 0.1 },
+  hangar: { name: 'Hangar', hp: 220, coins: 40, radius: 17, gun: 0.2 },
+  depot: { name: 'Warehouse', hp: 170, coins: 35, radius: 15, gun: 0.25 },
+  barracks: { name: 'Barracks', hp: 140, coins: 25, radius: 14, gun: 0.3 },
+  house: { name: 'Garrison house', hp: 100, coins: 20, radius: 11, gun: 0.5 },
   radar: { name: 'Radar station', hp: 120, coins: 40, radius: 12, gun: 0.5 },
-  aa: { name: 'Anti-aircraft gun', hp: 110, coins: 50, radius: 9, gun: 0.6 },
+  fuel: { name: 'Fuel tank', hp: 90, coins: 30, radius: 10, gun: 0.7 },
+  aa: { name: 'Anti-aircraft gun', hp: 110, coins: 45, radius: 9, gun: 0.6 },
   tank: { name: 'Tank', hp: 90, coins: 30, radius: 8, gun: 0.4 },
+  truck: { name: 'Military truck', hp: 50, coins: 15, radius: 7, gun: 1 },
+  tower: { name: 'Watchtower', hp: 60, coins: 15, radius: 6, gun: 0.8 },
+  tent: { name: 'Tent', hp: 40, coins: 10, radius: 8, gun: 1 },
 };
-/** team: 0 = Red base, 1 = Blue base, -1 = neutral. */
-export interface GroundTarget { id: number; type: TargetType; x: number; y: number; z: number; team: number; rot: number }
-
-/** +1 / -1: the side of the runway (along x) that the hangars stand on. */
-export function airfieldSide(a: Airfield): number {
-  let best = Infinity, side = 1;
-  for (const is of ISLANDS) { const d = Math.hypot(is.x - a.x, is.z - a.z); if (d < best) { best = d; side = is.x >= a.x ? 1 : -1; } }
-  return side;
+/** team: 0 = Red, 1 = Blue, -1 = neutral. site: index into SITES. */
+export interface GroundTarget { id: number; type: TargetType; x: number; y: number; z: number; team: number; rot: number; site: number }
+export interface Site {
+  id: number; kind: SiteKind; name: string; x: number; y: number; z: number; r: number; hx: number; hz: number; team: number; rot: number;
+  /** Ids of the targets that make up the site, and which of them are anti-aircraft guns. */
+  targets: number[]; aa: number[];
+  /** Coins shared among the pilots who destroy every target of the site. */
+  bonus: number;
+  /** Decorative, indestructible buildings: [x, z, rotation]. */
+  decor: [number, number, number][];
 }
 
-function buildTargets(): GroundTarget[] {
-  const out: GroundTarget[] = [];
-  const add = (type: TargetType, x: number, z: number, team: number): void => {
-    out.push({ id: out.length, type, x, y: terrainHeight(x, z), z, team, rot: hash(x, z) * Math.PI * 2 });
-  };
-  for (const a of AIRFIELDS) {
-    const s = -airfieldSide(a), L = a.length;
-    const layout: [TargetType, number, number][] = a.team >= 0
-      ? [['bunker', 150, 0], ['depot', 195, -0.3], ['radar', 205, 0.33], ['aa', 110, -0.45], ['aa', 110, 0.45], ['tank', 90, -0.15], ['tank', 95, 0.18]]
-      : [['depot', 150, 0], ['radar', 175, 0.3], ['aa', 110, -0.35], ['tank', 95, 0.12]];
-    for (const [type, dx, fz] of layout) add(type, a.x + s * dx, Math.round(a.z + fz * L), a.team);
-  }
-  const order: TargetType[] = ['tank', 'radar', 'depot', 'aa', 'bunker'];
-  let n = 0;
-  for (const is of ISLANDS) {
-    if (AIRFIELDS.some((a) => Math.hypot(a.x - is.x, a.z - is.z) < is.r)) continue;
-    const want = is.r > 700 ? 3 : is.r > 420 ? 2 : 1;
-    for (let k = 0, placed = 0; k < 60 && placed < want; k++) {
-      const ang = is.seed * 1.7 + k * 2.399, rad = is.r * (0.3 + 0.5 * hash(is.seed, k));
-      const x = Math.round(is.x + Math.cos(ang) * rad), z = Math.round(is.z + Math.sin(ang) * rad);
-      const h = terrainHeight(x, z);
-      if (h < 5 || h > 70) continue;
-      let rough = 0;
-      for (const [ox, oz] of [[14, 0], [-14, 0], [0, 14], [0, -14]]) rough = Math.max(rough, Math.abs(terrainHeight(x + ox, z + oz) - h));
-      if (rough > 3 || out.some((t) => Math.hypot(t.x - x, t.z - z) < 160)) continue;
-      add(order[n++ % order.length], x, z, -1);
-      placed++;
+const LAYOUTS: Record<SiteKind, [TargetType, number][]> = {
+  airbase: [['command', 1], ['hangar', 3], ['fuel', 3], ['barracks', 2], ['radar', 1], ['truck', 2], ['tank', 1], ['aa', 3], ['tower', 2]],
+  camp: [['command', 1], ['barracks', 3], ['tent', 5], ['depot', 1], ['radar', 1], ['tank', 2], ['truck', 1], ['aa', 3], ['tower', 1]],
+  town: [['command', 1], ['house', 6], ['depot', 1], ['truck', 2], ['tank', 1], ['aa', 2], ['tower', 1]],
+  industry: [['bunker', 1], ['depot', 4], ['fuel', 5], ['radar', 1], ['truck', 2], ['aa', 2], ['tower', 1]],
+  outpost: [['bunker', 1], ['radar', 1], ['tent', 1], ['truck', 1], ['aa', 1]],
+};
+const DECOR: Record<SiteKind, number> = { airbase: 4, camp: 4, town: 10, industry: 5, outpost: 0 };
+/** Seconds-free bonus: bigger and better defended sites pay more. */
+export const siteBonus = (targets: number, guns: number): number => 40 + 4 * targets + 20 * guns;
+
+function buildSites(): { sites: Site[]; targets: GroundTarget[] } {
+  const sites: Site[] = [], targets: GroundTarget[] = [];
+  SITE_DEFS.forEach((d, id) => {
+    const rot = d.hx ? 0 : hash(d.x, d.z) * Math.PI, c = Math.cos(rot), sn = Math.sin(rot);
+    const sp = d.kind === 'outpost' ? 36 : 46, n = Math.ceil(d.r / sp) + 1;
+    // Candidate plots on a grid whose centre lines are left free for the roads.
+    const cells: { x: number; z: number; d: number; k: number }[] = [];
+    for (let i = -n; i < n; i++) for (let j = -n; j < n; j++) {
+      const lx = (i + 0.5) * sp, lz = (j + 0.5) * sp, dist = Math.hypot(lx, lz);
+      if (d.hx ? Math.abs(lx) > d.hx || Math.abs(lz) > d.hz : dist > d.r - 22) continue;
+      const x = Math.round(d.x + lx * c - lz * sn), z = Math.round(d.z + lx * sn + lz * c);
+      if (terrainHeight(x, z) < 3) continue;
+      cells.push({ x, z, d: dist, k: hash(x * 0.37 + id, z * 0.53) });
     }
-  }
-  return out;
+    const list: TargetType[] = [];
+    for (const [type, count] of LAYOUTS[d.kind]) for (let k = 0; k < count; k++) list.push(type);
+    const edge = list.filter((t) => t === 'aa' || t === 'tower'), inner = list.filter((t) => t !== 'aa' && t !== 'tower');
+    // Buildings fill the plots nearest the centre; guns and towers ring the perimeter, spread apart.
+    const span = d.hx ? d.hz : d.r;
+    cells.sort((a, b) => a.d + a.k * sp * (d.hx ? 6 : 1.2) - (b.d + b.k * sp * (d.hx ? 6 : 1.2)));
+    const core = cells.splice(0, inner.length), ring: typeof cells = [];
+    for (const _t of edge) {
+      let best = -1, bestScore = -1;
+      cells.forEach((cell, i) => {
+        let near = cell.d > span * 0.45 ? 1e9 : 0;
+        for (const r of ring) near = Math.min(near, Math.hypot(r.x - cell.x, r.z - cell.z));
+        for (const r of core) near = Math.min(near, Math.hypot(r.x - cell.x, r.z - cell.z) * 3);
+        if (near > bestScore) { bestScore = near; best = i; }
+      });
+      if (best < 0) break;
+      ring.push(cells.splice(best, 1)[0]);
+    }
+    const site: Site = {
+      id, kind: d.kind, name: d.name, x: d.x, y: terrainHeight(d.x, d.z), z: d.z, r: d.r, hx: d.hx, hz: d.hz, team: d.team, rot,
+      targets: [], aa: [], bonus: 0, decor: [],
+    };
+    const place = (type: TargetType, cell: { x: number; z: number; k: number }): void => {
+      const tid = targets.length, mobile = type === 'truck' || type === 'tank';
+      targets.push({ id: tid, type, x: cell.x, y: terrainHeight(cell.x, cell.z), z: cell.z, team: d.team, rot: rot + (mobile ? cell.k * 6.28 : Math.floor(cell.k * 4) * 1.5708), site: id });
+      site.targets.push(tid);
+      if (type === 'aa') site.aa.push(tid);
+    };
+    // The command post (first in every layout) takes the most central plot; the rest are mixed.
+    const rest = core.slice(1).sort((a, b) => a.k - b.k);
+    inner.forEach((type, i) => { const cell = i === 0 ? core[0] : rest[i - 1]; if (cell) place(type, cell); });
+    edge.forEach((type, i) => { if (ring[i]) place(type, ring[i]); });
+    site.decor = cells.sort((a, b) => a.d - b.d).slice(0, DECOR[d.kind]).map((cell) => [cell.x, cell.z, rot + Math.floor(cell.k * 4) * 1.5708]);
+    site.bonus = siteBonus(site.targets.length, site.aa.length);
+    sites.push(site);
+  });
+  return { sites, targets };
 }
 
-export const GROUND_TARGETS: GroundTarget[] = buildTargets();
+const BUILT = buildSites();
+export const SITES: Site[] = BUILT.sites;
+export const GROUND_TARGETS: GroundTarget[] = BUILT.targets;
+
+/** True within `margin` metres of a military site (scenery keeps clear of them). */
+export function inSite(x: number, z: number, margin = 0): boolean {
+  for (const s of SITES) {
+    if (s.hx ? Math.abs(x - s.x) < s.hx + margin && Math.abs(z - s.z) < s.hz + margin : Math.hypot(x - s.x, z - s.z) < s.r + margin) return true;
+  }
+  return false;
+}

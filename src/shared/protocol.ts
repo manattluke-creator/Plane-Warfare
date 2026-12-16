@@ -5,12 +5,12 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
 export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
-export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'win' | 'match' | 'death';
+export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'win' | 'match' | 'death';
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -20,6 +20,8 @@ export const BTN_MISSILE = 2;
 export const BTN_BRAKE = 4;
 export const BTN_RELOAD = 8;
 export const BTN_BOMB = 16;
+/** Set while the pilot has aim assist switched on; the server decides whether a shot qualifies. */
+export const BTN_ASSIST = 32;
 
 export const PF_FIRING = 1;
 export const PF_PROTECTED = 2;
@@ -58,6 +60,8 @@ export type GameEvent =
   | { k: 'tgt'; id: number; hp: number }
   | { k: 'tdead'; id: number; by: number; w: Weapon }
   | { k: 'tup'; id: number }
+  /** Every target of a military site has been destroyed; `by` struck the final blow. */
+  | { k: 'site'; id: number; by: number }
   | { k: 'flak'; x: number; y: number; z: number }
   | { k: 'coin'; id: number; n: number; why: RewardReason };
 

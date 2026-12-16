@@ -2,6 +2,10 @@
 export class Sfx {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** Everything except the engine goes through `fx`; the engine has its own bus so it can be silenced alone. */
+  private fx: GainNode | null = null;
+  private engineBus: GainNode | null = null;
+  private levels = { sfx: 1, engineOn: true, engine: 0.7 };
   private noise: AudioBuffer | null = null;
   private engine: { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
   private volume = 0.6;
@@ -15,6 +19,11 @@ export class Sfx {
       this.master = ctx.createGain();
       this.master.gain.value = this.volume;
       this.master.connect(ctx.destination);
+      this.fx = ctx.createGain();
+      this.fx.connect(this.master);
+      this.engineBus = ctx.createGain();
+      this.engineBus.connect(this.master);
+      this.setLevels(this.levels.sfx, this.levels.engineOn, this.levels.engine);
       this.noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const d = this.noise.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -22,7 +31,8 @@ export class Sfx {
       osc.type = 'sawtooth';
       filter.type = 'lowpass';
       gain.gain.value = 0;
-      osc.connect(filter).connect(gain).connect(this.master);
+      // One engine voice for the whole session: respawns and aircraft changes only retune it.
+      osc.connect(filter).connect(gain).connect(this.engineBus);
       osc.start();
       this.engine = { osc, filter, gain };
     } catch { /* audio unavailable: the game stays silent */ }
@@ -33,10 +43,23 @@ export class Sfx {
     if (this.master) this.master.gain.value = v;
   }
 
+  /** Sound-effect level, and the engine drone's own switch and level. Switching the engine off is immediate. */
+  setLevels(sfx: number, engineOn: boolean, engine: number): void {
+    this.levels = { sfx, engineOn, engine };
+    if (this.fx) this.fx.gain.value = sfx;
+    if (this.engineBus && this.ctx) {
+      this.engineBus.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.engineBus.gain.value = engineOn ? engine : 0;
+    }
+  }
+
+  /** Current engine output level (0 when switched off), for tests. */
+  engineLevel(): number { return this.engineBus ? this.engineBus.gain.value * (this.engine?.gain.gain.value ?? 0) : 0; }
+
   /** Filtered noise burst with an exponential fade: the basis for guns, hits and explosions. */
   private burst(type: BiquadFilterType, freq: number, endFreq: number, dur: number, gain: number): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise || gain < 0.004) return;
+    if (!ctx || !this.fx || !this.noise || gain < 0.004) return;
     const src = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), g = ctx.createGain();
     const t = ctx.currentTime;
     src.buffer = this.noise;
@@ -46,21 +69,21 @@ export class Sfx {
     filter.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t + dur);
     g.gain.setValueAtTime(gain, t);
     g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-    src.connect(filter).connect(g).connect(this.master);
+    src.connect(filter).connect(g).connect(this.fx);
     src.start(t, Math.random() * 0.5);
     src.stop(t + dur + 0.02);
   }
 
   private tone(freq: number, dur: number, gain: number): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master) return;
+    if (!ctx || !this.fx) return;
     const osc = ctx.createOscillator(), g = ctx.createGain();
     const t = ctx.currentTime;
     osc.type = 'square';
     osc.frequency.value = freq;
     g.gain.setValueAtTime(gain, t);
     g.gain.setValueAtTime(0, t + dur);
-    osc.connect(g).connect(this.master);
+    osc.connect(g).connect(this.fx);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }

@@ -45,7 +45,12 @@ export const BOMB_PLANE_BLAST = 35;
 export const BOMB_PLANE_DAMAGE = 90;
 
 // Ground targets and their anti-aircraft guns.
-export const TARGET_RESPAWN_MS = 90_000;
+export const TARGET_RESPAWN_MS = 240_000;
+/** Each new loss at a site keeps its other wrecks from being rebuilt for at least this long. */
+export const SITE_HOLD_MS = 120_000;
+/** A completely destroyed site is rebuilt in one go after this long. */
+export const SITE_RESPAWN_MS = 150_000;
+export const SITE_SCORE = 100;
 export const TARGET_SCORE = 25;
 export const AA_RANGE = 900;
 export const AA_INTERVAL = 0.6;
@@ -67,3 +72,24 @@ export const COIN_MATCH = 40;
 /** A match must last this long, and a player must have flown this many ticks, for the end-of-match payout. */
 export const COIN_MIN_MATCH_MS = 60_000;
 export const COIN_MIN_ACTIVE_TICKS = 450;
+
+// Aim assist. The green box on the HUD is drawn with these same numbers, and the server alone
+// decides whether a round qualifies, so the client cannot widen it.
+export const ASSIST_RANGE = 900;
+/** How hard an assisted round may correct in flight, rad/s. */
+export const ASSIST_TURN = 1.2;
+/** Half-size of the aim box as an angle seen from the shooter: about 26 m across the target, never tiny. */
+export function assistHalf(dist: number): number {
+  return Math.min(0.15, Math.max(0.05, 26 / Math.max(dist, 1)));
+}
+/**
+ * Time for a round of speed `s` to reach a target at relative position r moving at relative
+ * velocity v; -1 when it cannot be caught.
+ */
+export function leadTime(rx: number, ry: number, rz: number, vx: number, vy: number, vz: number, s: number): number {
+  const a = vx * vx + vy * vy + vz * vz - s * s, b = 2 * (rx * vx + ry * vy + rz * vz), c = rx * rx + ry * ry + rz * rz;
+  const disc = b * b - 4 * a * c;
+  if (disc < 0 || a === 0) return -1;
+  const t = (-b - Math.sqrt(disc)) / (2 * a);
+  return t > 0 ? t : -1;
+}

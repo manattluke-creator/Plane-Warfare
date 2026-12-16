@@ -20,6 +20,16 @@ function seg(id: string, value: string, onChange: (v: string) => void): (v: stri
   return set;
 }
 
+/** What the status line under the menu reports; it always mirrors the real lobby connection. */
+type Conn = 'connecting' | 'waking' | 'online' | 'disconnected' | 'unreachable' | 'offline' | 'outdated' | 'updating';
+class VersionError extends Error {
+  kind: 'outdated' | 'updating';
+  constructor(kind: 'outdated' | 'updating') {
+    super(kind === 'outdated' ? 'A newer version of the game is available. Please reload the page.' : 'The game server is being updated. Please try again in a minute.');
+    this.kind = kind;
+  }
+}
+
 const MODE_NAMES: Record<string, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', practice: 'Practice' };
 
 /** The number each upgrade category changes, as shown in the hangar (current → next level). */
@@ -52,6 +62,10 @@ export class Menu {
   private playing: WsLink | null = null;
   private setCamera: (v: string) => void = () => { /* set in the constructor */ };
   private capture: ((e: KeyboardEvent) => void) | null = null;
+  private conn: Conn = 'connecting';
+  private pilots = -1;
+  private retryTimer = 0;
+  private cancelled = false;
 
   constructor(game: Game, settings: Settings) {
     this.game = game;
@@ -70,8 +84,10 @@ export class Menu {
     seg('create-mode', this.createMode, (v) => { this.createMode = v; });
     seg('create-vis', this.createVis, (v) => { this.createVis = v; });
     seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
-    seg('set-control', this.s.control, (v) => { this.s.control = v as ControlMode; save(); });
-    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume', fmt: (v: number) => string): void => {
+    // Steering is offered twice (main menu and settings); both controls show the same choice.
+    const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); };
+    const setSteer = seg('steer', this.s.control, steer), setControl = seg('set-control', this.s.control, steer);
+    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume' | 'sfxVol' | 'engineVol', fmt: (v: number) => string): void => {
       const input = $<HTMLInputElement>(id), out = $(`${id}-v`);
       input.value = String(this.s[key]);
       out.textContent = fmt(this.s[key]);
@@ -80,11 +96,15 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps'): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn'): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
     };
+    range('set-sfx', 'sfxVol', (v) => `${Math.round(v * 100)}%`);
+    range('set-engvol', 'engineVol', (v) => `${Math.round(v * 100)}%`);
+    check('set-assist', 'aimAssist');
+    check('set-engine', 'engineOn');
     check('set-invert', 'invertY');
     check('set-autolevel', 'autoLevel');
     this.setCamera = seg('set-camera', String(this.s.camera), (v) => { this.s.camera = Number(v); saveSettings(this.s); });
@@ -105,7 +125,7 @@ export class Menu {
       void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public' });
     });
     $('modal-ok').addEventListener('click', () => {
-      if (this.busyNow) { this.op++; if (this.link !== this.playing) { this.link?.close(); this.link = null; } }
+      if (this.busyNow) { this.op++; if (this.link !== this.playing) { this.cancelled = true; this.link?.close(); this.link = null; } }
       $('modal').hidden = true;
       this.settle(true);
     });
@@ -121,7 +141,12 @@ export class Menu {
     this.buildBinds();
     this.showProfile();
     this.qualityNote();
-    void this.checkServer();
+    $('server-status').addEventListener('click', () => { if (this.conn === 'outdated') location.reload(); else if (this.conn !== 'online') this.stayOnline(); });
+    addEventListener('online', () => this.stayOnline());
+    addEventListener('offline', () => { if (!this.link?.open) this.setConn('offline'); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.stayOnline(); });
+    setInterval(() => { if (!this.root.hidden && !this.game.session && document.visibilityState === 'visible') this.stayOnline(); }, 30_000);
+    this.stayOnline();
     this.game.onSessionEnd = (reason) => this.showMain(reason);
     this.game.onPause = () => this.showPause();
 
@@ -146,7 +171,7 @@ export class Menu {
     this.openPanel('');
     this.game.setShowcase(this.s.aircraft);
     if (message) this.alert(message);
-    void this.checkServer();
+    this.stayOnline();
   }
 
   showPause(): void {
@@ -248,12 +273,79 @@ export class Menu {
     }
   }
 
+  // ---- connection ---------------------------------------------------------------------------
+
+  private setConn(state: Conn, seconds = 0): void {
+    this.conn = state;
+    const text: Record<Conn, [string, string]> = {
+      connecting: ['wait', 'Connecting to the multiplayer server…'],
+      waking: ['wait', `Waking the multiplayer server (it sleeps when nobody is playing). About a minute… ${seconds}s`],
+      online: ['ok', this.pilots >= 0 ? `Multiplayer online · ${this.pilots} pilot${this.pilots === 1 ? '' : 's'} flying` : 'Multiplayer online'],
+      disconnected: ['wait', 'Connection lost. Reconnecting…'],
+      unreachable: ['bad', 'Multiplayer server unreachable. Retrying automatically (click to retry now). Practice Mode works offline.'],
+      offline: ['bad', 'This device is offline. Practice Mode still works.'],
+      outdated: ['bad', 'A newer version of the game is available. Click here to reload.'],
+      updating: ['wait', 'The game server is being updated. Retrying shortly…'],
+    };
+    const line = $('server-status');
+    line.className = `status-line ${text[state][0]}${state === 'unreachable' || state === 'outdated' ? ' act' : ''}`;
+    line.textContent = text[state][1];
+    line.dataset.state = state;
+  }
+
+  /** Makes sure the lobby connection is up (or being retried) and the status line says so. */
+  private stayOnline(): void {
+    clearTimeout(this.retryTimer);
+    if (this.link?.open) {
+      this.setConn('online');
+      if (this.link !== this.playing) this.watch(this.link);
+      void this.countPilots();
+      return;
+    }
+    if (this.lobbying || this.conn === 'outdated') return;
+    if (navigator.onLine === false) { this.setConn('offline'); return; }
+    this.lobby(true).catch(() => { /* reported on the status line; retried by the timer */ });
+  }
+
+  /** A lobby connection that drops is reported and re-established without the player doing anything. */
+  private watch(link: WsLink): void {
+    link.onStatus = (st) => {
+      if (st !== 'closed' || this.link !== link) return;
+      this.link = null;
+      this.setConn('disconnected');
+      clearTimeout(this.retryTimer);
+      this.retryTimer = window.setTimeout(() => this.stayOnline(), 1500);
+    };
+  }
+
+  private async countPilots(): Promise<void> {
+    const url = serverUrl();
+    const h = url ? await probeServer(url) : null;
+    if (!h?.ok) return;
+    this.pilots = h.players;
+    if (this.conn === 'online') this.setConn('online');
+  }
+
   /** Opens (or reuses) the lobby connection and introduces this player to the server. */
   private lobby(quiet = false): Promise<WsLink> {
     if (!quiet) this.quiet = false;
     if (!this.lobbying) {
       this.quiet = quiet;
-      this.lobbying = this.openLobby().finally(() => { this.lobbying = null; });
+      clearTimeout(this.retryTimer);
+      if (this.conn !== 'waking' && !this.link?.open) this.setConn(this.conn === 'disconnected' ? 'disconnected' : 'connecting');
+      this.lobbying = this.openLobby().then((link) => {
+        this.setConn('online');
+        if (link !== this.playing) this.watch(link);
+        void this.countPilots();
+        return link;
+      }, (e: unknown) => {
+        const kind = e instanceof VersionError ? e.kind : this.cancelled ? 'connecting' : navigator.onLine === false ? 'offline' : 'unreachable';
+        this.setConn(kind);
+        // Recoverable failures are retried: quickly after a cancel, otherwise every 15 s (10 s during a server update).
+        if (kind !== 'outdated') this.retryTimer = window.setTimeout(() => this.stayOnline(), this.cancelled ? 1200 : kind === 'updating' ? 10_000 : 15_000);
+        this.cancelled = false;
+        throw e;
+      }).finally(() => { this.lobbying = null; });
     }
     return this.lobbying;
   }
@@ -269,18 +361,23 @@ export class Menu {
       this.connecting = true;
       try {
         const l = link;
-        await l.connect((m) => { if (this.link === l && !this.quiet) this.busy(m); });
+        await l.connect((stage, seconds) => {
+          if (this.link !== l) return;
+          this.setConn(stage, seconds);
+          if (stage === 'waking' && !this.quiet) this.busy(`Waking up the server. It sleeps when nobody is playing, so this can take about a minute… ${seconds}s`);
+        });
       } catch {
         link.close();
         if (this.link === link) this.link = null;
-        throw new Error('Could not reach the multiplayer server. Check your connection and try again. Practice Mode works offline.');
+        throw new Error(navigator.onLine === false ? 'This device is offline. Practice Mode still works.'
+          : 'Could not reach the multiplayer server. The game keeps retrying in the background. Practice Mode works offline.');
       } finally {
         this.connecting = false;
       }
     }
     // The signed save is how the server recognises a returning player: no account, nothing to type.
     const hello = await link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft, save: savedToken() }, 'hello');
-    if (hello.t === 'hello' && hello.v !== PROTOCOL_VERSION) throw new Error('This page is out of date. Please reload it.');
+    if (hello.t === 'hello' && hello.v !== PROTOCOL_VERSION) throw new VersionError(hello.v > PROTOCOL_VERSION ? 'outdated' : 'updating');
     return link;
   }
 
@@ -338,21 +435,6 @@ export class Menu {
     btn.addEventListener('click', () => void this.enter(`Joining ${room.name}…`, { t: 'join', code: room.code }));
     tr.appendChild(document.createElement('td')).appendChild(btn);
     return tr;
-  }
-
-  private async checkServer(): Promise<void> {
-    const line = $('server-status');
-    const url = serverUrl();
-    const set = (cls: string, text: string): void => { line.className = `status-line ${cls}`; line.textContent = text; };
-    if (!url) { set('bad', 'Multiplayer is not set up yet. Practice Mode works offline.'); return; }
-    if (!line.classList.contains('ok')) set('wait', 'Contacting the multiplayer server…');
-    const h = await probeServer(url);
-    if (h?.ok) {
-      set('ok', `Multiplayer online · ${h.players} pilot${h.players === 1 ? '' : 's'} flying`);
-      // Fetch the coin balance in the background so the menu and hangar are up to date.
-      if (!this.game.session && !this.link?.open && !this.lobbying) this.lobby(true).catch(() => { /* shown when the player goes online */ });
-    }
-    else set('bad', 'Multiplayer server unreachable. Practice Mode works offline.');
   }
 
   // ---- hangar and settings ----------------------------------------------------------------

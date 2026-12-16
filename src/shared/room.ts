@@ -2,16 +2,16 @@
  * Authoritative match simulation for one room. It has no network or DOM dependencies:
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
-import { Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { createFlightState, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
-  GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, TARGET_KINDS, spawnPoints, terrainHeight,
+  GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, spawnPoints, terrainHeight,
   type GroundTarget, type SpawnPoint,
 } from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
 import {
-  BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
+  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
   decodeInput, encodeBody, encodeSnapshot,
   type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
   type RewardReason, type RoomInfo, type RosterRow, type Weapon,
@@ -33,7 +33,7 @@ export const RECONNECT_MS = 30_000;
 const HISTORY = 16;
 const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
-const va = new Vector3(), vb = new Vector3(), vf = new Vector3();
+const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion();
 
 export interface RoomOptions {
   code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number;
@@ -42,7 +42,7 @@ export interface RoomOptions {
 }
 export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
 
-interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number }
+interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number; seek: number }
 interface Bomb { id: number; owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
 interface TargetState { hp: number; alive: boolean; respawnAt: number; cd: number }
 interface Missile { id: number; owner: number; team: number; target: number; pos: Vector3; dir: Vector3; speed: number; ttl: number; age: number }
@@ -93,6 +93,9 @@ export class GameRoom {
   private bombs: Bomb[] = [];
   private targets: TargetState[] = GROUND_TARGETS.map((g) => ({ hp: TARGET_KINDS[g.type].hp, alive: true, respawnAt: 0, cd: 0 }));
   private targetHits = new Set<number>();
+  /** Per military site: targets still standing, gun cooldown, and who has destroyed how many since it was last whole. */
+  private sites = SITES.map((s) => ({ alive: s.targets.length, cd: 0, contrib: new Map<number, number>() }));
+  private aim = new Vector3();
   private startedAt = 0;
   private onReward: RoomOptions['onReward'];
   private rng: () => number;
@@ -250,7 +253,7 @@ export class GameRoom {
     p.lag = clamp(this.time - inp.viewTime, 0, 400);
     p.input.pitch = inp.pitch; p.input.yaw = inp.yaw; p.input.roll = inp.roll; p.input.throttle = inp.throttle;
     p.wantTarget = inp.target;
-    if (p.alive && (inp.buttons !== 0 || Math.abs(inp.pitch) > 0.05 || Math.abs(inp.roll) > 0.05 || Math.abs(inp.yaw) > 0.05)) p.activeTicks++;
+    if (p.alive && ((inp.buttons & ~BTN_ASSIST) !== 0 || Math.abs(inp.pitch) > 0.05 || Math.abs(inp.roll) > 0.05 || Math.abs(inp.yaw) > 0.05)) p.activeTicks++;
     const pressed = inp.buttons & ~p.buttons;
     p.buttons = inp.buttons;
     if (p.alive) this.stepPlayer(p, inp.buttons, pressed, inp.target);
@@ -264,7 +267,8 @@ export class GameRoom {
     p.gunCd -= DT;
     if (live && (buttons & BTN_FIRE) !== 0 && p.ammo > 0 && p.reloadLeft <= 0) {
       const interval = 60 / def.gun.rpm;
-      while (p.gunCd <= 0 && p.ammo > 0) { this.fireBullet(p, def); p.gunCd += interval; p.ammo--; }
+      const seek = p.gunCd <= 0 && (buttons & BTN_ASSIST) !== 0 ? this.assistTarget(p) : null;
+      while (p.gunCd <= 0 && p.ammo > 0) { this.fireBullet(p, def, seek ? seek.id : -1); p.gunCd += interval; p.ammo--; }
       p.firing = true;
       p.protectUntil = 0;
       if (p.ammo <= 0) p.reloadLeft = def.gun.reload;
@@ -274,16 +278,50 @@ export class GameRoom {
     if (live && (buttons & BTN_BOMB) !== 0 && p.bombs > 0 && p.bombCd <= 0) this.dropBomb(p, def);
   }
 
-  private fireBullet(p: Player, def: AircraftDef): void {
+  /**
+   * Aim assist. Returns the enemy whose lead box (the green box on the shooter's HUD) contains the
+   * gun line, and leaves the direction to fire in `this.aim`. Range, line of sight and the box size
+   * are all decided here, so an assisted round is still a real round: it costs ammunition, takes
+   * time to arrive and cannot pass through a hill.
+   */
+  private assistTarget(p: Player): Player | null {
+    const s = p.state, lagTicks = Math.round(p.lag / TICK_MS);
+    qa.copy(s.quat).invert();
+    let best: Player | null = null, bestScore = 1e9, bestDist = 0;
+    for (const t of this.players.values()) {
+      if (!t.alive || !this.isEnemy(p, t) || this.time < t.protectUntil) continue;
+      this.histPos(t, lagTicks, va).sub(s.pos);
+      const tv = t.state.vel, tof = W.leadTime(va.x, va.y, va.z, tv.x - s.vel.x, tv.y - s.vel.y, tv.z - s.vel.z, W.BULLET_SPEED);
+      if (tof <= 0) continue;
+      va.addScaledVector(tv, tof).addScaledVector(s.vel, -tof);
+      const dist = va.length();
+      if (dist > W.ASSIST_RANGE || dist < 15) continue;
+      vb.copy(va).applyQuaternion(qa);
+      if (vb.z >= 0) continue;
+      const half = W.assistHalf(dist), ax = Math.abs(Math.atan2(vb.x, -vb.z)), ay = Math.abs(Math.atan2(vb.y, -vb.z));
+      if (ax > half || ay > half) continue;
+      const score = Math.max(ax, ay) / half - (t.id === p.wantTarget ? 2 : 0);
+      if (score < bestScore) { bestScore = score; best = t; bestDist = dist; this.aim.copy(va).divideScalar(dist); }
+    }
+    if (!best) return null;
+    for (let k = 1; k <= 6; k++) {
+      const f = (k / 7) * bestDist, y = s.pos.y + this.aim.y * f;
+      if (y < 1100 && y < terrainHeight(s.pos.x + this.aim.x * f, s.pos.z + this.aim.z * f)) return null;
+    }
+    return best;
+  }
+
+  private fireBullet(p: Player, def: AircraftDef, seek = -1): void {
     const s = p.state;
     const m = def.gun.mounts[p.gunIdx++ % def.gun.mounts.length];
     va.set(m[0], m[1], m[2]).applyQuaternion(s.quat).add(s.pos);
-    vf.copy(FWD).applyQuaternion(s.quat);
-    vf.x += (this.rng() - 0.5) * W.GUN_SPREAD; vf.y += (this.rng() - 0.5) * W.GUN_SPREAD; vf.z += (this.rng() - 0.5) * W.GUN_SPREAD;
+    const spread = seek >= 0 ? W.GUN_SPREAD * 0.3 : W.GUN_SPREAD;
+    if (seek >= 0) vf.copy(this.aim); else vf.copy(FWD).applyQuaternion(s.quat);
+    vf.x += (this.rng() - 0.5) * spread; vf.y += (this.rng() - 0.5) * spread; vf.z += (this.rng() - 0.5) * spread;
     vf.normalize().multiplyScalar(W.BULLET_SPEED).add(s.vel);
     this.bullets.push({
       owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z,
-      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS),
+      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek,
     });
   }
 
@@ -414,6 +452,20 @@ export class GameRoom {
     for (let i = bs.length - 1; i >= 0; i--) {
       const b = bs[i];
       const x0 = b.x, y0 = b.y, z0 = b.z;
+      if (b.seek >= 0) {
+        // An assisted round keeps correcting toward where its target will be.
+        const t = this.players.get(b.seek);
+        if (t && t.alive) {
+          this.histPos(t, b.lag, va);
+          const sp = Math.hypot(b.vx, b.vy, b.vz), tgo = Math.hypot(va.x - b.x, va.y - b.y, va.z - b.z) / sp;
+          va.addScaledVector(t.state.vel, tgo);
+          vb.set(va.x - b.x, va.y - b.y, va.z - b.z).normalize();
+          vf.set(b.vx / sp, b.vy / sp, b.vz / sp);
+          const ang = vf.angleTo(vb);
+          if (ang > 1e-4) vf.lerp(vb, Math.min(1, (W.ASSIST_TURN * DT) / ang)).normalize();
+          b.vx = vf.x * sp; b.vy = vf.y * sp; b.vz = vf.z * sp;
+        } else b.seek = -1;
+      }
       b.x += b.vx * DT; b.y += b.vy * DT; b.z += b.vz * DT; b.ttl -= DT;
       let dead = b.ttl <= 0 || b.y < 0 || (b.y < 1100 && b.y < terrainHeight(b.x, b.z));
       if (!dead && live) {
@@ -421,7 +473,7 @@ export class GameRoom {
           if (!t.alive || t.id === b.owner || (b.team >= 0 && t.team === b.team)) continue;
           // Rewind the target to where the shooter saw it when the round was fired.
           this.histPos(t, b.lag, va);
-          if (segSphere(x0, y0, z0, b.x, b.y, b.z, va.x, va.y, va.z, aircraftDef(t.aircraft).hitRadius) >= 0) {
+          if (segSphere(x0, y0, z0, b.x, b.y, b.z, va.x, va.y, va.z, aircraftDef(t.aircraft).hitRadius * (t.id === b.seek ? 1.6 : 1)) >= 0) {
             this.damage(t, b.dmg, b.owner, 'gun', t.state.pos.x, t.state.pos.y, t.state.pos.z);
             dead = true;
             break;
@@ -478,13 +530,17 @@ export class GameRoom {
   }
 
   private bulletVsTargets(b: Bullet, x0: number, y0: number, z0: number): boolean {
-    for (let i = 0; i < GROUND_TARGETS.length; i++) {
-      const g = GROUND_TARGETS[i];
-      if (!this.targets[i].alive || Math.abs(g.x - b.x) > 60 || Math.abs(g.z - b.z) > 60 || !this.canHitTarget(b.team, g)) continue;
-      const kind = TARGET_KINDS[g.type];
-      if (segSphere(x0, y0, z0, b.x, b.y, b.z, g.x, g.y + kind.radius * 0.4, g.z, kind.radius) < 0) continue;
-      this.damageTarget(i, b.dmg * kind.gun, b.owner, 'gun');
-      return true;
+    for (const site of SITES) {
+      const reach = site.r + 40;
+      if (Math.abs(site.x - b.x) > reach || Math.abs(site.z - b.z) > reach || this.sites[site.id].alive === 0) continue;
+      for (const i of site.targets) {
+        const g = GROUND_TARGETS[i];
+        if (!this.targets[i].alive || Math.abs(g.x - b.x) > 60 || Math.abs(g.z - b.z) > 60 || !this.canHitTarget(b.team, g)) continue;
+        const kind = TARGET_KINDS[g.type];
+        if (segSphere(x0, y0, z0, b.x, b.y, b.z, g.x, g.y + kind.radius * 0.4, g.z, kind.radius) < 0) continue;
+        this.damageTarget(i, b.dmg * kind.gun, b.owner, 'gun');
+        return true;
+      }
     }
     return false;
   }
@@ -498,14 +554,33 @@ export class GameRoom {
     this.targetHits.delete(i);
     this.events.push({ k: 'tdead', id: i, by: from, w });
     this.events.push({ k: 'boom', x: g.x, y: g.y + 4, z: g.z, s: 1.3 });
+    const site = SITES[g.site], ss = this.sites[g.site];
+    ss.alive--;
+    // A site under attack stays down: each new loss holds back the rebuilding of its other wrecks.
+    for (const id of site.targets) { const o = this.targets[id]; if (!o.alive) o.respawnAt = Math.max(o.respawnAt, this.time + W.SITE_HOLD_MS); }
     const p = this.players.get(from);
-    if (!p) return;
-    p.score += W.TARGET_SCORE;
-    this.rosterDirty = true;
-    if (this.pays(p)) {
-      this.reward(p, kind.coins, 'target');
-      if (w === 'bomb') this.reward(p, W.COIN_BOMB_BONUS, 'bomb');
+    if (p) {
+      p.score += W.TARGET_SCORE;
+      this.rosterDirty = true;
+      ss.contrib.set(p.id, (ss.contrib.get(p.id) ?? 0) + 1);
+      if (this.pays(p)) {
+        this.reward(p, kind.coins, 'target');
+        if (w === 'bomb') this.reward(p, W.COIN_BOMB_BONUS, 'bomb');
+      }
     }
+    if (ss.alive > 0) return;
+    // The whole complex is gone: everyone who destroyed part of it shares the bonus, and it is rebuilt in one go.
+    for (const id of site.targets) this.targets[id].respawnAt = this.time + W.SITE_RESPAWN_MS;
+    this.events.push({ k: 'site', id: site.id, by: from });
+    let total = 0;
+    for (const n of ss.contrib.values()) total += n;
+    for (const [pid, n] of ss.contrib) {
+      const pl = this.players.get(pid);
+      if (!pl) continue;
+      pl.score += Math.round((W.SITE_SCORE * n) / total);
+      if (this.pays(pl)) this.reward(pl, Math.round((site.bonus * n) / total), 'complex');
+    }
+    ss.contrib.clear();
   }
 
   private updateBombs(): void {
@@ -532,22 +607,33 @@ export class GameRoom {
     }
   }
 
-  /** Target respawns and the anti-aircraft guns: no shells are simulated, just a hit chance that manoeuvring lowers. */
+  /**
+   * Target respawns and the anti-aircraft guns. No shells are simulated, just a hit chance that
+   * manoeuvring lowers; each site fires one stream at a time, from the gun nearest its victim.
+   */
   private updateTargets(): void {
-    const live = this.phase !== 'ended';
     for (let i = 0; i < GROUND_TARGETS.length; i++) {
-      const st = this.targets[i], g = GROUND_TARGETS[i];
-      if (!st.alive) {
-        if (this.time >= st.respawnAt) { st.alive = true; st.hp = TARGET_KINDS[g.type].hp; this.events.push({ k: 'tup', id: i }); }
-        continue;
-      }
-      if (g.type !== 'aa' || !live || (st.cd -= DT) > 0) continue;
-      st.cd = W.AA_INTERVAL;
+      const st = this.targets[i];
+      if (st.alive || this.time < st.respawnAt) continue;
+      st.alive = true; st.hp = TARGET_KINDS[GROUND_TARGETS[i].type].hp;
+      this.sites[GROUND_TARGETS[i].site].alive++;
+      this.events.push({ k: 'tup', id: i });
+    }
+    if (this.phase === 'ended') return;
+    for (const site of SITES) {
+      const ss = this.sites[site.id];
+      if (site.aa.length === 0 || (ss.cd -= DT) > 0) continue;
+      ss.cd = W.AA_INTERVAL;
       let near: Player | null = null, nd = W.AA_RANGE;
       for (const p of this.players.values()) {
-        if (!p.alive || this.time < p.protectUntil || (g.team >= 0 && p.team === g.team)) continue;
-        const d = Math.hypot(p.state.pos.x - g.x, p.state.pos.y - g.y, p.state.pos.z - g.z);
-        if (d < nd) { nd = d; near = p; }
+        if (!p.alive || this.time < p.protectUntil || (site.team >= 0 && p.team === site.team)) continue;
+        const c = p.state.pos, reach = W.AA_RANGE + site.r;
+        if (Math.abs(c.x - site.x) > reach || Math.abs(c.z - site.z) > reach) continue;
+        for (const id of site.aa) {
+          if (!this.targets[id].alive) continue;
+          const g = GROUND_TARGETS[id], d = Math.hypot(c.x - g.x, c.y - g.y, c.z - g.z);
+          if (d < nd) { nd = d; near = p; }
+        }
       }
       if (!near) continue;
       const chance = W.AA_HIT * (1 - 0.75 * clamp(near.state.ang.length(), 0, 1)) * (1 - 0.5 * nd / W.AA_RANGE);
@@ -674,6 +760,7 @@ export class GameRoom {
     this.teamScores = [0, 0]; this.winner = -1; this.startedAt = this.time;
     this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0;
     this.targets.forEach((st, i) => { st.alive = true; st.hp = TARGET_KINDS[GROUND_TARGETS[i].type].hp; st.cd = 0; });
+    this.sites.forEach((ss, i) => { ss.alive = SITES[i].targets.length; ss.cd = 0; ss.contrib.clear(); });
     this.targetHits.clear();
     if (this.mode === 'tdm') {
       // Even the teams out, moving the most recent joiners first.

@@ -3,7 +3,8 @@ import { AIRCRAFT } from '../shared/aircraft.ts';
 
 export type Quality = 'auto' | 'low' | 'medium' | 'high';
 export type QualityLevel = Exclude<Quality, 'auto'>;
-export type ControlMode = 'keyboard' | 'mouseAim' | 'direct';
+/** keyboard: WASD flight. pointer: the aircraft flies toward the trackpad/mouse pointer. mouseAim/direct: captured mouse. */
+export type ControlMode = 'keyboard' | 'pointer' | 'mouseAim' | 'direct';
 
 /** Every bindable action: id, label shown in the controls screen, default key (KeyboardEvent.code). */
 export const ACTIONS = [
@@ -51,7 +52,13 @@ export interface Settings {
   sensitivity: number;
   invertY: boolean;
   fov: number;
+  /** Master volume, then separate levels for sound effects and the engine drone. */
   volume: number;
+  sfxVol: number;
+  engineOn: boolean;
+  engineVol: number;
+  /** Rounds fired while the crosshair is inside the green lead box are guided onto the target. */
+  aimAssist: boolean;
   showFps: boolean;
   /** Index into CAMERAS. */
   camera: number;
@@ -61,7 +68,7 @@ export interface Settings {
 const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
   v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), autoLevel: true, sensitivity: 1, invertY: false,
-  fov: 70, volume: 0.6, showFps: true, camera: 0, quickMode: 'any',
+  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, showFps: true, camera: 0, quickMode: 'any',
 };
 
 export function loadSettings(): Settings {

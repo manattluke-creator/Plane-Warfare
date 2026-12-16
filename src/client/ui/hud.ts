@@ -146,10 +146,10 @@ export class Hud {
   }
 
   /** Where the guns are pointing. */
-  crosshair(p: Vector3): void {
+  crosshair(p: Vector3, assist = false): void {
     if (!this.project(p)) return;
     const g = this.g, x = this.sx, y = this.sy;
-    g.strokeStyle = HUDC;
+    g.strokeStyle = assist ? '#4dff7a' : HUDC;
     g.beginPath();
     g.arc(x, y, 3, 0, 7);
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { g.moveTo(x + dx * 9, y + dy * 9); g.lineTo(x + dx * 20, y + dy * 20); }
@@ -166,37 +166,62 @@ export class Hud {
     g.stroke();
   }
 
+  /** Text with a dark outline so it stays readable over sky, sea and terrain. */
+  private label(text: string, x: number, y: number, color: string, bold = false): void {
+    const g = this.g;
+    g.font = `${bold ? 'bold 13px' : '12px'} ui-monospace, Menlo, monospace`;
+    g.lineWidth = 3;
+    g.strokeStyle = 'rgba(0,0,0,0.65)';
+    g.strokeText(text, x, y);
+    g.fillStyle = color;
+    g.fillText(text, x, y);
+    g.lineWidth = 2;
+    g.font = '12px ui-monospace, Menlo, monospace';
+  }
+
+  /** Health bar centred on x: dark backing, coloured fill, thin outline. */
+  private bar(x: number, y: number, w: number, h: number, frac: number, color: string): void {
+    const g = this.g;
+    g.fillStyle = 'rgba(0,0,0,0.6)';
+    g.fillRect(x - w / 2 - 1, y - 1, w + 2, h + 2);
+    g.fillStyle = frac > 0.5 ? color : frac > 0.25 ? '#ffb347' : '#ff4d3d';
+    g.fillRect(x - w / 2, y, w * Math.max(0, Math.min(1, frac)), h);
+  }
+
   /** Target bracket with name and range; `lock` 0..1 draws the missile lock closing in (-1 = none). */
-  marker(p: Vector3, name: string, dist: number, friend: boolean, lock: number, hp: number): void {
+  marker(p: Vector3, name: string, dist: number, friend: boolean, lock: number, hp: number, selected = false): void {
     const g = this.g;
     const front = this.project(p);
     const color = friend ? FRIEND : ENEMY;
     const m = 36;
     if (!front || this.sx < m || this.sx > this.w - m || this.sy < m || this.sy > this.h - m) {
       if (friend || dist > 2600) return;
-      // Off-screen enemy: arrow on a ring around the centre of the view.
+      // Off-screen enemy: arrow on a ring around the centre of the view (larger for the selected one).
       const ang = Math.atan2(this.sy - this.h / 2, this.sx - this.w / 2);
-      const r = Math.min(this.w, this.h) * 0.42;
+      const r = Math.min(this.w, this.h) * 0.42, k = selected ? 1.5 : 1;
       const x = this.w / 2 + Math.cos(ang) * r, y = this.h / 2 + Math.sin(ang) * r;
-      g.fillStyle = color;
+      g.fillStyle = selected ? '#ffffff' : color;
       g.beginPath();
-      g.moveTo(x + Math.cos(ang) * 12, y + Math.sin(ang) * 12);
-      g.lineTo(x + Math.cos(ang + 2.5) * 10, y + Math.sin(ang + 2.5) * 10);
-      g.lineTo(x + Math.cos(ang - 2.5) * 10, y + Math.sin(ang - 2.5) * 10);
+      g.moveTo(x + Math.cos(ang) * 12 * k, y + Math.sin(ang) * 12 * k);
+      g.lineTo(x + Math.cos(ang + 2.5) * 10 * k, y + Math.sin(ang + 2.5) * 10 * k);
+      g.lineTo(x + Math.cos(ang - 2.5) * 10 * k, y + Math.sin(ang - 2.5) * 10 * k);
       g.fill();
       return;
     }
     const x = this.sx, y = this.sy;
     const s = Math.max(9, Math.min(34, 5500 / Math.max(dist, 60)));
     g.strokeStyle = color;
+    g.lineWidth = selected ? 3 : 2;
     g.beginPath();
     if (friend) g.arc(x, y, s * 0.7, 0, 7);
     else g.rect(x - s, y - s, s * 2, s * 2);
     g.stroke();
+    g.lineWidth = 2;
     if (dist < 3500) {
-      g.fillStyle = color;
-      g.fillText(`${name} ${dist < 1000 ? Math.round(dist) + 'm' : (dist / 1000).toFixed(1) + 'km'}`, x, y - s - 6);
-      if (!friend) { g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(x - s, y + s + 4, s * 2, 3); g.fillStyle = color; g.fillRect(x - s, y + s + 4, s * 2 * hp, 3); }
+      const range = dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`;
+      this.label(`${selected ? '▶ ' : ''}${name}  ${range}`, x, y - s - (selected ? 15 : 8), selected ? '#ffffff' : color, selected || dist < 1200);
+      // Half as wide and tall again as the original bar, and never narrower than 36 px.
+      if (!friend) this.bar(x, y + s + 5, Math.max(36, s * 3), 5, hp, color);
     }
     if (lock >= 0) {
       const r = s + 6 + (1 - lock) * 26;
@@ -204,7 +229,7 @@ export class Hud {
       g.beginPath();
       g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
       g.stroke();
-      if (lock >= 1) { g.fillStyle = '#ff2d2d'; g.fillText('LOCK', x, y + r + 14); }
+      if (lock >= 1) this.label('LOCK', x, y + r + 16, '#ff2d2d', true);
     }
   }
 
@@ -223,13 +248,53 @@ export class Hud {
   /** Ground target diamond; `frac` is its remaining health, `label` is drawn when given. */
   groundMarker(p: Vector3, label: string, frac: number, friend: boolean): void {
     if (!this.project(p) || this.sx < 20 || this.sx > this.w - 20 || this.sy < 20 || this.sy > this.h - 20) return;
-    const g = this.g, x = this.sx, y = this.sy, r = 8, color = friend ? FRIEND : '#ffb347';
+    const g = this.g, x = this.sx, y = this.sy, r = label ? 9 : 6, color = friend ? FRIEND : '#ffb347';
     g.strokeStyle = color;
     g.beginPath();
     g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
     g.stroke();
-    if (label) { g.fillStyle = color; g.fillText(label, x, y - r - 5); }
-    if (frac < 1) { g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(x - 12, y + r + 4, 24, 3); g.fillStyle = color; g.fillRect(x - 12, y + r + 4, 24 * frac, 3); }
+    if (label) this.label(label, x, y - r - 6, color);
+    if (!friend && (label || frac < 1)) this.bar(x, y + r + 4, label ? 44 : 30, 5, frac, color);
+  }
+
+  /** A whole military site seen from a distance: name, what is left of it, and how far away. */
+  siteMarker(p: Vector3, name: string, frac: number, dist: number, friend: boolean): void {
+    if (!this.project(p) || this.sx < 60 || this.sx > this.w - 60 || this.sy < 40 || this.sy > this.h - 40) return;
+    const g = this.g, x = this.sx, y = this.sy, color = friend ? FRIEND : frac > 0 ? '#ffb347' : '#9aa4ad';
+    g.strokeStyle = color;
+    g.beginPath();
+    g.moveTo(x - 7, y + 6); g.lineTo(x - 7, y - 8); g.lineTo(x + 6, y - 4); g.lineTo(x - 7, y);
+    g.stroke();
+    this.label(`${name}  ${(dist / 1000).toFixed(1)}km`, x, y - 14, color);
+    if (!friend) { this.bar(x, y + 11, 54, 5, frac, color); this.label(frac > 0 ? `${Math.round(frac * 100)}%` : 'DESTROYED', x, y + 30, color); }
+  }
+
+  /** Pixels per radian at the centre of the view, for drawing things of a given angular size. */
+  focal(): number { return this.h / 2 / Math.tan((this.camera.fov * Math.PI) / 360); }
+
+  /**
+   * The predicted-aim box: fire with the crosshair inside it and the rounds are guided onto the target.
+   * state 0 = out of range (plain lead pip), 1 = ready, 2 = crosshair inside, 3 = blocked by terrain.
+   */
+  aimBox(p: Vector3, half: number, state: number): void {
+    if (!this.project(p)) return;
+    const g = this.g, x = this.sx, y = this.sy;
+    if (state === 0) {
+      g.strokeStyle = '#ffd84d';
+      g.beginPath(); g.arc(x, y, 7, 0, 7); g.moveTo(x - 2, y); g.lineTo(x + 2, y); g.stroke();
+      return;
+    }
+    const s = Math.max(14, Math.tan(half) * this.focal()), on = state === 2, color = state === 3 ? '#9aa4ad' : on ? '#4dff7a' : '#2fd35f';
+    if (on) { g.fillStyle = 'rgba(77,255,122,0.16)'; g.fillRect(x - s, y - s, s * 2, s * 2); }
+    g.strokeStyle = 'rgba(0,0,0,0.55)';
+    g.lineWidth = on ? 6 : 4;
+    g.strokeRect(x - s, y - s, s * 2, s * 2);
+    g.strokeStyle = color;
+    g.lineWidth = on ? 3.5 : 2;
+    g.strokeRect(x - s, y - s, s * 2, s * 2);
+    g.beginPath(); g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke();
+    g.lineWidth = 2;
+    this.label(state === 3 ? 'BLOCKED' : on ? 'AIM ASSIST · FIRE' : 'AIM HERE', x, y + s + 15, color, on);
   }
 
   /** Where a bomb released now would land. */
@@ -294,6 +359,20 @@ export class Hud {
     const g = this.g;
     g.fillStyle = missile ? '#ffffff' : friend ? FRIEND : ENEMY;
     g.fillRect(16 + RADAR_R + x - (missile ? 1 : 2.5), 16 + RADAR_R + y - (missile ? 1 : 2.5), missile ? 2 : 5, missile ? 2 : 5);
+  }
+
+  /** A military site on the radar: a larger hollow square, struck through once destroyed. */
+  radarSite(dx: number, dz: number, friend: boolean, alive: boolean): void {
+    const k = RADAR_R / RADAR_RANGE;
+    const c = Math.cos(this.radarHeading), s = Math.sin(this.radarHeading);
+    const x = 16 + RADAR_R + (dx * c - dz * s) * k, y = 16 + RADAR_R + (dx * s + dz * c) * k;
+    if (Math.hypot(x - 16 - RADAR_R, y - 16 - RADAR_R) > RADAR_R - 6) return;
+    const g = this.g;
+    g.strokeStyle = !alive ? 'rgba(160,170,180,0.7)' : friend ? FRIEND : '#ffb347';
+    g.lineWidth = 1.5;
+    g.strokeRect(x - 4, y - 4, 8, 8);
+    if (!alive) { g.beginPath(); g.moveTo(x - 4, y - 4); g.lineTo(x + 4, y + 4); g.stroke(); }
+    g.lineWidth = 2;
   }
 
   /** Ground target on the radar (hollow square). */

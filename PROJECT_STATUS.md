@@ -1,0 +1,36 @@
+# Plane Warfare: project status
+
+Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). Multiplayer server: Render free plan, `plane-warfare-server`.
+
+## Completed
+
+### Ground Assault & Combat Accessibility Update (protocol v3)
+- **Connection indicator.** The menu status line now follows the real lobby WebSocket: connecting, waking server (with a seconds counter and HTTP wake pings for up to 110 s), online (with pilot count), connection lost / reconnecting, unreachable (auto-retry every 15 s, click to retry), device offline, game outdated (click to reload) and server updating. Cause of the old false "unreachable": a single HTTP probe that failed while Render was waking and was never corrected by the working WebSocket; the heartbeat also dropped healthy links in background tabs.
+- **Aim assist.** Green lead box on the enemy nearest the crosshair (or the selected one). Rounds fired with the crosshair inside it are guided by the server; ammunition, rate of fire, range, line of sight and damage stay server-side. Toggle in Settings, on by default.
+- **Trackpad / mouse pointer steering** as a third way to fly, chosen on the main menu (no pointer capture).
+- **HUD.** Health bars about 50% larger, outlined labels, clearer selected-target marker, site markers with name, distance and percentage standing, per-structure bars near a site.
+- **Ground assault.** 18 sites and 228 destructible targets (2 airbases, 4 camps, 3 towns, 3 industrial complexes, 6 outposts), 13 structure types, damaged and wrecked states, shared site-completion bonus, rebuild timers, no rewards from friendly sites or Practice Mode.
+- **Audio.** Master, sound-effects and engine volumes plus an engine on/off switch; a single engine voice for the whole session.
+
+### Earlier
+- Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
+- Core game: 3 aircraft, Team Deathmatch and Free-for-All, Quick Play, server browser, private rooms, invite links, Practice Mode (offline).
+
+## Test results (Ground Assault update)
+- `npm test`: 41 tests pass (simulation, controls, real WebSocket server).
+- Headless Chrome at 1366×650, one browser: connection states with the server stopped and restarted; Practice Mode starts with the server down; aim box outside/inside/disabled; pointer steering; one bombing pass damaged 10 structures and destroyed 3; engine switch silences the engine at once.
+- Two separate browsers on a local server: invite link join, Quick Play, server browser join, site destruction synchronised to both clients with the bonus paid once to the attacker, aim-assisted gun kill, coins saved after the match.
+- Performance (software-rendered headless Chrome): 60 FPS, 48 to 68 draw calls, 44k to 56k triangles on Low, 145k on High. Build: 185 KB gzipped JavaScript, 0.7 MB total.
+
+## Remaining (Batch 1, in order)
+1. Minimap
+2. Kill streaks
+3. Aircraft damage effects
+4. Daily missions
+5. Aircraft skins
+6. AI aircraft in public matches
+
+## Notes for whoever continues
+- Render does not auto-deploy on push. Deploy with `render deploys create <service id> --commit <sha> --confirm`, then check `/health` reports the expected protocol version.
+- `PROFILE_SECRET` on Render must never be changed: it signs every player's save.
+- Browser test scripts live in the untracked `.scratch/` folder. Run at most two headless browsers and stop them afterwards.

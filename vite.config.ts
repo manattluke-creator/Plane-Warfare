@@ -6,7 +6,8 @@ export default defineConfig({
   server: { port: 5173 },
   preview: { port: 4173 },
   build: {
-    target: 'es2022',
+    // Older school Chromebooks run old Chrome releases: keep the syntax conservative.
+    target: 'es2020',
     sourcemap: false,
     chunkSizeWarningLimit: 800,
   },

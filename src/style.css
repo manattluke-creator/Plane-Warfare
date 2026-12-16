@@ -45,6 +45,9 @@ button.small { padding: 0.3rem 0.7rem; font-size: 0.78rem; }
 .check { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; cursor: pointer; }
 .check input { accent-color: #ffd27a; width: 1.05rem; height: 1.05rem; }
 .status-line { margin-top: auto; font-size: 0.8rem; color: #cfdbe4; }
+.status-line.act { cursor: pointer; text-decoration: underline dotted; }
+.steer { margin-bottom: 0.5rem; font-size: 0.8rem; }
+body.pointer-steer canvas { cursor: crosshair; }
 .status-line::before { content: "●"; margin-right: 0.4rem; color: #8a98a3; }
 .status-line.ok::before { color: #5fd38a; } .status-line.bad::before { color: #ff5a4d; } .status-line.wait::before { color: #ffd27a; }
 .menu-panels { flex: 1; max-width: 40rem; display: flex; align-items: flex-start; }
@@ -137,3 +140,15 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .modal-actions { display: flex; gap: 0.6rem; }
 #modal-text { white-space: pre-line; }
 .panel { max-height: 96vh; overflow-y: auto; }
+
+/* Short screens (Chromebooks at 1366×768 lose ~120 px to browser chrome): tighten the menu column so it never scrolls. */
+@media (max-height: 720px) {
+  #menu { padding: 2vh 4vw; }
+  .menu-col { gap: 0.42rem; }
+  .logo { font-size: 2.3rem; } .logo span:last-child { font-size: 1.75rem; }
+  .tagline { display: none; }
+  .nav { gap: 0.3rem; }
+  .nav > button { padding: 0.42rem 0.9rem; font-size: 0.86rem; }
+  .nav > button.primary { padding: 0.55rem 0.9rem; font-size: 1rem; }
+  .steer { margin-bottom: 0; }
+}

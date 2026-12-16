@@ -19,6 +19,9 @@
           <input id="name" maxlength="16" autocomplete="off" spellcheck="false" />
         </label>
         <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins</p>
+        <div class="field steer">Steer with
+          <div class="seg" id="steer"><button data-v="keyboard">WASD keys</button><button data-v="pointer">Trackpad / mouse</button></div>
+        </div>
         <nav id="nav-main" class="nav">
           <button data-act="quick" class="primary">Quick Play</button>
           <div class="seg" id="quick-mode">
@@ -78,15 +81,19 @@
             <span id="quality-note" class="muted"></span>
           </div>
           <div class="field">Flight controls
-            <div class="seg" id="set-control"><button data-v="keyboard">Keyboard (recommended)</button><button data-v="mouseAim">Mouse aim</button><button data-v="direct">Mouse stick</button></div>
-            <span class="muted">Keyboard flight needs no mouse or trackpad at all.</span>
+            <div class="seg" id="set-control"><button data-v="keyboard">WASD keys</button><button data-v="pointer">Trackpad pointer</button><button data-v="mouseAim">Mouse aim</button><button data-v="direct">Mouse stick</button></div>
+            <span class="muted">Keys need no mouse at all. Trackpad pointer: the aircraft flies toward wherever the pointer is on screen. Mouse aim and mouse stick capture the mouse.</span>
           </div>
           <div class="field">Camera
             <div class="seg" id="set-camera"><button data-v="0">Chase</button><button data-v="1">Cockpit</button><button data-v="2">Bomb sight</button></div>
           </div>
           <label class="field">Control sensitivity <input id="set-sens" type="range" min="0.3" max="3" step="0.05" /><span id="set-sens-v" class="muted"></span></label>
           <label class="field">Field of view <input id="set-fov" type="range" min="55" max="95" step="1" /><span id="set-fov-v" class="muted"></span></label>
-          <label class="field">Volume <input id="set-vol" type="range" min="0" max="1" step="0.05" /><span id="set-vol-v" class="muted"></span></label>
+          <label class="check"><input id="set-assist" type="checkbox" /> Aim assist: guide gunfire onto the enemy while the crosshair is inside the green aim box</label>
+          <label class="field">Master volume <input id="set-vol" type="range" min="0" max="1" step="0.05" /><span id="set-vol-v" class="muted"></span></label>
+          <label class="field">Sound effects <input id="set-sfx" type="range" min="0" max="1" step="0.05" /><span id="set-sfx-v" class="muted"></span></label>
+          <label class="check"><input id="set-engine" type="checkbox" /> Engine sound</label>
+          <label class="field">Engine volume <input id="set-engvol" type="range" min="0" max="1" step="0.05" /><span id="set-engvol-v" class="muted"></span></label>
           <label class="check"><input id="set-invert" type="checkbox" /> Invert pitch</label>
           <label class="check"><input id="set-autolevel" type="checkbox" /> Level the wings automatically when no turn key is held</label>
           <label class="check"><input id="set-fps" type="checkbox" /> Show performance counter</label>
@@ -103,7 +110,9 @@
             <li><b>Being hunted:</b> when MISSILE flashes, turn hard across the missile's path. A late, tight break makes it overshoot.</li>
             <li><b>Bombing:</b> switch to the bomb sight camera and release when the orange circle is over a ground target. Bombs re-arm slowly.</li>
             <li><b>Coins:</b> earned in online matches for kills, assists, ground targets and finishing matches. Spend them in the Hangar.</li>
-            <li><b>Mouse flight</b> is still available in Settings: left click fires, right click launches a missile.</li>
+            <li><b>Guns:</b> a green box marks where to aim so the rounds meet the enemy. Put the crosshair inside it and fire: aim assist guides the rounds while it stays there. It can be switched off in Settings.</li>
+            <li><b>Ground attack:</b> camps, towns, airbases and depots hold many separate targets. Each one pays coins, and destroying a whole enemy site pays a bonus shared between everyone who helped.</li>
+            <li><b>Trackpad or mouse steering:</b> choose it on the main menu. The aircraft flies toward the pointer; click fires, right click launches a missile. The keys for throttle, bombs and targets still work.</li>
           </ul>
         </section>
       </div>

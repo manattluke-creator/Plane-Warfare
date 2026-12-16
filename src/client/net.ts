@@ -40,17 +40,25 @@ export interface Link {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export interface ServerHealth { ok: boolean; rooms: number; players: number }
+export interface ServerHealth { ok: boolean; v?: number; rooms: number; players: number }
 
 /** Asks the server for its status. On free hosting this request is also what wakes a sleeping server. */
-export async function probeServer(url: string, timeoutMs = 70_000): Promise<ServerHealth | null> {
+export async function probeServer(url: string, timeoutMs = 8000): Promise<ServerHealth | null> {
+  // AbortController rather than AbortSignal.timeout: older Chromebook browsers do not have the latter.
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const r = await fetch(`${url.replace(/^ws/, 'http')}/health`, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+    const r = await fetch(`${url.replace(/^ws/, 'http')}/health`, { cache: 'no-store', signal: ctl.signal });
     return r.ok ? ((await r.json()) as ServerHealth) : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+/** How long to keep trying to reach a server that may be waking from sleep. */
+export const WAKE_MS = 110_000;
+export type ConnectStage = 'connecting' | 'waking';
 
 interface Waiter { types: string[]; resolve: (m: ServerMessage) => void; reject: (e: Error) => void; timer: number }
 
@@ -65,6 +73,7 @@ export class WsLink implements Link {
   private closed = false;
   private resuming = false;
   private lastRecv = 0;
+  private lastPing = 0;
   private pingTimer = 0;
   private waiters: Waiter[] = [];
 
@@ -73,15 +82,18 @@ export class WsLink implements Link {
   }
 
   /** Opens the socket, retrying while a sleeping free-tier server boots. */
-  async connect(onProgress?: (msg: string) => void): Promise<void> {
+  async connect(onProgress?: (stage: ConnectStage, seconds: number) => void): Promise<void> {
     const started = performance.now();
+    // A plain web request is what reliably wakes a sleeping free-tier server; the socket keeps retrying meanwhile.
+    void probeServer(this.url, 20_000);
     for (let attempt = 0; ; attempt++) {
+      onProgress?.(attempt >= 1 ? 'waking' : 'connecting', Math.round((performance.now() - started) / 1000));
       try {
         await this.openSocket();
         return;
       } catch (err) {
-        if (this.closed || performance.now() - started > 70_000) throw err;
-        if (attempt >= 1) onProgress?.('Waking up the server. This can take up to a minute…');
+        if (this.closed || performance.now() - started > WAKE_MS) throw err;
+        if (attempt % 4 === 3) void probeServer(this.url, 20_000);
         await sleep(2500);
       }
     }
@@ -111,8 +123,12 @@ export class WsLink implements Link {
   }
 
   private heartbeat(): void {
-    if (performance.now() - this.lastRecv > 7000) { this.ws?.close(); return; }
-    this.sendJson({ t: 'ping', c: Math.round(performance.now()), rtt: Math.round(this.rtt) });
+    // Dead only if a ping has gone unanswered for 7 s. (Comparing against the clock alone would cut
+    // healthy connections in background tabs, where timers run as rarely as once a minute.)
+    const now = performance.now();
+    if (this.lastPing > this.lastRecv && now - this.lastPing > 7000) { this.ws?.close(); return; }
+    if (this.lastPing <= this.lastRecv) this.lastPing = now;
+    this.sendJson({ t: 'ping', c: Math.round(now), rtt: Math.round(this.rtt) });
   }
 
   private recv(data: unknown): void {

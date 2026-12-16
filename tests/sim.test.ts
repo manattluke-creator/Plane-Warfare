@@ -3,9 +3,9 @@ import test from 'node:test';
 import { Vector3 } from 'three';
 import { AIRCRAFT, UPGRADE_CATS, aircraftDef, cleanLevels, upgradeCost, upgradedDef } from '../src/shared/aircraft.ts';
 import { createFlightState, stepFlight, type FlightInput } from '../src/shared/flight.ts';
-import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, TARGET_KINDS, spawnPoints, terrainHeight, type GroundTarget } from '../src/shared/map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, SITES, TARGET_KINDS, inSite, spawnPoints, terrainHeight, type GroundTarget, type Site } from '../src/shared/map.ts';
 import {
-  BTN_BOMB, BTN_FIRE, BTN_MISSILE, NO_TARGET, decodeInput, decodeSnapshot, encodeInput, quantizeInput, sanitizeName,
+  BTN_ASSIST, BTN_BOMB, BTN_FIRE, BTN_MISSILE, NO_TARGET, decodeInput, decodeSnapshot, encodeInput, quantizeInput, sanitizeName,
   type GameEvent, type GameMode, type InputPacket, type RewardReason, type Snapshot,
 } from '../src/shared/protocol.ts';
 import { DT, GameRoom, MAX_PLAYERS, RECONNECT_MS, RESULTS_MS, SCORE_LIMIT, type Player } from '../src/shared/room.ts';
@@ -423,7 +423,7 @@ test('ground targets: no bombing your own base in Team Deathmatch; guns hurt sof
     h.run(0.5, both({ buttons: BTN_FIRE }));
   }
   assert.equal(h.room.targetState(tank.id).alive, false, 'tank destroyed by gunfire');
-  assert.equal(coins(h, a, 'bomb'), 0, 'no bombing bonus for a gun kill');
+  assert.ok(h.events.some((e) => e.k === 'tdead' && e.id === tank.id && e.w === 'gun'), 'credited to the guns, so no bombing bonus');
 });
 
 test('anti-aircraft guns: hurt enemies in range, spare their own team, and miss more when the target manoeuvres', () => {
@@ -504,4 +504,203 @@ test('coins: match completion and win bonuses go to pilots who actually flew', (
   const total = h.rewards.length;
   h.run(5, () => { h.input(a, { buttons: BTN_FIRE }); h.input(b); h.input(c); });
   assert.equal(h.rewards.length, total, 'nothing is paid on the results screen');
+});
+
+/** Bombs every target of `site` until none stands; `pick` chooses who flies each sortie. */
+function raze(h: ReturnType<typeof harness>, site: Site, pilots: Player[], pick: (targetIndex: number) => Player): void {
+  const all = (o: Partial<InputPacket>, who?: Player) => () => { for (const p of pilots) h.input(p, p === who ? o : {}); };
+  site.targets.forEach((id, n) => {
+    const g = GROUND_TARGETS[id], p = pick(n);
+    for (let tries = 0; tries < 6 && h.room.targetState(id).alive; tries++) {
+      park(...pilots);
+      bombRun(p, g); p.bombs = 3; p.bombCd = 0; p.hp = p.def.hp;
+      h.run(0.04, all({ buttons: BTN_BOMB }, p));
+      h.run(1, all({})); park(...pilots); h.run(4, all({}));
+    }
+    assert.equal(h.room.targetState(id).alive, false, `${TARGET_KINDS[g.type].name} destroyed`);
+  });
+}
+
+test('map: military sites are large, level, on land and clear of the runways', () => {
+  const count = (kind: string): number => SITES.filter((s) => s.kind === kind).length;
+  assert.deepEqual([count('camp'), count('town'), count('airbase'), count('industry')], [4, 3, 2, 3]);
+  assert.ok(count('outpost') >= 4, 'smaller outposts as well');
+  for (const s of SITES) {
+    const ts = s.targets.map((i) => GROUND_TARGETS[i]);
+    if (s.kind !== 'outpost') assert.ok(ts.length >= 12 && ts.length <= 25, `${s.name} has ${ts.length} targets`);
+    assert.ok(s.aa.length >= 1 && s.bonus > 0);
+    for (const t of ts) {
+      assert.equal(t.site, s.id);
+      assert.equal(t.team, s.team);
+      assert.ok(t.y > 5, `${s.name}: ${t.type} stands on dry land`);
+      assert.ok(Math.abs(terrainHeight(t.x + 12, t.z) - t.y) < 1.5 && Math.abs(terrainHeight(t.x, t.z + 12) - t.y) < 1.5, `${s.name}: level ground`);
+      assert.ok(inSite(t.x, t.z, 5));
+      for (const o of ts) if (o !== t) assert.ok(Math.hypot(o.x - t.x, o.z - t.z) > 30, 'targets do not overlap');
+    }
+    const span = Math.max(...ts.map((t) => Math.hypot(t.x - s.x, t.z - s.z)));
+    if (s.kind !== 'outpost') assert.ok(span > 120, `${s.name} is spread out (${span.toFixed(0)} m)`);
+  }
+  assert.ok(GROUND_TARGETS.length > 200 && GROUND_TARGETS.every((g, i) => g.id === i));
+  // Both teams own the same amount of ground.
+  const owned = (team: number): number => GROUND_TARGETS.filter((g) => g.team === team).length;
+  assert.equal(owned(0), owned(1));
+});
+
+test('ground assault: one bomb damages several structures, each pays separately', () => {
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B');
+  h.run(2.5, () => { h.input(a); h.input(b); });
+  const camp = SITES.find((s) => s.kind === 'camp' && s.team < 0)!;
+  // Aim between the two closest structures of the camp.
+  let pair: [GroundTarget, GroundTarget] | null = null, best = 1e9;
+  for (const i of camp.targets) for (const j of camp.targets) {
+    const p = GROUND_TARGETS[i], q = GROUND_TARGETS[j], d = Math.hypot(p.x - q.x, p.z - q.z);
+    if (i < j && d < best) { best = d; pair = [p, q]; }
+  }
+  const [p, q] = pair!;
+  bombRun(a, { ...p, x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 }); park(b);
+  h.run(0.04, () => { h.input(a, { buttons: BTN_BOMB }); h.input(b); });
+  h.run(1, () => { h.input(a); h.input(b); }); park(a, b); h.run(4, () => { h.input(a); h.input(b); });
+  const hurt = camp.targets.filter((i) => h.room.targetState(i).hp < TARGET_KINDS[GROUND_TARGETS[i].type].hp);
+  assert.ok(hurt.length >= 2, `one bomb damaged ${hurt.length} structures`);
+  const dead = h.events.filter((e) => e.k === 'tdead');
+  assert.equal(coins(h, a, 'target'), dead.reduce((t, e) => t + (e.k === 'tdead' ? TARGET_KINDS[GROUND_TARGETS[e.id].type].coins : 0), 0), 'every structure pays its own reward');
+});
+
+test('ground assault: destroying a whole site pays a shared bonus once, then the site is rebuilt', { timeout: 60_000 }, () => {
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B');
+  const both = () => { h.input(a); h.input(b); };
+  h.run(2.5, both);
+  const post = SITES.find((s) => s.kind === 'outpost')!;
+  raze(h, post, [a, b], (n) => (n === post.targets.length - 1 ? b : a));
+  const site = h.events.filter((e) => e.k === 'site');
+  assert.equal(site.length, 1, 'announced once');
+  assert.ok(site[0].k === 'site' && site[0].id === post.id);
+  const kills = (p: Player): number => h.events.filter((e) => e.k === 'tdead' && e.by === p.id).length;
+  assert.equal(kills(a) + kills(b), post.targets.length);
+  const ca = coins(h, a, 'complex'), cb = coins(h, b, 'complex');
+  assert.ok(Math.abs(ca + cb - post.bonus) <= 1, `bonus ${post.bonus} is shared out (${ca} + ${cb})`);
+  assert.equal(ca, Math.round((post.bonus * kills(a)) / post.targets.length), 'in proportion to what each pilot destroyed');
+  assert.ok(h.rewards.filter((r) => r.why === 'complex').length <= 2, 'no duplicate bonus');
+  // Rebuilt together after the cooldown, and not before.
+  for (let i = 0; i < W.SITE_RESPAWN_MS / 1000 - 20; i++) { park(a, b); h.run(1, both); }
+  assert.ok(post.targets.every((i) => !h.room.targetState(i).alive), 'still in ruins before the cooldown ends');
+  for (let i = 0; i < 25; i++) { park(a, b); h.run(1, both); }
+  assert.ok(post.targets.every((i) => h.room.targetState(i).alive), 'whole site rebuilt');
+  // A bigger, better defended site is worth more.
+  const campSite = SITES.find((s) => s.kind === 'camp')!;
+  assert.ok(campSite.bonus > post.bonus * 1.5);
+});
+
+test('ground assault: no rewards from your own team\'s sites, in practice, or after the match', () => {
+  const h = harness('tdm');
+  const a = h.join('A'), b = h.join('B');
+  h.run(2.5, () => { h.input(a); h.input(b); });
+  const own = SITES.find((s) => s.team === a.team)!;
+  for (const id of own.targets.slice(0, 4)) {
+    bombRun(a, GROUND_TARGETS[id]); a.bombs = 3; a.bombCd = 0; park(b);
+    h.run(0.04, () => { h.input(a, { buttons: BTN_BOMB }); h.input(b); });
+    h.run(1, () => { h.input(a); h.input(b); }); park(a, b); h.run(4, () => { h.input(a); h.input(b); });
+  }
+  assert.ok(own.targets.every((i) => h.room.targetState(i).hp === TARGET_KINDS[GROUND_TARGETS[i].type].hp), 'own site untouched');
+  assert.equal(coins(h, a), 0);
+  const pr = harness('practice', 1);
+  const solo = pr.join('Solo');
+  pr.run(2.5, () => pr.input(solo));
+  const post = SITES.find((s) => s.kind === 'outpost')!;
+  raze(pr, post, [solo], () => solo);
+  assert.ok(pr.events.some((e) => e.k === 'site'), 'the site still falls in practice');
+  assert.equal(pr.rewards.length, 0, 'but practice pays nothing');
+});
+
+test('anti-aircraft guns: a site fires one stream however many guns it has', () => {
+  const flak = (site: Site): number => {
+    const h = harness('ffa');
+    const a = h.join('A'), b = h.join('B');
+    h.run(2.5, () => { h.input(a); h.input(b); });
+    h.events.length = 0;
+    for (let i = 0; i < 12 * 30; i++) {
+      a.state.pos.set(site.x, site.y + 400, site.z); a.state.vel.set(0, 0, -150); a.state.quat.identity(); a.state.ang.set(0, 0, 0);
+      a.protectUntil = 0; a.hp = a.def.hp; park(b); b.state.pos.x = 4500; b.state.pos.z = 4500;
+      h.input(a); h.input(b); h.room.tick();
+    }
+    return h.events.filter((e) => e.k === 'flak').length;
+  };
+  const camp = SITES.find((s) => s.kind === 'camp' && s.team < 0)!, post = SITES.find((s) => s.kind === 'outpost')!;
+  assert.equal(camp.aa.length, 3);
+  const shots = flak(camp);
+  assert.ok(shots >= 15 && shots <= 12 / W.AA_INTERVAL + 2, `three guns, one stream (${shots} bursts in 12 s)`);
+  assert.ok(Math.abs(shots - flak(post)) <= 3, 'the same rate as a single-gun outpost');
+});
+
+/** A fires for `secs` with its nose `off` radians to the right of `dir`; returns the damage B took and the rounds A used. */
+function burst(setup: (a: Player, b: Player) => Vector3, off: number, buttons: number, secs = 0.25): { dmg: number; used: number } {
+  const h = harness('ffa');
+  const a = h.join('A'), b = h.join('B');
+  h.run(2.5, () => { h.input(a); h.input(b); });
+  const dir = setup(a, b).clone().normalize().applyAxisAngle(new Vector3(0, 1, 0), -off);
+  a.state.quat.setFromUnitVectors(new Vector3(0, 0, -1), dir);
+  a.state.vel.copy(dir).multiplyScalar(150); a.state.ang.set(0, 0, 0);
+  a.protectUntil = b.protectUntil = 0;
+  const hp = b.hp, ammo = a.ammo;
+  h.run(secs, () => { h.input(a, { buttons }); h.input(b); });
+  h.run(1.3, () => { h.input(a); h.input(b); });
+  return { dmg: hp - b.hp, used: ammo - a.ammo };
+}
+
+test('aim assist: rounds fired inside the lead box hit; outside it, normal ballistics apply', () => {
+  const FIRE = BTN_FIRE, ASSIST = BTN_FIRE | BTN_ASSIST;
+  // Target 400 m dead ahead, flying the same way: the lead point is the target itself.
+  const ahead = (dist: number) => (a: Player, b: Player): Vector3 => {
+    a.state.pos.set(0, 2000, 3000); b.state.pos.set(0, 2000, 3000 - dist);
+    b.state.quat.identity(); b.state.vel.set(0, 0, -150); b.state.ang.set(0, 0, 0);
+    return new Vector3(0, 0, -1);
+  };
+  const half = W.assistHalf(400);
+  assert.ok(half >= 0.05 && half <= 0.15, 'the box is forgiving but bounded');
+  const plain = burst(ahead(400), half * 0.6, FIRE), helped = burst(ahead(400), half * 0.6, ASSIST);
+  assert.equal(plain.dmg, 0, 'a near miss without assist stays a miss');
+  assert.ok(helped.dmg > 0, `the same aim with assist hits (${helped.dmg})`);
+  assert.equal(helped.used, plain.used, 'assist costs the same ammunition at the same rate of fire');
+  assert.ok(helped.dmg <= helped.used * aircraftDef(0).gun.damage + 1e-6, 'and never more damage than the rounds fired');
+  assert.equal(burst(ahead(400), half * 1.6, ASSIST).dmg, 0, 'outside the box nothing is corrected');
+  assert.ok(burst(ahead(400), 0, FIRE).dmg > 0, 'accurate fire needs no assist');
+  assert.equal(burst(ahead(W.ASSIST_RANGE + 120), 0.03, ASSIST).dmg, 0, 'no assist beyond its range');
+
+  // Crossing target: the box sits at the lead point, not on the aircraft.
+  const crossing = (a: Player, b: Player): Vector3 => {
+    a.state.pos.set(0, 2000, 3000); b.state.pos.set(0, 2000, 2600);
+    b.state.quat.setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 2); b.state.vel.set(150, 0, 0); b.state.ang.set(0, 0, 0);
+    const rel = new Vector3(150, 0, 150), r = new Vector3(0, 0, -400);
+    const t = W.leadTime(r.x, r.y, r.z, rel.x, rel.y, rel.z, W.BULLET_SPEED);
+    assert.ok(t > 0.3 && t < 0.6);
+    return r.addScaledVector(rel, t);
+  };
+  assert.ok(burst(crossing, 0.02, ASSIST).dmg > 0, 'aiming at the predicted point hits a crossing target');
+  const atAircraft = (a: Player, b: Player): Vector3 => { crossing(a, b); return new Vector3(0, 0, -1); };
+  assert.equal(burst(atAircraft, 0, ASSIST).dmg, 0, 'aiming at the aircraft itself, outside the box, does not');
+});
+
+test('aim assist: blocked by terrain, never helps against team-mates or protected aircraft', () => {
+  const ASSIST = BTN_FIRE | BTN_ASSIST;
+  // Either side of the central mountain, 660 m apart, level with each other.
+  const hill = (a: Player, b: Player): Vector3 => {
+    a.state.pos.set(0, 600, 330); b.state.pos.set(0, 600, -330);
+    b.state.quat.identity(); b.state.vel.set(0, 0, -150); b.state.ang.set(0, 0, 0);
+    assert.ok(terrainHeight(0, 0) > 700);
+    return new Vector3(0, 0, -1);
+  };
+  assert.equal(burst(hill, 0.02, ASSIST, 0.1).dmg, 0, 'no assisted fire through a mountain');
+  const h = harness('tdm');
+  const a = h.join('A'), b = h.join('B'), c = h.join('C');
+  h.run(2.5, () => { h.input(a); h.input(b); h.input(c); });
+  const mate = a.team === c.team ? c : b;
+  assert.equal(mate.team, a.team);
+  lineUp(a, mate, 400);
+  a.state.quat.setFromAxisAngle(new Vector3(0, 1, 0), -0.03);
+  const hp = mate.hp;
+  h.run(0.3, () => { h.input(a, { buttons: ASSIST }); h.input(b); h.input(c); });
+  h.run(1, () => { h.input(a); h.input(b); h.input(c); });
+  assert.equal(mate.hp, hp, 'team-mates are never assisted targets');
 });

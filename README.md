@@ -35,11 +35,21 @@ Keyboard flight is the default and needs no mouse. Every key can be changed in *
 | Scoreboard | hold `Tab` |
 | Pause menu | `Esc` |
 
-The aircraft holds the nose angle you leave it at and levels its wings when no turn key is held (this can be switched off). **Settings** also has two mouse modes (aim with the mouse, or a virtual stick), control sensitivity, invert pitch, field of view and volume. In the mouse modes, left click fires and right click launches a missile.
+The aircraft holds the nose angle you leave it at and levels its wings when no turn key is held (this can be switched off).
+
+**Steering with the trackpad or mouse.** The main menu has a *Steer with* switch: **WASD keys** or **Trackpad / mouse**. In trackpad mode the aircraft flies toward the pointer: left and right of centre turns (tighter the farther out), above and below centre climbs and dives, and the centre flies straight and level. The pointer is never captured. Click fires, right click launches a missile, and every other key still works. **Settings** also keeps the two captured-mouse modes (mouse aim and virtual stick).
+
+**Aim assist.** A green box marks where to aim so gunfire meets the enemy. While the crosshair is inside the box, the server guides the rounds onto that enemy; outside it, rounds fly straight as before. It never steers the aircraft, does not work through terrain, on team-mates or on spawn-protected aircraft, and can be switched off in Settings.
+
+**Sound.** Settings has a master volume, a sound-effects volume, an engine sound switch and an engine volume. Switching the engine off silences the hum immediately and leaves every other sound alone.
+
+## Ground assault
+
+The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 towns, 3 industrial complexes and 6 outposts. Each structure has its own health and coin reward and shows damaged and destroyed states. One bomb damages everything inside its blast. Destroying every target of an enemy site pays a bonus (larger for bigger and better defended sites) shared between the pilots who did the damage. Sites are rebuilt after a few minutes. Your own team's sites pay nothing.
 
 ## Coins, upgrades and saved progress
 
-- Coins are earned only in live online matches: enemy aircraft 50, assist 20, ground targets 30 to 60 (plus 15 for bombing them), finishing a match 40, winning 60. Practice Mode, warm-up and the results screen pay nothing.
+- Coins are earned only in live online matches: enemy aircraft 50, assist 20, ground targets 10 to 70 (plus 15 for bombing them), a whole enemy site 80 to 172 shared between those who destroyed it, finishing a match 40, winning 60. Practice Mode, warm-up and the results screen pay nothing.
 - The server decides every reward. Shooting team-mates, hitting your own base, farming an idle or repeatedly killed player, and sitting idle through a match pay little or nothing.
 - Each aircraft has nine upgrade categories with five levels (150, 250, 400, 600, 900 coins). A fully upgraded aircraft is roughly 6% faster, 10% more agile and 20% tougher, so skill still decides fights.
 - No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new pilot unless the optional database below is set up.

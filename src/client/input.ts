@@ -13,6 +13,9 @@ export class Input {
   mouseX = 0;
   mouseY = 0;
   wheel = 0;
+  /** Pointer position over the page, -1..1 from the centre (right and down positive); used by pointer steering. */
+  px = 0;
+  py = 0;
   buttons = 0;
   onLockChange: ((locked: boolean) => void) | null = null;
   private binds: KeyMap;
@@ -40,6 +43,8 @@ export class Input {
     });
     addEventListener('mouseup', (e) => { this.buttons &= ~(1 << e.button); });
     addEventListener('mousemove', (e) => {
+      this.px = (e.clientX / Math.max(1, innerWidth)) * 2 - 1;
+      this.py = (e.clientY / Math.max(1, innerHeight)) * 2 - 1;
       if (!this.locked) return;
       this.mouseX += e.movementX;
       this.mouseY += e.movementY;
@@ -74,7 +79,7 @@ export class Input {
   }
 
   /** Forgets everything held down (used when a menu takes over). */
-  clear(): void { this.keys.clear(); this.keyHits.clear(); this.buttons = this.buttonHits = 0; }
+  clear(): void { this.keys.clear(); this.keyHits.clear(); this.buttons = this.buttonHits = 0; this.px = this.py = 0; }
 
   /** True while the key bound to `a` is held. */
   act(a: Action): boolean { return this.keys.has(this.binds[a]); }
