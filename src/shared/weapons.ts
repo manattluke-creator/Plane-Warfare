@@ -66,6 +66,13 @@ export const COIN_IDLE_TICKS = 60;
 export const COIN_KILL_REPEAT = 15;
 export const COIN_REPEAT_AFTER = 4;
 export const COIN_ASSIST = 20;
+/** AI aircraft are worth less than people: for the kill, and for helping with one. */
+export const COIN_KILL_BOT = 20;
+export const COIN_ASSIST_BOT = 10;
+/** Win bonus when fewer than two people were in the match (the rest were AI). */
+export const COIN_WIN_BOTS = 30;
+/** Gunfire damage scale for online AI pilots. */
+export const BOT_DAMAGE = 0.6;
 /** Visible damage from the hull fraction left: 0 none, 1 light (under 75%), 2 moderate (under 50%), 3 critical (under 25%). */
 export const damageStage = (frac: number): 0 | 1 | 2 | 3 => (frac <= 0 || frac >= 0.75 ? 0 : frac < 0.25 ? 3 : frac < 0.5 ? 2 : 1);
 /** Kill streaks: kills in a row without dying. Each tier is announced and pays its bonus once per life. */

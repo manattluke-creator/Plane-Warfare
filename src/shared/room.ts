@@ -17,7 +17,8 @@ import {
   type RewardReason, type RoomInfo, type RosterRow, type Weapon,
 } from './protocol.ts';
 import * as W from './weapons.ts';
-import { equippedSkin, type SkinState } from './skins.ts';
+import { BOT_FILL, BOT_NAMES, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
+import { SKINS, equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
 export const DT = 1 / TICK_RATE;
@@ -38,6 +39,8 @@ const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quate
 
 export interface RoomOptions {
   code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number;
+  /** Top the room up with AI pilots while few people are in it. */
+  bots?: boolean;
   /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
   onReward?: (playerId: number, coins: number, why: RewardReason) => void;
 }
@@ -53,6 +56,8 @@ export class Player {
   team = -1; aircraft = 0; nextAircraft = 0;
   /** Paint scheme flown this life (cosmetic), and the owner's equipped scheme per aircraft key. */
   skin = 0; skins: SkinState | null = null;
+  /** AI pilot state for online bots (null for people and for practice drones). */
+  bot: BotState | null = null;
   connected = true; token = ''; leftAt = 0; ping = 0;
   state = createFlightState();
   input: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
@@ -104,11 +109,16 @@ export class GameRoom {
   private startedAt = 0;
   private onReward: RoomOptions['onReward'];
   private rng: () => number;
+  /** Whether AI pilots fill this room, and the view of the room they fly by. */
+  readonly bots: boolean;
+  private botWorld: BotWorld | null = null;
+  private botSeq = 0;
 
   constructor(opts: RoomOptions, send: SendFn) {
     this.code = opts.code; this.name = opts.name; this.mode = opts.mode; this.isPublic = opts.isPublic;
     this.send = send;
     this.onReward = opts.onReward;
+    this.bots = opts.bots === true && opts.mode !== 'practice';
     this.rng = mulberry32(hashString(opts.code) || 1);
     if (opts.mode === 'practice') {
       this.phase = 'playing';
@@ -197,6 +207,7 @@ export class GameRoom {
     return {
       code: this.code, name: this.name, mode: this.mode, players: this.humanCount(), max: MAX_PLAYERS,
       phase: this.phase, timeLeft: this.phase === 'playing' ? Math.max(0, this.endsAt - this.time) : 0, isPublic: this.isPublic,
+      bots: this.botCount(),
     };
   }
 
@@ -216,10 +227,69 @@ export class GameRoom {
     return rows;
   }
 
+  /** The team with fewer people (AI pilots are then moved to even the totals out). */
   private smallerTeam(): number {
     let a = 0, b = 0;
     for (const p of this.players.values()) if (!p.drone) { if (p.team === 0) a++; else if (p.team === 1) b++; }
     return a <= b ? 0 : 1;
+  }
+
+  botCount(): number {
+    let n = 0;
+    for (const p of this.players.values()) if (p.bot) n++;
+    return n;
+  }
+
+  private world(): BotWorld {
+    const w = (this.botWorld ??= {
+      time: 0, players: this.players, missiles: this.missiles, rng: this.rng,
+      isEnemy: (a, b) => this.isEnemy(a, b),
+      canBomb: (p, i) => this.targets[i].alive && this.canHitTarget(p.team, GROUND_TARGETS[i]),
+    });
+    w.time = this.time;
+    return w;
+  }
+
+  /**
+   * Keeps the room topped up with AI pilots: enough to make BOT_FILL participants while people are
+   * present, none once enough people have joined or everyone has left. In team games the AI are
+   * placed (and, if need be, moved) so the two sides stay even.
+   */
+  private syncBots(): void {
+    const people = this.humanCount(true);
+    const want = this.bots && this.humanCount() > 0 ? Math.max(0, Math.min(BOT_FILL, MAX_PLAYERS) - people) : 0;
+    const bots = [...this.players.values()].filter((p) => p.bot);
+    const size = (team: number): number => { let n = 0; for (const p of this.players.values()) if (p.team === team && (p.bot || p.connected)) n++; return n; };
+    // Too many: the next to go is on the larger side, and preferably not in the middle of a fight.
+    while (bots.length > want) {
+      const big = this.mode === 'tdm' ? (size(0) >= size(1) ? 0 : 1) : -1;
+      bots.sort((a, b) => Number(b.team === big) - Number(a.team === big) || Number(a.alive) - Number(b.alive) || a.score - b.score);
+      const gone = bots.shift()!;
+      this.removePlayer(gone.id);
+    }
+    while (bots.length < want) {
+      const used = new Set(bots.map((b) => b.name));
+      const name = `Bot ${BOT_NAMES.find((n) => !used.has(`Bot ${n}`)) ?? ++this.botSeq}`;
+      const p = this.addPlayer(name, Math.floor(this.rng() * AIRCRAFT.length), true);
+      if (!p) break;
+      p.bot = newBot(this.rng);
+      if (this.mode === 'tdm') p.team = size(0) - Number(p.team === 0) <= size(1) - Number(p.team === 1) ? 0 : 1;
+      // A little variety on the flight line: some AI wear a paint scheme (cosmetic only).
+      if (this.rng() < 0.5) { const sk = 1 + Math.floor(this.rng() * (SKINS.length - 1)); p.skins = { [aircraftDef(p.aircraft).key]: [1 | (1 << sk), sk] }; }
+      p.respawnAt = this.time + 600 + bots.length * 700;
+      bots.push(p);
+    }
+    if (this.mode === 'tdm') {
+      for (let guard = 0; guard < 4; guard++) {
+        const a = size(0), b = size(1);
+        if (Math.abs(a - b) < 2) break;
+        const big = a > b ? 0 : 1, mover = bots.filter((p) => p.team === big).sort((x, y) => Number(x.alive) - Number(y.alive))[0];
+        if (!mover) break;
+        mover.team = 1 - big;
+        if (mover.alive) { mover.alive = false; mover.respawnAt = this.time + 800; }
+        this.rosterDirty = true;
+      }
+    }
   }
 
   private isEnemy(a: Player, b: Player): boolean {
@@ -233,7 +303,10 @@ export class GameRoom {
     this.time += TICK_MS;
     for (const p of this.players.values()) {
       if (p.drone) {
-        if (p.alive) { this.droneThink(p); this.stepPlayer(p, p.buttons, 0, NO_TARGET); }
+        if (p.alive) {
+          if (p.bot) { const pressed = botThink(this.world(), p, p.bot); this.stepPlayer(p, p.buttons, pressed, p.wantTarget); }
+          else { this.droneThink(p); this.stepPlayer(p, p.buttons, 0, NO_TARGET); }
+        }
         continue;
       }
       if (!p.connected) {
@@ -332,7 +405,7 @@ export class GameRoom {
     vf.normalize().multiplyScalar(W.BULLET_SPEED).add(s.vel);
     this.bullets.push({
       owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z,
-      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek,
+      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.bot ? W.BOT_DAMAGE : p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek,
     });
   }
 
@@ -390,7 +463,7 @@ export class GameRoom {
       const outside = Math.abs(s.x) > MAP_HALF || Math.abs(s.z) > MAP_HALF || s.y > MAP_CEILING + 300;
       p.oob = outside ? p.oob + DT : 0;
       if (p.oob > OOB_LIMIT || Math.abs(s.x) > HARD_LIMIT || Math.abs(s.z) > HARD_LIMIT) { this.kill(p, -1, 'boundary'); continue; }
-      if (!p.drone) this.trackLock(p);
+      if (!p.drone || p.bot) this.trackLock(p);
       const i = this.tickN % HISTORY;
       p.hist[i * 3] = s.x; p.hist[i * 3 + 1] = s.y; p.hist[i * 3 + 2] = s.z; p.histTick[i] = this.tickN;
     }
@@ -696,7 +769,7 @@ export class GameRoom {
       const repeats = killer.killsOn.get(v.id) ?? 0;
       const cheap = !v.drone && v.activeTicks < W.COIN_IDLE_TICKS, farmed = !v.drone && repeats >= W.COIN_REPEAT_AFTER;
       killer.killsOn.set(v.id, repeats + 1);
-      if (this.pays(killer)) this.reward(killer, cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill');
+      if (this.pays(killer)) this.reward(killer, v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill');
       if (killer.alive && !cheap && !farmed && this.phase !== 'ended') streak = ++killer.streak;
     } else if (w === 'crash' || w === 'boundary') v.score = Math.max(0, v.score - 25);
     if (this.pays(v)) this.reward(v, 0, 'death');
@@ -704,7 +777,7 @@ export class GameRoom {
     for (const [id, rec] of v.dmgBy) {
       if (id === killer?.id || this.time - rec.t > W.ASSIST_MS || rec.dmg < W.ASSIST_MIN_DMG) continue;
       const a = this.players.get(id);
-      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, W.COIN_ASSIST, 'assist'); }
+      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, v.bot ? W.COIN_ASSIST_BOT : W.COIN_ASSIST, 'assist'); }
     }
     v.dmgBy.clear(); v.lastHitBy = -1;
     const s = v.state.pos;
@@ -760,7 +833,9 @@ export class GameRoom {
 
   private updateMatch(): void {
     if (this.mode === 'practice') return;
-    const humans = this.humanCount();
+    if (this.tickN % 15 === 0) this.syncBots();
+    // A match needs two participants, at least one of them a person: AI pilots count as opponents.
+    const people = this.humanCount(), humans = people > 0 ? people + this.botCount() : 0;
     if (this.phase === 'warmup') {
       if (humans >= 2) this.startMatch();
     } else if (this.phase === 'playing') {
@@ -817,7 +892,7 @@ export class GameRoom {
         if (p.drone || !p.connected || !this.pays(p)) continue;
         if (p.activeTicks < W.COIN_MIN_ACTIVE_TICKS && p.kills + p.assists === 0) continue;
         this.reward(p, W.COIN_MATCH, 'match');
-        if (this.winner >= 0 && (this.mode === 'tdm' ? p.team === this.winner : p.id === this.winner)) this.reward(p, W.COIN_WIN, 'win');
+        if (this.winner >= 0 && (this.mode === 'tdm' ? p.team === this.winner : p.id === this.winner)) this.reward(p, this.humanCount() >= 2 ? W.COIN_WIN : W.COIN_WIN_BOTS, 'win');
       }
     }
     this.phase = 'ended';

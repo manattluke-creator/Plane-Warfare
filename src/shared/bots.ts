@@ -1,0 +1,235 @@
+/**
+ * AI pilots that fill quiet online rooms. They run inside the authoritative room on the server and fly
+ * the same flight model through the same control inputs as people do: no aim assist, no guided bullets,
+ * no extra speed, and their gunfire is weakened. Each has a skill level that sets how quickly it reacts,
+ * how steadily it aims and how often it dodges.
+ *
+ * Cost: target selection runs a few times a second per bot; the per-tick work is one steering solve and
+ * a handful of vector operations.
+ */
+import { Vector3 } from 'three';
+import { steerToward } from './flight.ts';
+import { GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type GroundTarget } from './map.ts';
+import { BTN_BOMB, BTN_FIRE, BTN_MISSILE, NO_TARGET } from './protocol.ts';
+import type { Player } from './room.ts';
+import * as W from './weapons.ts';
+
+/** Public rooms are topped up to this many participants; AI leave as people join. */
+export const BOT_FILL = 6;
+export const BOT_NAMES = ['Falcon', 'Viper', 'Kestrel', 'Raven', 'Cobra', 'Osprey', 'Hornet', 'Lynx', 'Merlin', 'Jackal', 'Heron', 'Badger'];
+
+const PATROL = 0, ATTACK = 1, BOMB = 2, EVADE = 3, EGRESS = 4;
+
+export interface BotState {
+  /** 0.3 (novice) to 0.85 (veteran). */
+  skill: number;
+  /** Prefers ground attack when no enemy is close. */
+  bomber: boolean;
+  mode: number; modeUntil: number; thinkAt: number;
+  targetId: number; groundId: number;
+  /** Aim error, re-drawn now and then (radians, in the aircraft's right/up directions). */
+  errX: number; errY: number; errAt: number;
+  burstUntil: number; restUntil: number; missileAt: number; lockSince: number;
+  /** Missile already reacted to (or ignored), and the dodge direction in use. */
+  seenMissile: number; ex: number; ey: number; ez: number;
+  wx: number; wy: number; wz: number; waypointUntil: number;
+  clear: number; clearAt: number;
+}
+
+export function newBot(rng: () => number): BotState {
+  return {
+    skill: 0.3 + rng() * 0.55, bomber: rng() < 0.4,
+    mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1,
+    errX: 0, errY: 0, errAt: 0, burstUntil: 0, restUntil: 0, missileAt: 4000 + rng() * 6000, lockSince: 0,
+    seenMissile: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
+  };
+}
+
+/** What a bot may know about the room. Everything here is also visible to a human player's client. */
+export interface BotWorld {
+  time: number;
+  players: Map<number, Player>;
+  missiles: readonly { id: number; target: number; pos: Vector3; dir: Vector3 }[];
+  rng: () => number;
+  isEnemy(a: Player, b: Player): boolean;
+  /** True when ground target `i` is standing and `p` is allowed to attack it. */
+  canBomb(p: Player, i: number): boolean;
+}
+
+const FWD = new Vector3(0, 0, -1), RIGHT = new Vector3(1, 0, 0), UPV = new Vector3(0, 1, 0);
+const aim = new Vector3(), fwd = new Vector3(), rel = new Vector3(), tmp = new Vector3(), tmp2 = new Vector3();
+
+/** Where a bomb released now would land (flat ground at height `ground`), written to `out`. */
+export function bombImpact(pos: Vector3, vel: Vector3, ground: number, out: Vector3): Vector3 {
+  const h = Math.max(0, pos.y - 1.6 - ground), g = W.BOMB_GRAVITY;
+  const t = (vel.y + Math.sqrt(vel.y * vel.y + 2 * g * h)) / g;
+  return out.set(pos.x + vel.x * t, ground, pos.z + vel.z * t);
+}
+
+function pickEnemy(w: BotWorld, p: Player, range: number): Player | null {
+  let best: Player | null = null, bestScore = range;
+  for (const o of w.players.values()) {
+    if (!o.alive || !w.isEnemy(p, o) || w.time < o.protectUntil) continue;
+    let score = o.state.pos.distanceTo(p.state.pos);
+    if (score > range) continue;
+    // Spread out: an enemy other AI are already chasing is less attractive, so one pilot is not mobbed.
+    for (const m of w.players.values()) if (m !== p && m.bot && m.alive && m.bot.mode === ATTACK && m.bot.targetId === o.id) score += 900;
+    if (score < bestScore) { bestScore = score; best = o; }
+  }
+  return best;
+}
+
+function pickGround(w: BotWorld, p: Player): number {
+  let best = -1, bestD = 1e9;
+  for (const site of SITES) {
+    const d = Math.hypot(site.x - p.state.pos.x, site.z - p.state.pos.z);
+    if (d > bestD + site.r) continue;
+    for (const i of site.targets) {
+      if (!w.canBomb(p, i)) continue;
+      const g = GROUND_TARGETS[i], dd = Math.hypot(g.x - p.state.pos.x, g.z - p.state.pos.z) + (g.type === 'aa' ? 400 : 0);
+      if (dd < bestD) { bestD = dd; best = i; }
+    }
+  }
+  return best;
+}
+
+function decide(w: BotWorld, p: Player, b: BotState): void {
+  const now = w.time, pos = p.state.pos, rng = w.rng;
+  // A missile homing on this aircraft: most pilots break across its path; novices often notice too late.
+  for (const m of w.missiles) {
+    if (m.target !== p.id || m.id === b.seenMissile || m.pos.distanceTo(pos) > 1000) continue;
+    b.seenMissile = m.id;
+    if (rng() > 0.3 + 0.65 * b.skill) continue;
+    const side = m.dir.x * (pos.z - m.pos.z) - m.dir.z * (pos.x - m.pos.x) > 0 ? 1 : -1;
+    b.ex = -m.dir.z * side; b.ey = -0.22; b.ez = m.dir.x * side;
+    b.mode = EVADE; b.modeUntil = now + 2000 + rng() * 800;
+    return;
+  }
+  // Taking gunfire: jink.
+  if (b.mode !== EVADE && now - p.lastHitAt < 500 && now > b.modeUntil + 2500 && rng() < 0.1 + 0.3 * b.skill) {
+    fwd.copy(FWD).applyQuaternion(p.state.quat);
+    const side = rng() < 0.5 ? 1 : -1;
+    b.ex = fwd.x * 0.3 - fwd.z * side; b.ey = rng() < 0.5 ? 0.35 : -0.25; b.ez = fwd.z * 0.3 + fwd.x * side;
+    b.mode = EVADE; b.modeUntil = now + 1100 + rng() * 700;
+    return;
+  }
+  if ((b.mode === EVADE || b.mode === EGRESS) && now < b.modeUntil) return;
+  const enemy = pickEnemy(w, p, b.bomber && p.bombs > 0 ? 900 : 2300 + 700 * b.skill);
+  if (enemy) {
+    if (b.mode !== ATTACK || b.targetId !== enemy.id) b.lockSince = 0;
+    b.mode = ATTACK; b.targetId = enemy.id;
+    return;
+  }
+  b.targetId = NO_TARGET;
+  if (p.bombs > 0) {
+    if (b.mode === BOMB && b.groundId >= 0 && w.canBomb(p, b.groundId)) return;
+    // Dedicated bombers head for a target whenever the sky is clear; fighters only now and then.
+    if (b.bomber || rng() < 0.04) {
+      b.groundId = pickGround(w, p);
+      if (b.groundId >= 0) { b.mode = BOMB; return; }
+    }
+  }
+  b.mode = PATROL;
+  if (now > b.waypointUntil || Math.hypot(b.wx - pos.x, b.wz - pos.z) < 400) {
+    b.wx = (rng() - 0.5) * 7000; b.wy = 600 + rng() * 900; b.wz = (rng() - 0.5) * 7000;
+    b.waypointUntil = now + 25_000;
+  }
+}
+
+/**
+ * One simulation tick for one AI pilot: sets its control inputs and held buttons, and returns the
+ * buttons pressed this tick (a missile launch).
+ */
+export function botThink(w: BotWorld, p: Player, b: BotState): number {
+  const s = p.state, pos = s.pos, now = w.time, rng = w.rng;
+  if (now >= b.thinkAt) {
+    b.thinkAt = now + 520 - 300 * b.skill + rng() * 120;
+    decide(w, p, b);
+  }
+  fwd.copy(FWD).applyQuaternion(s.quat);
+  let fire = false, bomb = false, pressed = 0, throttle = 0.85;
+  p.wantTarget = NO_TARGET;
+
+  if (b.mode === ATTACK) {
+    const t = w.players.get(b.targetId);
+    if (!t || !t.alive) { b.mode = PATROL; b.thinkAt = now; }
+    else {
+      rel.copy(t.state.pos).sub(pos);
+      const dist = rel.length();
+      tmp.copy(t.state.vel).sub(s.vel);
+      const tof = W.leadTime(rel.x, rel.y, rel.z, tmp.x, tmp.y, tmp.z, W.BULLET_SPEED);
+      aim.copy(rel).addScaledVector(tmp, Math.max(0, tof)).normalize();
+      // Human-like aim: an error that drifts, larger for less skilled pilots.
+      if (now >= b.errAt) {
+        const e = 0.012 + (1 - b.skill) * 0.055;
+        b.errX = (rng() - 0.5) * 2 * e; b.errY = (rng() - 0.5) * 2 * e; b.errAt = now + 500 + rng() * 700;
+      }
+      aim.addScaledVector(tmp.copy(RIGHT).applyQuaternion(s.quat), b.errX).addScaledVector(tmp.copy(UPV).applyQuaternion(s.quat), b.errY).normalize();
+      const off = fwd.angleTo(aim);
+      // Guns in bursts, only with the nose roughly on the (imperfect) aim point.
+      // The cone widens as the target fills more of the windscreen, as it does for anyone.
+      if (dist < 850 && off < Math.max(0.04, 16 / dist) + (1 - b.skill) * 0.03 && now >= b.restUntil) {
+        if (now > b.burstUntil + 50) b.burstUntil = now + 600 + rng() * 900;
+        if (now < b.burstUntil) fire = true; else b.restUntil = now + 250 + (1 - b.skill) * 900 + rng() * 400;
+      }
+      // Missiles: same server-side lock as anyone, then a moment's hesitation, and never back to back.
+      p.wantTarget = t.id;
+      const need = W.LOCK_TIME * t.def.lockTimeMul;
+      if (p.lockId === t.id && p.lockTime >= need) { if (b.lockSince === 0) b.lockSince = now; } else b.lockSince = 0;
+      if (b.lockSince > 0 && now - b.lockSince > 300 + (1 - b.skill) * 900 && now >= b.missileAt && p.missiles > 0 && dist > 320 && p.pylons.some((c) => c <= 0)) {
+        pressed |= BTN_MISSILE;
+        b.missileAt = now + 9000 - 3000 * b.skill + rng() * 6000;
+        b.lockSince = 0;
+      }
+      // Too close: pull away rather than ram, then come round again.
+      if (dist < 110) {
+        b.ex = fwd.x + (rng() - 0.5); b.ey = 0.5; b.ez = fwd.z + (rng() - 0.5);
+        b.mode = EVADE; b.modeUntil = now + 1000;
+      }
+      // Slow down to turn tighter when the target is well off the nose; full power to close or keep up.
+      throttle = off > 0.6 ? 0.55 : dist > 450 ? 1 : 0.75;
+    }
+  }
+  if (b.mode === BOMB) {
+    const g: GroundTarget | undefined = GROUND_TARGETS[b.groundId];
+    if (!g || !w.canBomb(p, b.groundId) || p.bombs <= 0) { b.mode = EGRESS; b.modeUntil = now + 3000; }
+    else {
+      const dx = g.x - pos.x, dz = g.z - pos.z, d = Math.hypot(dx, dz) || 1, alt = g.y + 430;
+      aim.set(dx / d, Math.max(-0.4, Math.min(0.4, (alt - pos.y) / 500)), dz / d).normalize();
+      bombImpact(pos, s.vel, g.y, tmp2);
+      const miss = Math.hypot(tmp2.x - g.x, tmp2.z - g.z);
+      if (miss < 30 + (1 - b.skill) * 45 && pos.y - g.y > 150) bomb = true;
+      // Past the target (or right over it): fly on, then choose again.
+      if (d < 140 || (d < 900 && s.vel.x * dx + s.vel.z * dz < 0)) { b.mode = EGRESS; b.modeUntil = now + 5000 + rng() * 3000; b.groundId = -1; }
+      throttle = 0.8;
+    }
+  }
+  if (b.mode === EVADE) {
+    aim.set(b.ex, b.ey, b.ez).normalize();
+    throttle = 1;
+    if (now >= b.modeUntil) { b.mode = PATROL; b.thinkAt = now; }
+  } else if (b.mode === EGRESS) {
+    aim.set(fwd.x, 0.12, fwd.z).normalize();
+    if (now >= b.modeUntil) { b.mode = PATROL; b.thinkAt = now; }
+  } else if (b.mode === PATROL) {
+    aim.set(b.wx - pos.x, b.wy - pos.y, b.wz - pos.z).normalize();
+  }
+
+  // Navigation that overrides everything: do not fly into hills, out of the sky or off the map.
+  if (now >= b.clearAt) {
+    b.clearAt = now + 100;
+    let ground = Math.max(0, terrainHeight(pos.x, pos.z));
+    for (const t of [1.5, 3, 5]) ground = Math.max(ground, terrainHeight(pos.x + s.vel.x * t, pos.z + s.vel.z * t));
+    b.clear = pos.y - ground;
+  }
+  if (b.clear < 320) { aim.y = Math.max(aim.y, b.clear < 150 ? 0.95 : 0.6); aim.normalize(); fire = false; }
+  if (pos.y > 2400) { aim.y = Math.min(aim.y, -0.3); aim.normalize(); }
+  if (Math.abs(pos.x) > MAP_HALF - 700 || Math.abs(pos.z) > MAP_HALF - 700) aim.lerp(tmp.set(-pos.x, 0, -pos.z).normalize(), 0.7).normalize();
+
+  steerToward(s, aim, p.input, 3);
+  // Less skilled pilots are gentler on the controls, so they turn wider.
+  const hands = 0.78 + 0.22 * b.skill;
+  p.input.pitch *= hands; p.input.roll *= hands; p.input.throttle = throttle;
+  p.buttons = (fire ? BTN_FIRE : 0) | (bomb ? BTN_BOMB : 0);
+  return pressed;
+}

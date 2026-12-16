@@ -5,7 +5,7 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
@@ -35,6 +35,8 @@ export const RF_OFFLINE = 2;
 
 export interface RoomInfo {
   code: string; name: string; mode: GameMode; players: number; max: number; phase: Phase; timeLeft: number; isPublic: boolean;
+  /** AI pilots currently filling the room. */
+  bots?: number;
 }
 export interface MatchInfo {
   code: string; name: string; isPublic: boolean; mode: GameMode; phase: Phase;

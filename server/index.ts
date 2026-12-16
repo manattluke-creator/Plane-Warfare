@@ -18,6 +18,8 @@ import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 const PORT = Number(process.env.PORT ?? 8080);
 const MAX_ROOMS = Number(process.env.MAX_ROOMS ?? 40);
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS ?? 300);
+/** AI pilots fill quiet rooms unless BOTS=0 (a switch for the operator; nothing to pay for either way). */
+const BOTS = process.env.BOTS !== '0';
 /** Optional comma-separated list of allowed browser origins; empty allows any. */
 const ORIGINS = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const EMPTY_ROOM_MS = 60_000;
@@ -236,11 +238,11 @@ function makeCode(): string {
   }
 }
 
-function createRoom(mode: GameMode, name: string, isPublic: boolean): GameRoom | null {
+function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPublic): GameRoom | null {
   if (rooms.size >= MAX_ROOMS) return null;
   const list = new Map<number, Client>();
   const room = new GameRoom({
-    code: makeCode(), name, mode, isPublic,
+    code: makeCode(), name, mode, isPublic, bots: BOTS && bots,
     onReward: (pid, coins, why) => reward(list.get(pid), coins, why),
   }, (pid, msg) => {
     const c = list.get(pid);
@@ -326,7 +328,7 @@ function onText(c: Client, text: string): void {
       quickPlay(c, m.mode);
       break;
     case 'create': {
-      const room = createRoom(m.mode === 'ffa' ? 'ffa' : 'tdm', sanitizeName(m.name, 'Room', 24), m.pub === true);
+      const room = createRoom(m.mode === 'ffa' ? 'ffa' : 'tdm', sanitizeName(m.name, 'Room', 24), m.pub === true, typeof m.bots === 'boolean' ? m.bots : m.pub === true);
       if (room) joinRoom(c, room);
       else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
       break;

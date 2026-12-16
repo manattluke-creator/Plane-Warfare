@@ -57,6 +57,7 @@ export class Menu {
   private op = 0;
   private createMode = 'tdm';
   private createVis = 'private';
+  private createBots = 'on';
   private busyNow = false;
   private answer: ((ok: boolean) => void) | null = null;
   private lobbying: Promise<WsLink> | null = null;
@@ -88,6 +89,7 @@ export class Menu {
     seg('quick-mode', this.s.quickMode, (v) => { this.s.quickMode = v as Settings['quickMode']; saveSettings(this.s); });
     seg('create-mode', this.createMode, (v) => { this.createMode = v; });
     seg('create-vis', this.createVis, (v) => { this.createVis = v; });
+    seg('create-bots', this.createBots, (v) => { this.createBots = v; });
     seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
     // Steering is offered twice (main menu and settings); both controls show the same choice.
     const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); };
@@ -128,7 +130,7 @@ export class Menu {
     $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') void this.joinCode($<HTMLInputElement>('code').value); });
     $('create-go').addEventListener('click', () => {
       const roomName = $<HTMLInputElement>('room-name').value.trim() || `${this.s.name}'s room`;
-      void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public' });
+      void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public', bots: this.createBots === 'on' });
     });
     $('modal-ok').addEventListener('click', () => {
       if (this.busyNow) { this.op++; if (this.link !== this.playing) { this.cancelled = true; this.link?.close(); this.link = null; } }
@@ -435,7 +437,7 @@ export class Menu {
     const cell = (text: string): void => { tr.appendChild(document.createElement('td')).textContent = text; };
     cell(room.name);
     cell(MODE_NAMES[room.mode] ?? room.mode);
-    cell(`${room.players} / ${room.max}`);
+    cell(`${room.players} / ${room.max}${room.bots ? ` + ${room.bots} AI` : ''}`);
     const left = Math.ceil(room.timeLeft / 1000);
     cell(room.phase === 'playing' ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left` : room.phase === 'ended' ? 'Results' : 'Waiting');
     const btn = document.createElement('button');
