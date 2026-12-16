@@ -8,7 +8,10 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 - Online Team Deathmatch and Free-for-All for up to 12 players per room: Quick Play, a server browser, and private rooms with a 5-letter code or invite link
 - Practice Mode against clearly labelled training drones, which works without the multiplayer server
 - Keyboard-only flying by default (no mouse or trackpad needed), with rebindable keys; mouse flight is optional
-- Machine guns, homing missiles you can out-turn, bombs, and destructible ground targets defended by anti-aircraft guns
+- Machine guns, homing missiles you can out-turn or decoy with flares, bombs, and destructible ground targets defended by anti-aircraft guns
+- Repairs and resupply at friendly airfields, bonuses for destroying several ground targets in one bombing run
+- Flight School: eight short optional lessons that work offline
+- Spectate other pilots while waiting to respawn
 - Coins for kills, assists, ground targets and finished matches; five-level upgrades for each aircraft in the Hangar
 - Progress is saved without any account or sign-up
 - Assists, scoreboards, respawns with spawn protection
@@ -27,6 +30,7 @@ Keyboard flight is the default and needs no mouse. Every key can be changed in *
 | Machine guns | `Space` |
 | Homing missile (hold the target near the nose until LOCK) | `F` |
 | Drop bomb | `B` |
+| Release flare (decoys a homing missile) | `G` |
 | Select next enemy | `T` |
 | Level the aircraft | `X` |
 | Camera: chase, cockpit, bomb sight | `C` |
@@ -35,6 +39,7 @@ Keyboard flight is the default and needs no mouse. Every key can be changed in *
 | Reload guns | `R` |
 | Scoreboard | hold `Tab` |
 | Pause menu | `Esc` |
+| While waiting to respawn: watch the next / previous pilot | `D` / `A` |
 
 The aircraft holds the nose angle you leave it at and levels its wings when no turn key is held (this can be switched off).
 
@@ -44,9 +49,15 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 **Sound.** Settings has a master volume, a sound-effects volume, an engine sound switch and an engine volume. Switching the engine off silences the hum immediately and leaves every other sound alone.
 
+**Flares.** Each aircraft carries four. A flare released while a missile is chasing you will usually pull it away, less reliably the closer the missile already is, and not at all at point-blank range, so turning still matters. There is a three-second pause between flares.
+
+**Repairs and resupply.** The green box around a friendly runway is a service zone. Fly through it low and slowly (below 220 m and 430 km/h), or land, and the hull, ammunition, missiles, bombs and flares come back over a few seconds. Service pauses if you are being shot at or have just fired. In team games the enemy base will not serve you.
+
+**Flight School.** *Flight School* on the main menu teaches all of this in eight short lessons. Skip or repeat any of them; nothing in it earns coins or XP.
+
 ## Ground assault
 
-The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 towns, 3 industrial complexes and 6 outposts. Each structure has its own health and coin reward and shows damaged and destroyed states. One bomb damages everything inside its blast. Destroying every target of an enemy site pays a bonus (larger for bigger and better defended sites) shared between the pilots who did the damage. Sites are rebuilt after a few minutes. Your own team's sites pay nothing.
+The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 towns, 3 industrial complexes and 6 outposts. Each structure has its own health and coin reward and shows damaged and destroyed states. One bomb damages everything inside its blast. Destroying every target of an enemy site pays a bonus (larger for bigger and better defended sites) shared between the pilots who did the damage. Sites are rebuilt after a few minutes. Your own team's sites pay nothing. Destroying several targets in one bombing run pays extra: Double Destruction (2 targets, +15 coins), Triple Destruction (3, +30) and Mass Destruction (5, +60).
 
 ## Coins, upgrades and saved progress
 
@@ -113,9 +124,18 @@ Things to know about the Free plan:
 - The server sleeps after 15 minutes without players and takes about a minute to wake. The game shows a "waking the server" message and keeps trying.
 - It includes 750 instance hours per month, enough for one always-on service.
 - `ALLOWED_ORIGINS` in `render.yaml` limits game connections to pages served from `https://manattluke-creator.github.io`. Change it there if the site moves.
-- Later pushes to `main` redeploy the server automatically.
+- Pushes to `main` redeploy the server only once Render is told about them; see *Automatic server deploys* below.
 - `BOTS=0` switches AI pilots off for the whole server (they are on by default and cost almost no CPU).
 - `PROFILE_SECRET` signs saved progress. The blueprint lets Render generate it. If it is ever changed or removed, existing saves stop being accepted and players start over; without it the health page shows `"persist":false`.
+
+### Automatic server deploys
+
+GitHub Pages updates on every push, but this Render service has never redeployed by itself, because the repository is not connected to it through Render's GitHub App. Either of these fixes it, free of charge:
+
+- In the Render dashboard open the service, **Settings → Build & Deploy**, and reconnect the repository with **Connect GitHub** (this installs the Render app on the repository); or
+- In the same Settings page copy the **Deploy Hook** address, then in GitHub open the repository's **Settings → Secrets and variables → Actions → New repository secret**, name it `RENDER_DEPLOY_HOOK` and paste the address. The existing workflow then asks Render to deploy each commit after the site has built. Treat the address like a password.
+
+Without either, deploy by hand: **Manual Deploy → Deploy latest commit** in the dashboard, or `render deploys create <service id> --commit <sha> --confirm` with the Render CLI. When an update changes the protocol number the server must be deployed too, or the game shows "server updating".
 
 ### Switching on accounts and leaderboards: a free Neon database
 

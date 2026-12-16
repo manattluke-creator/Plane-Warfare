@@ -39,3 +39,19 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # Render's own "deploy on push" has never fired for this service: the repository is not linked to
+  # it through Render's GitHub App, so Render is never told about a push. This asks for the deploy
+  # instead. It does nothing until the owner adds the service's Deploy Hook address as the
+  # repository secret RENDER_DEPLOY_HOOK (see README, "Automatic server deploys").
+  server:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask Render to deploy this commit
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "RENDER_DEPLOY_HOOK is not set: deploy the server by hand (see README)."; exit 0; fi
+          curl -fsS -X POST "${HOOK}&ref=${GITHUB_SHA}" -o /dev/null
+          echo "Render deploy requested."

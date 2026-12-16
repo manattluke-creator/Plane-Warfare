@@ -83,7 +83,7 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .hud-feed { position: absolute; top: 10px; right: 12px; text-align: right; font-size: 0.82rem; display: flex; flex-direction: column; gap: 3px; }
 .hud-feed-line { background: rgb(0 0 0 / 0.4); padding: 2px 8px; align-self: flex-end; color: #fff; }
 .friend { color: #5ac8ff; } .enemy { color: #ff7a6e; } .verb { color: #d9e2e8; }
-.hud-center { position: absolute; top: 24%; left: 0; right: 0; text-align: center; }
+.hud-center { position: absolute; top: 31%; left: 0; right: 0; text-align: center; }
 .hud-center-main { font-size: 1.7rem; font-weight: 800; color: #fff; letter-spacing: 0.06em; } .hud-center-sub { font-size: 1rem; color: #ffd27a; }
 .hud-warn { position: absolute; top: 62%; left: 0; right: 0; text-align: center; font-size: 1.25rem; font-weight: 800; color: #ff4b3e; letter-spacing: 0.1em; animation: blink 0.7s steps(2) infinite; }
 .hud-warn.soft { color: #ffd27a; animation: none; }

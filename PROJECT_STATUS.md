@@ -20,8 +20,18 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - **Aircraft skins** (done, protocol v5). Hangar has a Paint schemes tab: Standard plus ten purchasable schemes per aircraft (Woodland, Desert, Arctic and Urban camouflage, Ocean Patrol, Night Black, Polished Metal, Tiger Stripes, Airshow Red, Sunburst; 300 to 750 coins). Clicking a scheme shows it on the aircraft circling beside the panel (main menu); owned schemes are equipped free. Ownership and the equipped scheme are kept per aircraft in the signed profile, applied by the server at the next spawn and sent to every client in the roster. Cosmetic only: stats, hit boxes and team markings are unchanged. A skin reuses the aircraft's vertex positions and normals and the one shared material; only a colour buffer differs. Tests: 5 unit tests, 1 real-WebSocket test, two-browser check.
 - **AI aircraft in public matches** (done, protocol v6). Public rooms are topped up to six participants with AI pilots that run on the authoritative server. They leave one by one as people join (twelve people still fit), come back when people leave, and are placed so team games stay even. They are named "Bot ..." and marked AI on the scoreboard. They fly the same flight model through the same controls as players: dogfighting with lead aim that carries a skill-dependent error, burst fire, missiles through the normal server lock (with hesitation and a cooldown), breaking away from incoming missiles, bombing runs on enemy sites, terrain, ceiling and boundary avoidance. No aim assist, no upgrades, gunfire at 60% damage, skill from 0.30 to 0.85 per pilot. Rewards against AI are reduced: kill 20 (50 against a person), assist 10, win bonus 30 when fewer than two people played; AI never earn coins. A match starts with one person plus AI. Room creators choose "Fill empty seats with AI" or "People only" (default on for public, selectable for private). Operator switch: `BOTS=0`. Tests: 6 simulation tests, two-browser check.
 
+### Batch 2, sections 1 to 10: flares, resupply, bombing bonuses, Flight School, spectating (protocol v7)
+- **Flares** (`G`, rebindable). Four per life, 3 s between releases, each burns for 2.8 s. The server decides whether a homing missile goes for a flare: 75% at long range, 45% inside 250 m, 10% inside 90 m, and a flare already burning when a missile is launched gives the launch a 50% chance of going astray. A decoyed missile chases the flare and bursts beside it. HUD row shows stock and cooldown, the missile warning names the key, and both pilots are told when a missile is decoyed. AI pilots use them (more reliably the more skilled). Flare effects come from a pool of 16.
+- **Airfield repairs and resupply.** A marked box around each friendly runway (green outline, gate posts, minimap cross). Inside it, below 220 m and slower than 430 km/h, hull, gun ammunition, missiles, bombs and flares come back gradually (a full repair takes about 12 s; 1.6 times faster after a gentle landing, which is now possible). Service stops for 5 s after being hit by a player and 3 s after using a weapon, and never tops up beyond the aircraft's own limits, so it cannot be used as cover. In team games only your own base and the neutral strip serve you. Anti-aircraft guns beside an airfield hold fire on pilots it serves unless they used a weapon in the last 20 s. AI pilots fly home when badly damaged or out of missiles and flares.
+- **Multi-target destruction.** Ground targets destroyed by one player's bombs within 4 s count as one run: Double Destruction (2, +15 coins), Triple Destruction (3, +30), Mass Destruction (5, +60), each announced and paid once per run, with XP from the same reward. Friendly sites and Practice Mode pay nothing; rebuilt targets cannot be farmed because the usual ground-target rules apply. A new daily mission kind and a lifetime count (also on pilot profiles) use it. Mission pools change only from 18 December 2026 (UTC), so nobody's missions changed mid-day.
+- **Flight School.** Eight optional lessons from the main menu: flying (keys or trackpad, throttle, levelling), guns and aim assist, missiles and target selection, flares, bombing, resupply, minimap, and coins/upgrades/skins/ranks/accounts/leaderboards. Any lesson can be skipped (`N`), replayed from the list, or left; completion is saved in the browser. It runs entirely offline in a practice room, so it cannot earn coins, XP, missions or leaderboard entries.
+- **Spectating.** While waiting to respawn the camera follows another aircraft with a smooth chase view; `A`/`D`, the arrow keys or the mouse buttons step through pilots. The panel shows name, aircraft, rank (or "AI pilot"), hull and score. In team games only your own side can be watched; in Free-for-All and practice anyone flying. Respawning is unchanged. The roster now carries each pilot's rank.
+- **Team balance.** A newcomer joins the side with fewer people flying (disconnected slots no longer count), then the side behind on score. When the people alone are two or more apart, AI pilots make up the difference even in a room that would otherwise have none.
+- **Pause-menu Hangar** shows the aircraft turning in the picked paint scheme (one small extra pass of the same renderer, 30 pictures a second, only while that tab is open).
+- **Callsigns.** Signed-in pilots fly under their username everywhere, including Practice Mode and Flight School. A guest who asks for a registered pilot's username plays on as `Name-guest` and the menu says so; nothing else about guests changed.
+- **Render auto-deploy:** see "Notes for whoever continues".
+
 ### Batch 2, sections 11 to 15: accounts, protected migration, leaderboards, database (protocol still v6)
-Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - **Optional accounts** (`server/accounts.ts`): username and password only. Register, log in, log out (here or everywhere), change password, new recovery code, delete account. Passwords are scrypt hashes; sessions (90 days, renewed in use, 10 devices at most) and recovery codes are stored as digests. Limits on password and code guessing per account and on requests per address.
 - **Recovery:** a one-time code shown at registration resets the password, signs every device out and is replaced. No e-mail is collected, so there is no other way back in.
 - **Existing players protected:** guests are untouched. Old signed saves load as before (and are credited XP from coins already earned). Registering moves a guest's verified progress into the account in the same database statement that records the move, so it happens fully or not at all; each guest identity moves once, each account takes guest progress once; the moved save is then void (no duplicate balance) but is kept in the database record and as a browser backup. `PROFILE_SECRET` was not touched.
@@ -34,8 +44,25 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
 - Core game: 3 aircraft, Team Deathmatch and Free-for-All, Quick Play, server browser, private rooms, invite links, Practice Mode (offline).
 
-## Test results (after Batch 2 sections 11 to 15)
-- `npm test`: **90 tests, 90 pass.** New: 16 account/migration/leaderboard tests against a real embedded PostgreSQL (also run once through the production `pg` driver over the PostgreSQL wire protocol: 16 of 16), 4 over the real server's web API and WebSockets, 2 that stop and restart the real server.
+## Test results (after all of Batch 2, 2026-12-16)
+- `npm test`: **117 tests, 117 pass** (the 90 earlier tests unchanged, 27 new): flares 6, resupply and landing 7, multi-target bonuses 5, Flight School 3 (a scripted pilot completes all eight lessons with keyboard and with pointer steering, earning nothing), spectating 3, team balance 1, registered-name lookup 1, callsigns over the network 1.
+- Two headless browsers against a real local server (embedded PostgreSQL), 1366×650, no console errors:
+  - Private team room with AI: 3 v 3, both people on opposite sides; ranks in the roster.
+  - A flare released by one browser was drawn in both; stock 4 to 3; HUD row and cooldown shown.
+  - Resupply: a damaged aircraft at its own base went from 40 to 76 hull in 3 s with the progress panel shown, and stopped when it flew too fast; an enemy over the same base got nothing and was shot at.
+  - Multi-target: one run paid 15 + 30 + 60 exactly once on top of the normal target rewards.
+  - Spectating: in the team game only team-mates could be selected; in Free-for-All every pilot including the other browser; respawn followed normally and the panel disappeared.
+  - Quick Play put both browsers in one public room with four AI; a private people-only room had no AI; Practice Mode earned 0 coins.
+  - A guest typing a registered username saw the note and flew as `taken_name-guest`; the note went away with a free name. The main menu still fits 650 px.
+  - Pause-menu paint preview: drawn, changes with the picked scheme, hidden on resume; draw-call counter unchanged at 68.
+- **Performance, full room:** 11 scripted network pilots dogfighting (about 20 kills, 20 missiles and 30 flares a minute) plus one browser, 1366×768, headless Chrome on an Apple-silicon Mac:
+  - Low: 60 FPS (minimum 60), 53 draw calls on average (66 at most), 2.7 ms of script and render time per frame, 9 to 11 other aircraft in view.
+  - High: 60 FPS (minimum 60), 67 draw calls on average (109 at most), 3.0 ms per frame, 96k triangles.
+  - Server: 3 to 4% of one core and 184 MB for that room; 7.9 KB/s sent to each client.
+- Build: 211 KB gzipped JavaScript, 0.8 MB in total (limit 10 MB).
+
+## Earlier test results (after Batch 2 sections 11 to 15)
+- `npm test`: 90 tests, 90 pass. New: 16 account/migration/leaderboard tests against a real embedded PostgreSQL (also run once through the production `pg` driver over the PostgreSQL wire protocol: 16 of 16), 4 over the real server's web API and WebSockets, 2 that stop and restart the real server.
   - Registration, login, logout, recovery, password change, deletion; nothing secret readable in any table; password and recovery-code guessing cut off.
   - Migration with representative old and current guest saves: every field arrives; a second attempt, four simultaneous attempts, a forged save and a failed registration all leave balances and the guest save correct; the moved save is void afterwards, also after a restart.
   - Progress across devices and across a clean stop and a kill of the server process.
@@ -52,21 +79,22 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - Build: 198 KB gzipped JavaScript, 0.7 MB in total (limit 10 MB).
 
 ## Unresolved / worth knowing
-- Paint preview is on the main-menu hangar only; in the pause menu the schemes show as colour swatches.
-- In team games, if the people are split very unevenly, AI pilots all join the smaller side but cannot fully even it out until the next match reshuffles teams.
+- People are never moved between teams mid-match; a lopsided team game is evened out with AI pilots instead (up to the twelve-aircraft limit).
+- Chrome's CPU-throttling emulation had no measurable effect in headless mode, so there is still no slow-device figure.
+- The multi-target notice shares the centre banner with "site destroyed"; when one bomb does both, the site banner is the one shown (the coins toast still appears).
 - Frame rates above were measured in headless Chrome on a Mac, not on a physical Chromebook.
 - The optional Upstash backup is still not configured (free, but needs the owner to create the database); progress relies on the signed browser save.
 - **Accounts and leaderboards are live** (2026-12-16): `DATABASE_URL` is set on Render and `/health` reports `"accounts":true`. The database is the Neon project `ancient-wildflower-71958731`, production branch.
-- Batch 2 sections 1 to 10 were not in the message received and are not started.
-- A guest may still fly under a callsign that matches a registered username; leaderboards list accounts only, so this affects name display in matches, not rankings.
+- Render still does not deploy on push by itself (see the notes below); the owner has one two-minute step to make it automatic.
 - Kills recorded before this update are all counted as PvP, because AI pilots had existed for under a day and old saves did not record the difference.
 - If the database is unreachable from the moment the server starts, it cannot know which guest saves were already moved, so such a save (if the player restored it by hand) would play as a guest until the database answers. It still cannot be moved into an account twice.
 - Address-based limits assume Render passes the caller's address in `X-Forwarded-For`; per-account limits do not depend on it.
 
 ## Remaining
-- Batch 2 sections 1 to 10, once provided.
+- Nothing from Batch 2. Optional: add the `RENDER_DEPLOY_HOOK` secret (below).
 
 ## Notes for whoever continues
-- Render does not auto-deploy on push. Deploy with `render deploys create <service id> --commit <sha> --confirm`, then check `/health` reports the expected protocol version.
+- **Why Render does not deploy on push:** the service has auto-deploy switched on (trigger: commit, branch `main`), but Render has never been told about a push. Every deploy in its history was started by the API, by hand or by a settings change; the workspace has no Blueprint; and the service was made from the repository's public address rather than through Render's GitHub App, which is what delivers push notifications. Two ways to fix it, both free and both needing the owner in the Render dashboard: (a) Settings, Build & Deploy, reconnect the repository through "Connect GitHub" so the Render app is installed on it; or (b) copy the service's **Deploy Hook** address into a GitHub repository secret named `RENDER_DEPLOY_HOOK`. The Pages workflow already calls that hook after each successful build and does nothing while the secret is missing.
+- Until then deploy with `render deploys create <service id> --commit <sha> --confirm`, then check `/health` reports the expected protocol version (7). The client and server must be deployed together when the protocol number changes.
 - `PROFILE_SECRET` on Render must never be changed: it signs every player's save.
 - Browser test scripts live in the untracked `.scratch/` folder. Run at most two headless browsers and stop them afterwards.
