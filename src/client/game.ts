@@ -155,6 +155,7 @@ export class Game {
   resume(): void {
     this.paused = false;
     this.input.enabled = true;
+    this.tutorial?.show(true);
     if (this.input.wantLock) this.input.lock();
   }
 
@@ -166,6 +167,7 @@ export class Game {
     this.input.clear();
     this.input.unlock();
     if (!this.link?.online) this.sfx.setEngine(false, 0, 0);
+    this.tutorial?.show(false);
     this.onPause?.();
   }
 

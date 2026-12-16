@@ -91,7 +91,7 @@ export const LESSONS: Lesson[] = [
     steps: [
       {
         text: (c) => (c.keyboard
-          ? `Welcome to Flight School. You are flying with the keyboard: ${c.k('pitchUp')} and ${c.k('pitchDown')} raise and lower the nose, ${c.k('turnLeft')} and ${c.k('turnRight')} turn. Let go and the aircraft levels itself.`
+          ? `Welcome to Flight School. You are flying with the keyboard: ${c.k('pitchUp')} and ${c.k('pitchDown')} raise and lower the nose, ${c.k('turnLeft')} and ${c.k('turnRight')} turn. Let go and the wings level themselves while the nose stays where you left it.`
           : c.pointer ? 'Welcome to Flight School. You are steering with the trackpad or mouse: the aircraft flies towards the pointer. Keep the pointer in the middle of the screen to fly straight and level.'
             : 'Welcome to Flight School. The aircraft follows your mouse; the keyboard keys work as well.')
           + ' You can change how you steer on the main menu at any time.',
@@ -313,6 +313,9 @@ export class Tutorial {
     this.render();
   }
 
+  /** Hidden while the pause menu is open. */
+  show(on: boolean): void { this.el.hidden = !on; }
+
   dispose(): void {
     this.session.onEvent = null;
     this.el.hidden = true;
@@ -347,6 +350,7 @@ export class Tutorial {
       const again = this.placed && !this.wasAlive;
       this.wasAlive = true; this.placed = true;
       L.setup(c);
+      this.session.resync();
       if (this.phase !== 2) { this.step = again ? 0 : this.step; this.phase = 0; this.begin(c); }
       if (again) this.game.hud.center('', 'Back to the start of the lesson', 1800);
       return;

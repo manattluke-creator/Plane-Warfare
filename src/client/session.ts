@@ -101,6 +101,7 @@ export class Session {
   onEvent: ((e: GameEvent) => void) | null = null;
   // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
   private supplyWas = 0; private supplyNear = -1; private supplyDist = 0;
+  private adopt = false;
 
   constructor(game: Game, link: Link, welcome: Extract<ServerMessage, { t: 'welcome' }>) {
     this.game = game;
@@ -137,6 +138,9 @@ export class Session {
 
   /** Position the world should treat as "the player" (boundary curtains), or null while dead. */
   focus(): Vector3 | null { return this.alive ? this.pos : null; }
+
+  /** After the aircraft has been moved by the room (a tutorial lesson starting): take the next server state as it is, like a fresh spawn. */
+  resync(): void { this.adopt = true; }
 
   /** What the tutorial needs to know about the pilot's aircraft this frame. */
   tutor(): { alive: boolean; pos: Vector3; speed: number; heading: number; nose: number; throttle: number; own: OwnSnap | null; def: AircraftDef; lockReady: boolean; lockId: number; sel: number } {
@@ -276,9 +280,9 @@ export class Session {
     const f = o.f, t = this.scratch, def = this.def;
     t.pos.set(f[0], f[1], f[2]); t.quat.set(f[3], f[4], f[5], f[6]); t.vel.set(f[7], f[8], f[9]); t.ang.set(f[10], f[11], f[12]); t.throttle = f[13];
     for (const p of this.pending) { stepFlight(t, p.inp, def, DT); runwayRoll(t, DT); }
-    if (!this.alive) {
+    if (!this.alive || this.adopt) {
       // Just spawned: adopt the server state outright and point the controls where the nose points.
-      this.alive = true;
+      this.alive = true; this.adopt = false;
       copyFlightState(this.pred, t);
       copyFlightState(this.prev, t);
       this.err.set(0, 0, 0);
@@ -926,7 +930,7 @@ export class Session {
       else if (m.mode === 'ffa') {
         const top = this.rows.reduce<RosterRow | null>((a, r) => (!a || r[4] > a[4] ? r : a), null);
         scoreLine = `KILLS ${me?.[4] ?? 0} / ${m.scoreLimit}` + (top && top[0] !== this.myId ? `   ·   Leader: ${top[1]} ${top[4]}` : '');
-      } else scoreLine = this.training ? 'FLIGHT SCHOOL   ·   nothing here counts towards coins, XP or leaderboards' : `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
+      } else scoreLine = this.training ? 'FLIGHT SCHOOL   ·   no coins or XP here' : `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
       if (!practice) {
         if (m.phase === 'playing') timer = mmss(m.endsAt - serverNow);
         else if (m.phase === 'ended') timer = `Next match in ${Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000))}`;

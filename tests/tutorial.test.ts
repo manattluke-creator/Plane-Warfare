@@ -41,6 +41,7 @@ function school(control: 'keyboard' | 'pointer', start = 0) {
   };
   const session = {
     onEvent: null as ((e: GameEvent) => void) | null,
+    resync() { /* nothing to predict here */ },
     tutor: () => {
       const f = FWD.clone().applyQuaternion(me.state.quat), t = room.players.get(me.lockId);
       return {
