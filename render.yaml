@@ -1,0 +1,20 @@
+# Render blueprint for the Plane Warfare multiplayer server (free plan).
+# Deploy: https://render.com/deploy?repo=https://github.com/manattluke-creator/Plane-Warfare
+# The game client (GitHub Pages) connects to wss://plane-warfare-server.onrender.com/ws by default.
+services:
+  - type: web
+    name: plane-warfare-server
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.ts
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      # Node 22.18+ runs the TypeScript server directly; no build step is needed.
+      - key: NODE_VERSION
+        value: 24.24.0
+      # Only pages served from the game's website may open game connections.
+      - key: ALLOWED_ORIGINS
+        value: https://manattluke-creator.github.io
