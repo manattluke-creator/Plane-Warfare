@@ -1,0 +1,595 @@
+/**
+ * Authoritative match simulation for one room. It has no network or DOM dependencies:
+ * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
+ */
+import { Vector3 } from 'three';
+import { AIRCRAFT, aircraftDef, type AircraftDef } from './aircraft.ts';
+import { createFlightState, steerToward, stepFlight, type FlightInput } from './flight.ts';
+import { HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, spawnPoints, terrainHeight, type SpawnPoint } from './map.ts';
+import { clamp, hashString, mulberry32, segSphere } from './math.ts';
+import {
+  BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
+  decodeInput, encodeBody, encodeSnapshot,
+  type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
+  type RoomInfo, type RosterRow, type Weapon,
+} from './protocol.ts';
+import * as W from './weapons.ts';
+
+export const TICK_RATE = 30;
+export const DT = 1 / TICK_RATE;
+export const TICK_MS = 1000 / TICK_RATE;
+/** A snapshot is broadcast every this many ticks (15 Hz). */
+export const SNAP_EVERY = 2;
+export const MAX_PLAYERS = 12;
+export const MATCH_MS = 8 * 60_000;
+export const RESULTS_MS = 12_000;
+export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, practice: 0 };
+/** A dropped player keeps their slot and score this long so they can reconnect. */
+export const RECONNECT_MS = 30_000;
+
+const HISTORY = 16;
+const FWD = new Vector3(0, 0, -1);
+const UP = new Vector3(0, 1, 0);
+const va = new Vector3(), vb = new Vector3(), vf = new Vector3();
+
+export interface RoomOptions { code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number }
+export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
+
+interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number }
+interface Missile { id: number; owner: number; team: number; target: number; pos: Vector3; dir: Vector3; speed: number; ttl: number; age: number }
+
+export class Player {
+  id: number; name: string; drone: boolean;
+  team = -1; aircraft = 0; nextAircraft = 0;
+  connected = true; token = ''; leftAt = 0; ping = 0;
+  state = createFlightState();
+  input: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
+  buttons = 0; queue: InputPacket[] = []; lastSeq = 0; starve = 0; credit = 2;
+  /** How far in the past this player sees everyone else, ms. */
+  lag = 0;
+  alive = false; hp = 0; respawnAt = 0; protectUntil = 0;
+  ammo = 0; reloadLeft = 0; gunCd = 0; gunIdx = 0; pylons: number[] = []; firing = false;
+  kills = 0; deaths = 0; assists = 0; score = 0;
+  dmgBy = new Map<number, { dmg: number; t: number }>(); lastHitBy = -1; lastHitAt = -1e9;
+  oob = 0; lockId = -1; lockTime = 0;
+  hist = new Float32Array(HISTORY * 3); histTick = new Int32Array(HISTORY).fill(-1);
+  waypoint = new Vector3(); waypointUntil = 0;
+
+  constructor(id: number, name: string, drone: boolean) {
+    this.id = id; this.name = name; this.drone = drone;
+  }
+}
+
+export class GameRoom {
+  readonly code: string; readonly name: string; readonly mode: GameMode; readonly isPublic: boolean;
+  readonly players = new Map<number, Player>();
+  /** Room clock in ms; advances exactly one tick at a time. */
+  time = 0; tickN = 0;
+  phase: Phase = 'warmup'; endsAt = 0; teamScores: [number, number] = [0, 0]; winner = -1;
+  private send: SendFn;
+  private bullets: Bullet[] = [];
+  private missiles: Missile[] = [];
+  private events: GameEvent[] = [];
+  private hits = new Map<number, Extract<GameEvent, { k: 'hit' }>>();
+  private rosterDirty = true; private matchDirty = true; private rosterAt = -1e9;
+  private missileId = 0;
+  private rng: () => number;
+
+  constructor(opts: RoomOptions, send: SendFn) {
+    this.code = opts.code; this.name = opts.name; this.mode = opts.mode; this.isPublic = opts.isPublic;
+    this.send = send;
+    this.rng = mulberry32(hashString(opts.code) || 1);
+    if (opts.mode === 'practice') {
+      this.phase = 'playing';
+      for (let i = 0; i < (opts.drones ?? 5); i++) this.addPlayer(`Drone ${i + 1}`, i % AIRCRAFT.length, true);
+    }
+  }
+
+  // ---- membership -------------------------------------------------------------------------
+
+  humanCount(includeOffline = false): number {
+    let n = 0;
+    for (const p of this.players.values()) if (!p.drone && (p.connected || includeOffline)) n++;
+    return n;
+  }
+
+  addPlayer(name: string, aircraft: number, drone = false): Player | null {
+    if (!drone && this.humanCount(true) >= MAX_PLAYERS) return null;
+    let id = 0;
+    while (this.players.has(id)) id++;
+    if (id >= NO_TARGET) return null;
+    const p = new Player(id, name, drone);
+    p.aircraft = p.nextAircraft = aircraftDef(aircraft).id;
+    p.team = this.mode === 'tdm' ? this.smallerTeam() : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
+    p.respawnAt = this.time + (drone ? 800 + id * 500 : 300);
+    this.players.set(id, p);
+    this.rosterDirty = this.matchDirty = true;
+    return p;
+  }
+
+  removePlayer(id: number): void {
+    if (this.players.delete(id)) this.rosterDirty = true;
+  }
+
+  /** Connection dropped: park the slot (score kept) so the player can resume. */
+  disconnect(id: number): void {
+    const p = this.players.get(id);
+    if (!p) return;
+    p.connected = false; p.leftAt = this.time; p.queue.length = 0; p.alive = false;
+    this.rosterDirty = true;
+  }
+
+  reconnect(id: number): Player | null {
+    const p = this.players.get(id);
+    if (!p || p.connected) return null;
+    p.connected = true; p.starve = 0;
+    p.respawnAt = Math.max(p.respawnAt, this.time + 1000);
+    this.rosterDirty = this.matchDirty = true;
+    return p;
+  }
+
+  setAircraft(id: number, aircraft: number): void {
+    const p = this.players.get(id);
+    if (p) p.nextAircraft = aircraftDef(aircraft).id;
+  }
+
+  setPing(id: number, ms: number): void {
+    const p = this.players.get(id);
+    if (p && Number.isFinite(ms)) p.ping = clamp(Math.round(ms), 0, 9999);
+  }
+
+  receiveInput(id: number, view: DataView): void {
+    const p = this.players.get(id);
+    if (!p || p.drone) return;
+    const inp = decodeInput(view);
+    if (!inp) return;
+    if (p.queue.length >= 30) p.queue.shift();
+    p.queue.push(inp);
+  }
+
+  info(): RoomInfo {
+    return {
+      code: this.code, name: this.name, mode: this.mode, players: this.humanCount(), max: MAX_PLAYERS,
+      phase: this.phase, timeLeft: this.phase === 'playing' ? Math.max(0, this.endsAt - this.time) : 0, isPublic: this.isPublic,
+    };
+  }
+
+  private matchInfo(): MatchInfo {
+    return {
+      code: this.code, name: this.name, isPublic: this.isPublic, mode: this.mode, phase: this.phase, endsAt: this.endsAt,
+      scoreLimit: SCORE_LIMIT[this.mode], teamScores: this.teamScores, winner: this.winner,
+    };
+  }
+
+  private roster(): RosterRow[] {
+    const rows: RosterRow[] = [];
+    for (const p of this.players.values()) {
+      rows.push([p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
+        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE)]);
+    }
+    return rows;
+  }
+
+  private smallerTeam(): number {
+    let a = 0, b = 0;
+    for (const p of this.players.values()) if (!p.drone) { if (p.team === 0) a++; else if (p.team === 1) b++; }
+    return a <= b ? 0 : 1;
+  }
+
+  private isEnemy(a: Player, b: Player): boolean {
+    return a.id !== b.id && (a.team < 0 || a.team !== b.team);
+  }
+
+  // ---- simulation -------------------------------------------------------------------------
+
+  tick(): void {
+    this.tickN++;
+    this.time += TICK_MS;
+    for (const p of this.players.values()) {
+      if (p.drone) {
+        if (p.alive) { this.droneThink(p); this.stepPlayer(p, p.buttons, 0, NO_TARGET); }
+        continue;
+      }
+      if (!p.connected) {
+        if (this.time - p.leftAt > RECONNECT_MS) this.removePlayer(p.id);
+        continue;
+      }
+      // One input per tick; a small credit bank lets late packets catch up without allowing speed hacks.
+      p.credit = Math.min(p.credit + 1, 5);
+      let n = 0;
+      while (p.queue.length > 0 && p.credit >= 1 && n < (p.queue.length > 3 ? 3 : 1)) {
+        this.applyInput(p, p.queue.shift()!);
+        p.credit--; n++;
+      }
+      if (n > 0) p.starve = 0;
+      else if (++p.starve > 6 && p.alive && p.credit >= 1) { p.credit--; this.stepPlayer(p, p.buttons & BTN_BRAKE, 0, NO_TARGET); }
+    }
+    this.updatePlayers();
+    this.updateBullets();
+    this.updateMissiles();
+    this.updateMatch();
+    this.flush();
+  }
+
+  private applyInput(p: Player, inp: InputPacket): void {
+    p.lastSeq = inp.seq;
+    p.lag = clamp(this.time - inp.viewTime, 0, 400);
+    p.input.pitch = inp.pitch; p.input.yaw = inp.yaw; p.input.roll = inp.roll; p.input.throttle = inp.throttle;
+    const pressed = inp.buttons & ~p.buttons;
+    p.buttons = inp.buttons;
+    if (p.alive) this.stepPlayer(p, inp.buttons, pressed, inp.target);
+  }
+
+  private stepPlayer(p: Player, buttons: number, pressed: number, target: number): void {
+    const def = aircraftDef(p.aircraft);
+    p.input.brake = (buttons & BTN_BRAKE) !== 0;
+    stepFlight(p.state, p.input, def, DT);
+    const live = this.phase !== 'ended';
+    p.gunCd -= DT;
+    if (live && (buttons & BTN_FIRE) !== 0 && p.ammo > 0 && p.reloadLeft <= 0) {
+      const interval = 60 / def.gun.rpm;
+      while (p.gunCd <= 0 && p.ammo > 0) { this.fireBullet(p, def); p.gunCd += interval; p.ammo--; }
+      p.firing = true;
+      p.protectUntil = 0;
+      if (p.ammo <= 0) p.reloadLeft = def.gun.reload;
+    } else if (p.gunCd < 0) p.gunCd = 0;
+    if ((pressed & BTN_RELOAD) !== 0 && p.reloadLeft <= 0 && p.ammo < def.gun.ammo) p.reloadLeft = def.gun.reload;
+    if (live && (pressed & BTN_MISSILE) !== 0) this.launchMissile(p, def, target);
+  }
+
+  private fireBullet(p: Player, def: AircraftDef): void {
+    const s = p.state;
+    const m = def.gun.mounts[p.gunIdx++ % def.gun.mounts.length];
+    va.set(m[0], m[1], m[2]).applyQuaternion(s.quat).add(s.pos);
+    vf.copy(FWD).applyQuaternion(s.quat);
+    vf.x += (this.rng() - 0.5) * W.GUN_SPREAD; vf.y += (this.rng() - 0.5) * W.GUN_SPREAD; vf.z += (this.rng() - 0.5) * W.GUN_SPREAD;
+    vf.normalize().multiplyScalar(W.BULLET_SPEED).add(s.vel);
+    this.bullets.push({
+      owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z,
+      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS),
+    });
+  }
+
+  private launchMissile(p: Player, def: AircraftDef, target: number): void {
+    const slot = p.pylons.findIndex((c) => c <= 0);
+    if (slot < 0) return;
+    // A guided shot needs a lock the server has tracked itself; otherwise the missile flies straight.
+    const t = this.players.get(target);
+    const locked = t && t.alive && this.isEnemy(p, t) && p.lockId === t.id
+      && p.lockTime >= W.LOCK_TIME * aircraftDef(t.aircraft).lockTimeMul * 0.6;
+    const m = def.pylons[slot];
+    const pos = new Vector3(m[0], m[1], m[2]).applyQuaternion(p.state.quat).add(p.state.pos);
+    this.missileId = (this.missileId % 65000) + 1;
+    this.missiles.push({
+      id: this.missileId, owner: p.id, team: p.team, target: locked ? t.id : -1, pos,
+      dir: new Vector3(0, 0, -1).applyQuaternion(p.state.quat), speed: p.state.vel.length() + 20, ttl: W.MISSILE_LIFE, age: 0,
+    });
+    p.pylons[slot] = def.missileReload;
+    p.protectUntil = 0;
+    this.events.push({ k: 'launch', id: p.id, x: pos.x, y: pos.y, z: pos.z });
+  }
+
+  /** Position of `p` a number of ticks ago (lag compensation); falls back to the present. */
+  private histPos(p: Player, ticksAgo: number, out: Vector3): Vector3 {
+    const t = this.tickN - Math.min(ticksAgo, HISTORY - 1);
+    const i = t % HISTORY;
+    if (p.histTick[i] !== t) return out.copy(p.state.pos);
+    return out.set(p.hist[i * 3], p.hist[i * 3 + 1], p.hist[i * 3 + 2]);
+  }
+
+  private updatePlayers(): void {
+    for (const p of this.players.values()) {
+      if (!p.alive) {
+        if ((p.connected || p.drone) && this.phase !== 'ended' && this.time >= p.respawnAt) this.spawn(p);
+        continue;
+      }
+      const def = aircraftDef(p.aircraft);
+      if (p.reloadLeft > 0 && (p.reloadLeft -= DT) <= 0) { p.reloadLeft = 0; p.ammo = def.gun.ammo; }
+      for (let i = 0; i < p.pylons.length; i++) if (p.pylons[i] > 0) p.pylons[i] = Math.max(0, p.pylons[i] - DT);
+      const s = p.state.pos;
+      if (s.y < Math.max(0, terrainHeight(s.x, s.z)) + 2.5) { this.kill(p, -1, 'crash'); continue; }
+      const outside = Math.abs(s.x) > MAP_HALF || Math.abs(s.z) > MAP_HALF || s.y > MAP_CEILING + 300;
+      p.oob = outside ? p.oob + DT : 0;
+      if (p.oob > OOB_LIMIT || Math.abs(s.x) > HARD_LIMIT || Math.abs(s.z) > HARD_LIMIT) { this.kill(p, -1, 'boundary'); continue; }
+      if (!p.drone) this.trackLock(p);
+      const i = this.tickN % HISTORY;
+      p.hist[i * 3] = s.x; p.hist[i * 3 + 1] = s.y; p.hist[i * 3 + 2] = s.z; p.histTick[i] = this.tickN;
+    }
+  }
+
+  /** Server-side missile lock timer, so a modified client cannot skip the lock-on time. */
+  private trackLock(p: Player): void {
+    vf.copy(FWD).applyQuaternion(p.state.quat);
+    const lagTicks = Math.round(p.lag / TICK_MS);
+    let best = -1, bestAng = W.LOCK_CONE * 1.35;
+    for (const t of this.players.values()) {
+      if (!t.alive || !this.isEnemy(p, t)) continue;
+      this.histPos(t, lagTicks, va).sub(p.state.pos);
+      const d = va.length();
+      if (d > W.LOCK_RANGE * 1.15 || d < 1) continue;
+      const ang = Math.acos(clamp(va.dot(vf) / d, -1, 1));
+      if (ang < bestAng) { bestAng = ang; best = t.id; }
+    }
+    if (best >= 0 && best === p.lockId) p.lockTime += DT;
+    else { p.lockId = best; p.lockTime = 0; }
+  }
+
+  private spawn(p: Player): void {
+    p.aircraft = p.nextAircraft;
+    const def = aircraftDef(p.aircraft);
+    const sp = this.pickSpawn(p);
+    const s = p.state;
+    s.pos.set(sp.x, sp.y, sp.z);
+    s.quat.setFromAxisAngle(UP, Math.atan2(-sp.dx, -sp.dz));
+    s.vel.set(sp.dx, 0, sp.dz).normalize().multiplyScalar(def.maxSpeed * 0.75);
+    s.ang.set(0, 0, 0);
+    s.throttle = p.input.throttle = 0.8;
+    p.alive = true; p.hp = def.hp; p.ammo = def.gun.ammo; p.reloadLeft = 0; p.gunCd = 0;
+    p.pylons = def.pylons.map(() => 0);
+    p.protectUntil = this.time + W.SPAWN_PROTECT_MS;
+    p.oob = 0; p.lockId = -1; p.lockTime = 0; p.starve = 0;
+    p.dmgBy.clear(); p.lastHitBy = -1;
+    p.histTick.fill(-1);
+    this.events.push({ k: 'spawn', id: p.id });
+    this.rosterDirty = true;
+  }
+
+  /** Picks the spawn point furthest from enemies (and not on top of a team-mate). */
+  private pickSpawn(p: Player): SpawnPoint {
+    const cands = spawnPoints(this.mode, p.team);
+    let best = cands[0], bestScore = -Infinity;
+    for (const c of cands) {
+      let score = 1e5;
+      for (const o of this.players.values()) {
+        if (!o.alive || o === p) continue;
+        const d = Math.hypot(o.state.pos.x - c.x, o.state.pos.z - c.z);
+        if (this.isEnemy(p, o)) score = Math.min(score, d);
+        else if (d < 200) score -= 5000;
+      }
+      score += this.rng() * 400;
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    return best;
+  }
+
+  private updateBullets(): void {
+    const bs = this.bullets;
+    const live = this.phase !== 'ended';
+    for (let i = bs.length - 1; i >= 0; i--) {
+      const b = bs[i];
+      const x0 = b.x, y0 = b.y, z0 = b.z;
+      b.x += b.vx * DT; b.y += b.vy * DT; b.z += b.vz * DT; b.ttl -= DT;
+      let dead = b.ttl <= 0 || b.y < 0 || (b.y < 1100 && b.y < terrainHeight(b.x, b.z));
+      if (!dead && live) {
+        for (const t of this.players.values()) {
+          if (!t.alive || t.id === b.owner || (b.team >= 0 && t.team === b.team)) continue;
+          // Rewind the target to where the shooter saw it when the round was fired.
+          this.histPos(t, b.lag, va);
+          if (segSphere(x0, y0, z0, b.x, b.y, b.z, va.x, va.y, va.z, aircraftDef(t.aircraft).hitRadius) >= 0) {
+            this.damage(t, b.dmg, b.owner, 'gun', t.state.pos.x, t.state.pos.y, t.state.pos.z);
+            dead = true;
+            break;
+          }
+        }
+      }
+      if (dead) { bs[i] = bs[bs.length - 1]; bs.pop(); }
+    }
+  }
+
+  private updateMissiles(): void {
+    const ms = this.missiles;
+    for (let i = ms.length - 1; i >= 0; i--) {
+      const m = ms[i];
+      m.age += DT; m.ttl -= DT;
+      m.speed = Math.min(W.MISSILE_SPEED, m.speed + W.MISSILE_ACCEL * DT);
+      const t = m.target >= 0 ? this.players.get(m.target) : undefined;
+      if (t && t.alive) {
+        const dist = va.copy(t.state.pos).sub(m.pos).length();
+        va.addScaledVector(t.state.vel, (dist / m.speed) * 0.8).normalize();
+        const ang = m.dir.angleTo(va);
+        if (ang > W.MISSILE_GIMBAL) m.target = -1;
+        else if (ang > 1e-4) m.dir.applyAxisAngle(vb.crossVectors(m.dir, va).normalize(), Math.min(ang, W.MISSILE_TURN * DT)).normalize();
+      } else m.target = -1;
+      const x0 = m.pos.x, y0 = m.pos.y, z0 = m.pos.z;
+      m.pos.addScaledVector(m.dir, m.speed * DT);
+      let boom = m.ttl <= 0 || m.pos.y < Math.max(0, terrainHeight(m.pos.x, m.pos.z));
+      if (!boom && m.age > W.MISSILE_ARM) {
+        for (const p of this.players.values()) {
+          if (!p.alive || p.id === m.owner || (m.team >= 0 && p.team === m.team)) continue;
+          const c = p.state.pos;
+          const hit = segSphere(x0, y0, z0, m.pos.x, m.pos.y, m.pos.z, c.x, c.y, c.z, W.MISSILE_PROX);
+          if (hit >= 0) { m.pos.set(x0 + (m.pos.x - x0) * hit, y0 + (m.pos.y - y0) * hit, z0 + (m.pos.z - z0) * hit); boom = true; break; }
+        }
+      }
+      if (boom) {
+        for (const p of this.players.values()) {
+          if (!p.alive || p.id === m.owner || (m.team >= 0 && p.team === m.team)) continue;
+          const d = p.state.pos.distanceTo(m.pos);
+          if (d < W.MISSILE_BLAST) this.damage(p, W.MISSILE_DAMAGE * (1 - (0.6 * d) / W.MISSILE_BLAST), m.owner, 'missile', m.pos.x, m.pos.y, m.pos.z);
+        }
+        this.events.push({ k: 'boom', x: m.pos.x, y: m.pos.y, z: m.pos.z, s: 0.6 });
+        ms[i] = ms[ms.length - 1]; ms.pop();
+      }
+    }
+  }
+
+  private damage(t: Player, dmg: number, from: number, w: Weapon, x: number, y: number, z: number): void {
+    if (!t.alive || this.time < t.protectUntil || this.phase === 'ended') return;
+    t.hp -= dmg;
+    if (from >= 0 && from !== t.id) {
+      const rec = t.dmgBy.get(from);
+      if (rec) { rec.dmg += dmg; rec.t = this.time; } else t.dmgBy.set(from, { dmg, t: this.time });
+      t.lastHitBy = from; t.lastHitAt = this.time;
+      const key = from * 256 + t.id;
+      const h = this.hits.get(key);
+      if (h) h.d += dmg; else this.hits.set(key, { k: 'hit', a: from, v: t.id, d: dmg, x, y, z });
+    }
+    if (t.hp <= 0) this.kill(t, from, w);
+  }
+
+  private kill(v: Player, from: number, w: Weapon): void {
+    if (!v.alive) return;
+    v.alive = false; v.hp = 0; v.deaths++;
+    v.respawnAt = this.time + W.RESPAWN_MS;
+    let killerId = from;
+    if ((killerId < 0 || killerId === v.id) && v.lastHitBy >= 0 && this.time - v.lastHitAt < W.CRASH_CREDIT_MS) killerId = v.lastHitBy;
+    const killer = killerId >= 0 && killerId !== v.id ? this.players.get(killerId) : undefined;
+    if (killer) {
+      killer.kills++; killer.score += 100;
+      if (this.mode === 'tdm' && killer.team >= 0) this.teamScores[killer.team]++;
+    } else v.score = Math.max(0, v.score - 25);
+    const assists: number[] = [];
+    for (const [id, rec] of v.dmgBy) {
+      if (id === killer?.id || this.time - rec.t > W.ASSIST_MS || rec.dmg < W.ASSIST_MIN_DMG) continue;
+      const a = this.players.get(id);
+      if (a) { a.assists++; a.score += 50; assists.push(id); }
+    }
+    v.dmgBy.clear(); v.lastHitBy = -1;
+    const s = v.state.pos;
+    this.events.push({ k: 'kill', killer: killer ? killer.id : -1, victim: v.id, assists, w });
+    this.events.push({ k: 'boom', x: s.x, y: s.y, z: s.z, s: 1 });
+    this.rosterDirty = true;
+    const limit = SCORE_LIMIT[this.mode];
+    if (this.phase === 'playing' && limit > 0 && killer) {
+      if ((this.mode === 'tdm' ? Math.max(this.teamScores[0], this.teamScores[1]) : killer.kills) >= limit) this.endMatch();
+    }
+  }
+
+  /** Practice-only AI. Drones are always labelled as drones and never join online rooms. */
+  private droneThink(p: Player): void {
+    const s = p.state, pos = s.pos;
+    let target: Player | null = null, td = 2600;
+    for (const o of this.players.values()) {
+      if (o.drone || !o.alive || !this.isEnemy(p, o) || this.time < o.protectUntil) continue;
+      const d = o.state.pos.distanceTo(pos);
+      if (d < td) { td = d; target = o; }
+    }
+    let fire = false;
+    if (target) {
+      va.copy(target.state.pos).addScaledVector(target.state.vel, td / W.BULLET_SPEED).sub(pos).normalize();
+      va.x += Math.sin(this.time * 0.0011 + p.id) * 0.04; va.y += Math.cos(this.time * 0.0013 + p.id * 2) * 0.04;
+      va.normalize();
+      vf.copy(FWD).applyQuaternion(s.quat);
+      fire = td < 900 && vf.angleTo(va) < 0.07 && (this.time + p.id * 700) % 3600 < 1400;
+    } else {
+      if (this.time > p.waypointUntil || pos.distanceTo(p.waypoint) < 300) {
+        p.waypoint.set((this.rng() - 0.5) * 7000, 500 + this.rng() * 900, (this.rng() - 0.5) * 7000);
+        p.waypointUntil = this.time + 25_000;
+      }
+      va.copy(p.waypoint).sub(pos).normalize();
+    }
+    let ground = Math.max(0, terrainHeight(pos.x, pos.z));
+    for (const t of [1.5, 3, 5]) ground = Math.max(ground, terrainHeight(pos.x + s.vel.x * t, pos.z + s.vel.z * t));
+    const clear = pos.y - ground;
+    if (clear < 350) { va.y = Math.max(va.y, clear < 150 ? 0.95 : 0.6); va.normalize(); }
+    if (pos.y > 2400) { va.y = Math.min(va.y, -0.3); va.normalize(); }
+    if (Math.abs(pos.x) > MAP_HALF - 700 || Math.abs(pos.z) > MAP_HALF - 700) va.lerp(vb.set(-pos.x, 0, -pos.z).normalize(), 0.7).normalize();
+    steerToward(s, va, p.input, 3);
+    p.input.pitch *= 0.85; p.input.roll *= 0.85; p.input.throttle = 0.85;
+    p.buttons = fire ? BTN_FIRE : 0;
+  }
+
+  // ---- match flow -------------------------------------------------------------------------
+
+  private updateMatch(): void {
+    if (this.mode === 'practice') return;
+    const humans = this.humanCount();
+    if (this.phase === 'warmup') {
+      if (humans >= 2) this.startMatch();
+    } else if (this.phase === 'playing') {
+      if (humans < 2) { this.phase = 'warmup'; this.matchDirty = true; }
+      else if (this.time >= this.endsAt) this.endMatch();
+    } else if (this.time >= this.endsAt) {
+      if (humans >= 2) this.startMatch();
+      else { this.phase = 'warmup'; this.matchDirty = true; }
+    }
+  }
+
+  private startMatch(): void {
+    this.phase = 'playing'; this.endsAt = this.time + MATCH_MS;
+    this.teamScores = [0, 0]; this.winner = -1;
+    this.bullets.length = 0; this.missiles.length = 0;
+    if (this.mode === 'tdm') {
+      // Even the teams out, moving the most recent joiners first.
+      const humans = [...this.players.values()].filter((p) => !p.drone);
+      for (;;) {
+        const a = humans.filter((p) => p.team === 0), b = humans.filter((p) => p.team === 1);
+        if (Math.abs(a.length - b.length) <= 1) break;
+        const big = a.length > b.length ? a : b;
+        big[big.length - 1].team = a.length > b.length ? 1 : 0;
+      }
+    }
+    for (const p of this.players.values()) {
+      p.kills = p.deaths = p.assists = p.score = 0;
+      p.dmgBy.clear(); p.lastHitBy = -1;
+      p.alive = false; p.respawnAt = this.time + 1500;
+    }
+    this.events.push({ k: 'start' });
+    this.rosterDirty = this.matchDirty = true;
+  }
+
+  private endMatch(): void {
+    this.phase = 'ended'; this.endsAt = this.time + RESULTS_MS;
+    if (this.mode === 'tdm') {
+      this.winner = this.teamScores[0] === this.teamScores[1] ? -1 : this.teamScores[0] > this.teamScores[1] ? 0 : 1;
+    } else {
+      let best: Player | null = null, tie = false;
+      for (const p of this.players.values()) {
+        if (!best || p.score > best.score) { best = p; tie = false; } else if (p.score === best.score) tie = true;
+      }
+      this.winner = best && !tie ? best.id : -1;
+    }
+    this.rosterDirty = this.matchDirty = true;
+  }
+
+  // ---- output -----------------------------------------------------------------------------
+
+  private broadcast(msg: string): void {
+    for (const p of this.players.values()) if (!p.drone && p.connected) this.send(p.id, msg);
+  }
+
+  private flush(): void {
+    if (this.hits.size > 0) { for (const h of this.hits.values()) this.events.push(h); this.hits.clear(); }
+    if (this.events.length > 0) {
+      this.broadcast(JSON.stringify({ t: 'ev', e: this.events }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
+      this.events.length = 0;
+    }
+    if (this.matchDirty) { this.matchDirty = false; this.broadcast(JSON.stringify({ t: 'match', ...this.matchInfo() })); }
+    const since = this.time - this.rosterAt;
+    if ((this.rosterDirty && since >= 200) || since >= 3000) {
+      this.rosterDirty = false; this.rosterAt = this.time;
+      this.broadcast(JSON.stringify({ t: 'roster', p: this.roster() }));
+    }
+    if (this.tickN % SNAP_EVERY === 0) this.sendSnapshots();
+  }
+
+  private sendSnapshots(): void {
+    const planes: PlaneSnap[] = [];
+    for (const p of this.players.values()) {
+      if (!p.alive) continue;
+      const s = p.state;
+      planes.push({
+        id: p.id, aircraft: p.aircraft,
+        flags: (p.firing ? PF_FIRING : 0) | (this.time < p.protectUntil ? PF_PROTECTED : 0) | (p.input.brake ? PF_BRAKE : 0),
+        x: s.pos.x, y: s.pos.y, z: s.pos.z, qx: s.quat.x, qy: s.quat.y, qz: s.quat.z, qw: s.quat.w,
+        vx: s.vel.x, vy: s.vel.y, vz: s.vel.z, hp: p.hp / aircraftDef(p.aircraft).hp,
+        throttle: s.throttle, pitch: p.input.pitch, yaw: p.input.yaw, roll: p.input.roll,
+      });
+      p.firing = false;
+    }
+    const missiles: MissileSnap[] = this.missiles.map((m) => ({
+      id: m.id, owner: m.owner, target: m.target < 0 ? NO_TARGET : m.target,
+      x: m.pos.x, y: m.pos.y, z: m.pos.z, vx: m.dir.x * m.speed, vy: m.dir.y * m.speed, vz: m.dir.z * m.speed,
+    }));
+    const body = encodeBody(planes, missiles);
+    for (const p of this.players.values()) {
+      if (p.drone || !p.connected) continue;
+      const def = aircraftDef(p.aircraft);
+      const own = p.alive ? {
+        pos: p.state.pos, quat: p.state.quat, vel: p.state.vel, ang: p.state.ang, throttle: p.state.throttle,
+        hp: p.hp, ammo: p.ammo, reload: p.reloadLeft / def.gun.reload, pylons: p.pylons.map((c) => c / def.missileReload),
+      } : null;
+      this.send(p.id, encodeSnapshot(this.time, this.tickN, p.lastSeq, own, body));
+    }
+  }
+}

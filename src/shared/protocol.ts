@@ -1,0 +1,267 @@
+/**
+ * Wire protocol. High-rate traffic (inputs up, snapshots down) is compact binary;
+ * everything else (lobby, roster, events) is small JSON text messages.
+ */
+import type { Quaternion, Vector3 } from 'three';
+import { clamp } from './math.ts';
+
+export const PROTOCOL_VERSION = 1;
+
+export type GameMode = 'ffa' | 'tdm' | 'practice';
+export type Phase = 'warmup' | 'playing' | 'ended';
+export type Weapon = 'gun' | 'missile' | 'crash' | 'boundary';
+
+export const MSG_INPUT = 1;
+export const MSG_SNAPSHOT = 2;
+
+export const BTN_FIRE = 1;
+export const BTN_MISSILE = 2;
+export const BTN_BRAKE = 4;
+export const BTN_RELOAD = 8;
+
+export const PF_FIRING = 1;
+export const PF_PROTECTED = 2;
+export const PF_BRAKE = 4;
+
+export const NO_TARGET = 255;
+
+/** Roster flag bits. */
+export const RF_DRONE = 1;
+export const RF_OFFLINE = 2;
+
+export interface RoomInfo {
+  code: string; name: string; mode: GameMode; players: number; max: number; phase: Phase; timeLeft: number; isPublic: boolean;
+}
+export interface MatchInfo {
+  code: string; name: string; isPublic: boolean; mode: GameMode; phase: Phase;
+  /** Room clock time (ms) at which the current phase ends. */
+  endsAt: number;
+  scoreLimit: number; teamScores: [number, number];
+  /** Winning team (TDM) or player id (FFA); -1 for none/draw. */
+  winner: number;
+}
+/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags] */
+export type RosterRow = [number, string, number, number, number, number, number, number, number, number];
+
+export type GameEvent =
+  | { k: 'hit'; a: number; v: number; d: number; x: number; y: number; z: number }
+  | { k: 'kill'; killer: number; victim: number; assists: number[]; w: Weapon }
+  | { k: 'boom'; x: number; y: number; z: number; s: number }
+  | { k: 'launch'; id: number; x: number; y: number; z: number }
+  | { k: 'spawn'; id: number }
+  | { k: 'start' };
+
+export type ServerMessage =
+  | { t: 'hello'; v: number }
+  | { t: 'welcome'; id: number; token: string; code: string; name: string; mode: GameMode; isPublic: boolean }
+  | { t: 'rooms'; rooms: RoomInfo[] }
+  | { t: 'roster'; p: RosterRow[] }
+  | ({ t: 'match' } & MatchInfo)
+  | { t: 'ev'; e: GameEvent[] }
+  | { t: 'pong'; c: number }
+  | { t: 'error'; msg: string };
+
+export interface InputPacket {
+  seq: number;
+  /** Room clock time the client was rendering other aircraft at (for lag compensation). */
+  viewTime: number;
+  pitch: number; yaw: number; roll: number; throttle: number;
+  buttons: number;
+  target: number;
+}
+
+const q8 = (v: number): number => Math.round(clamp(v, -1, 1) * 127);
+const i16 = (v: number): number => clamp(Math.round(v), -32768, 32767);
+const u8f = (v: number): number => Math.round(clamp(v, 0, 1) * 255);
+
+/** Rounds controls exactly as the wire format does, so client prediction matches the server bit for bit. */
+export function quantizeInput(p: InputPacket): InputPacket {
+  p.pitch = q8(p.pitch) / 127;
+  p.yaw = q8(p.yaw) / 127;
+  p.roll = q8(p.roll) / 127;
+  p.throttle = u8f(p.throttle) / 255;
+  return p;
+}
+
+const INPUT_BYTES = 15;
+
+export function encodeInput(p: InputPacket): ArrayBuffer {
+  const buf = new ArrayBuffer(INPUT_BYTES);
+  const v = new DataView(buf);
+  v.setUint8(0, MSG_INPUT);
+  v.setUint32(1, p.seq >>> 0, true);
+  v.setUint32(5, Math.max(0, p.viewTime) >>> 0, true);
+  v.setInt8(9, q8(p.pitch));
+  v.setInt8(10, q8(p.yaw));
+  v.setInt8(11, q8(p.roll));
+  v.setUint8(12, u8f(p.throttle));
+  v.setUint8(13, p.buttons & 0xff);
+  v.setUint8(14, p.target & 0xff);
+  return buf;
+}
+
+export function decodeInput(v: DataView): InputPacket | null {
+  if (v.byteLength !== INPUT_BYTES || v.getUint8(0) !== MSG_INPUT) return null;
+  return {
+    seq: v.getUint32(1, true),
+    viewTime: v.getUint32(5, true),
+    pitch: v.getInt8(9) / 127,
+    yaw: v.getInt8(10) / 127,
+    roll: v.getInt8(11) / 127,
+    throttle: v.getUint8(12) / 255,
+    buttons: v.getUint8(13),
+    target: v.getUint8(14),
+  };
+}
+
+export interface PlaneSnap {
+  id: number; flags: number; aircraft: number;
+  x: number; y: number; z: number;
+  qx: number; qy: number; qz: number; qw: number;
+  vx: number; vy: number; vz: number;
+  /** Health as a 0..1 fraction. */
+  hp: number;
+  throttle: number; pitch: number; yaw: number; roll: number;
+}
+export interface MissileSnap {
+  id: number; owner: number; target: number;
+  x: number; y: number; z: number; vx: number; vy: number; vz: number;
+}
+/** Full-precision state of the receiving player's own aircraft, used for prediction reconciliation. */
+export interface OwnState {
+  pos: Vector3; quat: Quaternion; vel: Vector3; ang: Vector3; throttle: number;
+  hp: number; ammo: number;
+  /** Fraction of the reload still remaining (0 = ready). */
+  reload: number;
+  /** Per-pylon cooldown fraction remaining (0 = ready). */
+  pylons: number[];
+}
+export interface OwnSnap {
+  /** pos(3) quat(4) vel(3) ang(3) throttle(1) */
+  f: Float32Array;
+  hp: number; ammo: number; reload: number; pylons: number[];
+}
+export interface Snapshot {
+  time: number; tick: number; ack: number;
+  own: OwnSnap | null;
+  planes: PlaneSnap[];
+  missiles: MissileSnap[];
+}
+export interface SnapshotBody { bytes: Uint8Array; planes: number; missiles: number }
+
+const HEADER_BYTES = 16;
+const OWN_BYTES = 66;
+const PLANE_BYTES = 34;
+const MISSILE_BYTES = 22;
+
+/** Encodes the part of a snapshot that is identical for every recipient (done once per tick). */
+export function encodeBody(planes: PlaneSnap[], missiles: MissileSnap[]): SnapshotBody {
+  const np = Math.min(planes.length, 255), nm = Math.min(missiles.length, 255);
+  const bytes = new Uint8Array(np * PLANE_BYTES + nm * MISSILE_BYTES);
+  const v = new DataView(bytes.buffer);
+  let o = 0;
+  for (let i = 0; i < np; i++) {
+    const p = planes[i];
+    v.setUint8(o, p.id); v.setUint8(o + 1, p.flags); v.setUint8(o + 2, p.aircraft);
+    v.setFloat32(o + 3, p.x, true); v.setFloat32(o + 7, p.y, true); v.setFloat32(o + 11, p.z, true);
+    v.setInt16(o + 15, i16(p.qx * 32767), true); v.setInt16(o + 17, i16(p.qy * 32767), true);
+    v.setInt16(o + 19, i16(p.qz * 32767), true); v.setInt16(o + 21, i16(p.qw * 32767), true);
+    v.setInt16(o + 23, i16(p.vx * 10), true); v.setInt16(o + 25, i16(p.vy * 10), true); v.setInt16(o + 27, i16(p.vz * 10), true);
+    v.setUint8(o + 29, u8f(p.hp)); v.setUint8(o + 30, u8f(p.throttle));
+    v.setInt8(o + 31, q8(p.pitch)); v.setInt8(o + 32, q8(p.yaw)); v.setInt8(o + 33, q8(p.roll));
+    o += PLANE_BYTES;
+  }
+  for (let i = 0; i < nm; i++) {
+    const m = missiles[i];
+    v.setUint16(o, m.id, true); v.setUint8(o + 2, m.owner); v.setUint8(o + 3, m.target);
+    v.setFloat32(o + 4, m.x, true); v.setFloat32(o + 8, m.y, true); v.setFloat32(o + 12, m.z, true);
+    v.setInt16(o + 16, i16(m.vx * 10), true); v.setInt16(o + 18, i16(m.vy * 10), true); v.setInt16(o + 20, i16(m.vz * 10), true);
+    o += MISSILE_BYTES;
+  }
+  return { bytes, planes: np, missiles: nm };
+}
+
+export function encodeSnapshot(time: number, tick: number, ack: number, own: OwnState | null, body: SnapshotBody): Uint8Array {
+  const out = new Uint8Array(HEADER_BYTES + (own ? OWN_BYTES : 0) + body.bytes.length);
+  const v = new DataView(out.buffer);
+  v.setUint8(0, MSG_SNAPSHOT);
+  v.setUint8(1, own ? 1 : 0);
+  v.setUint32(2, time >>> 0, true);
+  v.setUint32(6, tick >>> 0, true);
+  v.setUint32(10, ack >>> 0, true);
+  v.setUint8(14, body.planes);
+  v.setUint8(15, body.missiles);
+  let o = HEADER_BYTES;
+  if (own) {
+    const f = [
+      own.pos.x, own.pos.y, own.pos.z, own.quat.x, own.quat.y, own.quat.z, own.quat.w,
+      own.vel.x, own.vel.y, own.vel.z, own.ang.x, own.ang.y, own.ang.z, own.throttle,
+    ];
+    for (let i = 0; i < 14; i++) v.setFloat32(o + i * 4, f[i], true);
+    o += 56;
+    v.setUint16(o, clamp(Math.ceil(own.hp), 0, 65535), true);
+    v.setUint16(o + 2, clamp(own.ammo, 0, 65535), true);
+    v.setUint8(o + 4, u8f(own.reload));
+    v.setUint8(o + 5, Math.min(own.pylons.length, 4));
+    for (let i = 0; i < 4; i++) v.setUint8(o + 6 + i, u8f(own.pylons[i] ?? 0));
+    o += 10;
+  }
+  out.set(body.bytes, o);
+  return out;
+}
+
+export function decodeSnapshot(data: ArrayBuffer | Uint8Array): Snapshot | null {
+  const v = data instanceof Uint8Array ? new DataView(data.buffer, data.byteOffset, data.byteLength) : new DataView(data);
+  if (v.byteLength < HEADER_BYTES || v.getUint8(0) !== MSG_SNAPSHOT) return null;
+  const hasOwn = (v.getUint8(1) & 1) !== 0;
+  const np = v.getUint8(14), nm = v.getUint8(15);
+  if (v.byteLength !== HEADER_BYTES + (hasOwn ? OWN_BYTES : 0) + np * PLANE_BYTES + nm * MISSILE_BYTES) return null;
+  const snap: Snapshot = {
+    time: v.getUint32(2, true), tick: v.getUint32(6, true), ack: v.getUint32(10, true),
+    own: null, planes: [], missiles: [],
+  };
+  let o = HEADER_BYTES;
+  if (hasOwn) {
+    const f = new Float32Array(14);
+    for (let i = 0; i < 14; i++) f[i] = v.getFloat32(o + i * 4, true);
+    o += 56;
+    const n = v.getUint8(o + 5);
+    const pylons: number[] = [];
+    for (let i = 0; i < n; i++) pylons.push(v.getUint8(o + 6 + i) / 255);
+    snap.own = { f, hp: v.getUint16(o, true), ammo: v.getUint16(o + 2, true), reload: v.getUint8(o + 4) / 255, pylons };
+    o += 10;
+  }
+  for (let i = 0; i < np; i++) {
+    snap.planes.push({
+      id: v.getUint8(o), flags: v.getUint8(o + 1), aircraft: v.getUint8(o + 2),
+      x: v.getFloat32(o + 3, true), y: v.getFloat32(o + 7, true), z: v.getFloat32(o + 11, true),
+      qx: v.getInt16(o + 15, true) / 32767, qy: v.getInt16(o + 17, true) / 32767,
+      qz: v.getInt16(o + 19, true) / 32767, qw: v.getInt16(o + 21, true) / 32767,
+      vx: v.getInt16(o + 23, true) / 10, vy: v.getInt16(o + 25, true) / 10, vz: v.getInt16(o + 27, true) / 10,
+      hp: v.getUint8(o + 29) / 255, throttle: v.getUint8(o + 30) / 255,
+      pitch: v.getInt8(o + 31) / 127, yaw: v.getInt8(o + 32) / 127, roll: v.getInt8(o + 33) / 127,
+    });
+    o += PLANE_BYTES;
+  }
+  for (let i = 0; i < nm; i++) {
+    snap.missiles.push({
+      id: v.getUint16(o, true), owner: v.getUint8(o + 2), target: v.getUint8(o + 3),
+      x: v.getFloat32(o + 4, true), y: v.getFloat32(o + 8, true), z: v.getFloat32(o + 12, true),
+      vx: v.getInt16(o + 16, true) / 10, vy: v.getInt16(o + 18, true) / 10, vz: v.getInt16(o + 20, true) / 10,
+    });
+    o += MISSILE_BYTES;
+  }
+  return snap;
+}
+
+const BLOCKED = /(fuck|shit|bitch|cunt|nigg|fag|dick|cock|pussy|slut|whore|rape|nazi|hitler)/i;
+
+/** Player and room names are shown to everyone, so they are restricted to plain characters and filtered. */
+export function sanitizeName(raw: unknown, fallback = 'Pilot', max = 16): string {
+  let s = typeof raw === 'string' ? raw : '';
+  s = s.replace(/[^\p{L}\p{N} _.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const plain = s.toLowerCase().replace(/[1!|]/g, 'i').replace(/3/g, 'e').replace(/[4@]/g, 'a').replace(/0/g, 'o')
+    .replace(/[5$]/g, 's').replace(/[^a-z]/g, '');
+  if (s.length < 2 || BLOCKED.test(plain)) s = `${fallback} ${Math.floor(100 + Math.random() * 900)}`;
+  return s;
+}
