@@ -89,6 +89,7 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .hud-warn.soft { color: #ffd27a; animation: none; }
 @keyframes blink { 50% { opacity: 0.25; } }
 .hud-panel { position: absolute; bottom: 40px; background: rgb(4 14 22 / 0.5); border: 1px solid rgb(168 255 184 / 0.3); padding: 8px 12px; min-width: 170px; }
+.hud-streak { color: #ffd27a; font-weight: 700; }
 .hud-left { left: 12px; } .hud-right { right: 12px; }
 .hud-row { display: flex; align-items: baseline; gap: 8px; font-size: 0.8rem; } .hud-label { width: 3rem; opacity: 0.75; }
 .hud-value { font-size: 1.15rem; font-weight: 700; color: #fff; margin-left: auto; } .hud-unit { width: 2.4rem; opacity: 0.7; font-size: 0.7rem; }

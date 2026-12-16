@@ -29,7 +29,7 @@ const INTERP_MS = 130;
 const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0), ZERO = new Vector3();
 const va = new Vector3(), vb = new Vector3(), vc = new Vector3(), qa = new Quaternion(), m4 = new Matrix4();
 const COIN_TEXT: Record<RewardReason, string> = {
-  kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus', complex: 'Whole site destroyed',
+  kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus', complex: 'Whole site destroyed', streak: 'Kill streak bonus',
   win: 'Victory bonus', match: 'Match completed', death: '',
 };
 const range = (d: number): string => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`);
@@ -77,6 +77,8 @@ export class Session {
   private cmd: KeyCommand = { pitch: 0, turn: 0, roll: 0, levelWings: true, holdPitch: 0 };
   // Ground targets (health percent, 0 = destroyed), bombing aid and earnings.
   private targetHp: number[] = GROUND_TARGETS.map(() => 100);
+  /** Kills in a row this life, as counted by the server. */
+  private streak = 0;
   private near: GroundTarget[] = []; private nearT = 0;
   private siteAlive: number[] = SITES.map((s) => s.targets.length); private nearSite: Site | null = null; private farSites: Site[] = [];
   // Gun aiming: smoothed lead offset to the enemy being aimed at, and the aim-assist state shown on the HUD.
@@ -159,6 +161,7 @@ export class Session {
         this.rosterDirty = true;
         break;
       case 'match':
+        if (m.phase !== 'playing') this.streak = 0;
         this.match = m;
         this.rosterDirty = true;
         break;
@@ -295,7 +298,16 @@ export class Session {
         case 'launch':
           g.sfx.missile(e.id === this.myId ? 0.35 : 0.3 / (1 + va.set(e.x, e.y, e.z).distanceTo(ear) / 300));
           break;
+        case 'streak': {
+          const tier = W.streakTier(e.n);
+          if (e.id === this.myId) {
+            this.streak = e.n;
+            if (tier) { hud.center(tier.name.toUpperCase(), `${e.n} kills without dying${this.match?.mode === 'practice' ? '' : `  ·  +${tier.coins} coins`}`, 2600); g.sfx.lockOn(); }
+          } else if (tier) hud.feed(this.name(e.id), this.isFriend(e.id), `${tier.name}:`, `${e.n} in a row`, false);
+          break;
+        }
         case 'start':
+          this.streak = 0;
           this.earned = 0;
           hud.center('MATCH START', this.match?.mode === 'tdm' ? 'Team Deathmatch' : 'Free-for-All', 2500);
           break;
@@ -331,7 +343,7 @@ export class Session {
           break;
         }
         case 'coin':
-          if (e.id === this.myId) { this.earned += e.n; this.rosterDirty = true; hud.coin(e.n, COIN_TEXT[e.why]); }
+          if (e.id === this.myId) { this.earned += e.n; this.rosterDirty = true; hud.coin(e.n, COIN_TEXT[e.why] ?? 'Bonus'); }
           break;
         case 'kill': {
           const victim = this.name(e.victim), vf = this.isFriend(e.victim);
@@ -342,6 +354,7 @@ export class Session {
           if (e.killer === this.myId) hud.center('ENEMY DOWN', `${victim}  +100`, 2200);
           else if (e.assists.includes(this.myId)) hud.center('ASSIST', `${victim}  +50`, 1800);
           if (e.victim === this.myId) {
+            this.streak = 0;
             hud.center(e.killer >= 0 ? `SHOT DOWN BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : 'YOU CRASHED', '', 3000);
           }
           break;
@@ -818,7 +831,7 @@ export class Session {
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
-      target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned,
+      target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,
     }, dt);
     g.hud.setHint(g.input.enabled && g.input.wantLock && !g.input.locked ? 'Click to take control of your aircraft' : '');
 

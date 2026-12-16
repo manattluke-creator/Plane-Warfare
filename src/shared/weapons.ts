@@ -66,6 +66,17 @@ export const COIN_IDLE_TICKS = 60;
 export const COIN_KILL_REPEAT = 15;
 export const COIN_REPEAT_AFTER = 4;
 export const COIN_ASSIST = 20;
+/** Kill streaks: kills in a row without dying. Each tier is announced and pays its bonus once per life. */
+export const STREAKS = [
+  { n: 2, name: 'Double Kill', coins: 10 },
+  { n: 3, name: 'Triple Kill', coins: 20 },
+  { n: 5, name: 'Rampage', coins: 35 },
+  { n: 7, name: 'Ace', coins: 60 },
+] as const;
+/** The tier reached exactly at n kills, if any. */
+export const streakTier = (n: number): (typeof STREAKS)[number] | null => STREAKS.find((t) => t.n === n) ?? null;
+/** The highest tier held at n kills, if any. */
+export const streakRank = (n: number): (typeof STREAKS)[number] | null => { let r = null; for (const t of STREAKS) if (n >= t.n) r = t; return r; };
 export const COIN_BOMB_BONUS = 15;
 export const COIN_WIN = 60;
 export const COIN_MATCH = 40;

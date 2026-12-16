@@ -59,6 +59,8 @@ export class Player {
   alive = false; hp = 0; respawnAt = 0; protectUntil = 0;
   ammo = 0; reloadLeft = 0; gunCd = 0; gunIdx = 0; pylons: number[] = []; firing = false;
   kills = 0; deaths = 0; assists = 0; score = 0;
+  /** Kills in a row this life (only kills that are worth full value count). */
+  streak = 0;
   dmgBy = new Map<number, { dmg: number; t: number }>(); lastHitBy = -1; lastHitAt = -1e9;
   oob = 0; lockId = -1; lockTime = 0;
   hist = new Float32Array(HISTORY * 3); histTick = new Int32Array(HISTORY).fill(-1);
@@ -672,20 +674,20 @@ export class GameRoom {
 
   private kill(v: Player, from: number, w: Weapon): void {
     if (!v.alive) return;
-    v.alive = false; v.hp = 0; v.deaths++;
+    v.alive = false; v.hp = 0; v.deaths++; v.streak = 0;
     v.respawnAt = this.time + W.RESPAWN_MS;
-    let killerId = from;
+    let killerId = from, streak = 0;
     if ((killerId < 0 || killerId === v.id) && v.lastHitBy >= 0 && this.time - v.lastHitAt < W.CRASH_CREDIT_MS) killerId = v.lastHitBy;
     const killer = killerId >= 0 && killerId !== v.id ? this.players.get(killerId) : undefined;
     if (killer) {
       killer.kills++; killer.score += 100;
       if (this.mode === 'tdm' && killer.team >= 0) { this.teamScores[killer.team]++; this.matchDirty = true; }
-      if (this.pays(killer)) {
-        // Shooting a parked or repeatedly farmed aircraft pays little.
-        const repeats = killer.killsOn.get(v.id) ?? 0;
-        killer.killsOn.set(v.id, repeats + 1);
-        this.reward(killer, v.activeTicks < W.COIN_IDLE_TICKS ? W.COIN_KILL_IDLE : repeats >= W.COIN_REPEAT_AFTER ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill');
-      }
+      // Shooting a parked or repeatedly farmed aircraft pays little and never builds a streak.
+      const repeats = killer.killsOn.get(v.id) ?? 0;
+      const cheap = !v.drone && v.activeTicks < W.COIN_IDLE_TICKS, farmed = !v.drone && repeats >= W.COIN_REPEAT_AFTER;
+      killer.killsOn.set(v.id, repeats + 1);
+      if (this.pays(killer)) this.reward(killer, cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill');
+      if (killer.alive && !cheap && !farmed && this.phase !== 'ended') streak = ++killer.streak;
     } else if (w === 'crash' || w === 'boundary') v.score = Math.max(0, v.score - 25);
     if (this.pays(v)) this.reward(v, 0, 'death');
     const assists: number[] = [];
@@ -697,6 +699,11 @@ export class GameRoom {
     v.dmgBy.clear(); v.lastHitBy = -1;
     const s = v.state.pos;
     this.events.push({ k: 'kill', killer: killer ? killer.id : -1, victim: v.id, assists, w });
+    if (killer && streak > 0) {
+      this.events.push({ k: 'streak', id: killer.id, n: streak });
+      const tier = W.streakTier(streak);
+      if (tier && this.pays(killer)) this.reward(killer, tier.coins, 'streak');
+    }
     this.events.push({ k: 'boom', x: s.x, y: s.y, z: s.z, s: 1 });
     this.rosterDirty = true;
     const limit = SCORE_LIMIT[this.mode];
@@ -773,7 +780,7 @@ export class GameRoom {
       }
     }
     for (const p of this.players.values()) {
-      p.kills = p.deaths = p.assists = p.score = 0;
+      p.kills = p.deaths = p.assists = p.score = p.streak = 0;
       p.activeTicks = 0; p.killsOn.clear(); p.needTargets = true;
       p.dmgBy.clear(); p.lastHitBy = -1;
       p.alive = false; p.respawnAt = this.time + 1500;
@@ -783,6 +790,7 @@ export class GameRoom {
   }
 
   private endMatch(): void {
+    for (const p of this.players.values()) p.streak = 0;
     this.endsAt = this.time + RESULTS_MS;
     if (this.mode === 'tdm') {
       this.winner = this.teamScores[0] === this.teamScores[1] ? -1 : this.teamScores[0] > this.teamScores[1] ? 0 : 1;

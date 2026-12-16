@@ -6,6 +6,7 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import { AIRCRAFT } from '../../shared/aircraft.ts';
 import { Minimap } from './minimap.ts';
+import { streakRank } from '../../shared/weapons.ts';
 import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow } from '../../shared/protocol.ts';
 
 export interface HudStatus {
@@ -29,6 +30,8 @@ export interface HudStatus {
   help: string;
   /** Coins earned this match; -1 hides the readout (Practice Mode). */
   coins: number;
+  /** Kills in a row this life; shown from 2 upward. */
+  streak: number;
 }
 
 const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', HUDC = '#a8ffb8';
@@ -56,7 +59,7 @@ export class Hud {
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
-  private bmb: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
+  private bmb: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
   readonly map: Minimap;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
@@ -87,6 +90,9 @@ export class Hud {
     this.bmb = this.row(right, 'BOMB', '');
     this.coinEl = this.row(right, 'COINS', '');
     this.coinRow = this.coinEl.parentElement!;
+    this.streakEl = this.row(right, 'STREAK', '');
+    this.streakRow = this.streakEl.parentElement!;
+    this.streakRow.classList.add('hud-streak');
     this.targetEl = el('div', 'hud-target', root);
     this.toasts = el('div', 'hud-toasts', root);
     this.help = el('div', 'hud-help', root);
@@ -389,6 +395,8 @@ export class Hud {
     this.bmb.textContent = s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
     this.coinRow.hidden = s.coins < 0;
     this.coinEl.textContent = `+${s.coins}`;
+    this.streakRow.hidden = s.streak < 2;
+    if (s.streak >= 2) this.streakEl.textContent = `×${s.streak}${streakRank(s.streak) ? ` ${streakRank(s.streak)!.name.toUpperCase()}` : ''}`;
     this.targetEl.textContent = s.target;
     this.targetEl.hidden = !s.target;
     this.help.textContent = s.help;

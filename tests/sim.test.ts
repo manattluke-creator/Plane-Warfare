@@ -704,3 +704,64 @@ test('aim assist: blocked by terrain, never helps against team-mates or protecte
   h.run(1, () => { h.input(a); h.input(b); h.input(c); });
   assert.equal(mate.hp, hp, 'team-mates are never assisted targets');
 });
+
+/** `a` shoots `v` down from behind while everyone else is parked far away; then everyone flies on until `v` is back. */
+function down(h: ReturnType<typeof harness>, a: Player, v: Player, all: Player[], victimFlies = true): void {
+  const rest = all.filter((p) => p !== a && p !== v);
+  const far = (): void => { rest.forEach((p, i) => { p.state.pos.set(-3000 - i * 400, 2400, -3000); p.state.quat.identity(); p.state.vel.set(0, 0, -150); p.state.ang.set(0, 0, 0); }); };
+  const each = (o: Partial<InputPacket> = {}) => (): void => { far(); for (const p of all) h.input(p, p === a ? o : p === v && !victimFlies ? {} : { roll: 0.1 }); };
+  for (let i = 0; i < 90; i++) { park(a, v); a.state.pos.x = 3000; each()(); h.room.tick(); }
+  lineUp(a, v, 250);
+  h.run(3, () => { each({ buttons: BTN_FIRE })(); v.state.quat.identity(); v.state.ang.set(0, 0, 0); });
+  assert.ok(!v.alive, 'victim shot down');
+  for (let i = 0; i < 150; i++) { park(a, v); a.state.pos.x = 3000; each()(); h.room.tick(); }
+}
+const streaks = (h: ReturnType<typeof harness>, p: Player): number[] => h.events.filter((e) => e.k === 'streak' && e.id === p.id).map((e) => (e as { n: number }).n);
+
+test('kill streaks: counted per life, announced, each tier paid once, reset by death', () => {
+  assert.deepEqual(W.STREAKS.map((t) => t.name), ['Double Kill', 'Triple Kill', 'Rampage', 'Ace']);
+  assert.ok(W.STREAKS.every((t, i) => i === 0 || (t.n > W.STREAKS[i - 1].n && t.coins > W.STREAKS[i - 1].coins)));
+  assert.equal(W.streakTier(4), null); assert.equal(W.streakRank(4)?.name, 'Triple Kill'); assert.equal(W.streakRank(1), null);
+  const h = harness('ffa');
+  const all = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((n) => h.join(n)), [a, b, c, d, e, f, g, x] = all;
+  h.run(2.5, () => all.forEach((p) => h.input(p)));
+  for (const v of [b, c, d, e, f, g, x]) down(h, a, v, all);
+  assert.deepEqual(streaks(h, a), [1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(a.streak, 7);
+  assert.deepEqual(h.rewards.filter((r) => r.pid === a.id && r.why === 'streak').map((r) => r.n), W.STREAKS.map((t) => t.coins), 'one bonus per tier');
+  // A dies: the streak is gone, and a new life can earn the first tier again.
+  down(h, b, a, all);
+  assert.equal(a.streak, 0); assert.equal(b.streak, 1);
+  down(h, a, c, all); down(h, a, d, all);
+  assert.equal(a.streak, 2);
+  assert.deepEqual(streaks(h, a).slice(-2), [1, 2]);
+  assert.equal(h.rewards.filter((r) => r.pid === a.id && r.why === 'streak' && r.n === W.STREAKS[0].coins).length, 2);
+});
+
+test('kill streaks: idle or farmed victims never build one; practice pays nothing; a match ending clears it', () => {
+  const h = harness('ffa');
+  const all = ['A', 'B'].map((n) => h.join(n)), [a, b] = all;
+  h.run(2.5, () => all.forEach((p) => h.input(p)));
+  down(h, a, b, all, false);
+  assert.equal(a.streak, 0, 'a victim who never touched the controls does not count');
+  for (let i = 0; i < 6; i++) down(h, a, b, all);
+  assert.equal(a.streak, W.COIN_REPEAT_AFTER - 1, 'the same victim stops counting once it is being farmed');
+  assert.equal(coins(h, a, 'streak'), W.STREAKS[0].coins + W.STREAKS[1].coins, 'bounded bonus from one victim');
+  a.kills = SCORE_LIMIT.ffa - 1; a.ammo = 300; a.reloadLeft = 0;
+  lineUp(a, b, 250);
+  h.run(3, () => { h.input(a, { buttons: BTN_FIRE }); h.input(b, { roll: 0.1 }); b.state.quat.identity(); b.state.ang.set(0, 0, 0); });
+  assert.equal(h.room.phase, 'ended');
+  assert.equal(a.streak, 0, 'cleared when the match ends');
+
+  const pr = harness('practice', 3);
+  const me = pr.join('Me');
+  pr.run(3, () => pr.input(me));
+  const drones = [...pr.room.players.values()].filter((p) => p.drone);
+  for (const dr of drones.slice(0, 2)) {
+    lineUp(me, dr, 250);
+    pr.run(3, () => { pr.input(me, { buttons: BTN_FIRE }); dr.state.quat.identity(); dr.state.ang.set(0, 0, 0); me.hp = me.def.hp; });
+    assert.ok(dr.deaths >= 1);
+  }
+  assert.ok(me.streak >= 2, 'streaks are shown in practice');
+  assert.equal(pr.rewards.length, 0, 'but pay nothing');
+});

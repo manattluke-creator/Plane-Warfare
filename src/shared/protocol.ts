@@ -5,12 +5,12 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
 export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
-export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'win' | 'match' | 'death';
+export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'win' | 'match' | 'death';
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -63,7 +63,9 @@ export type GameEvent =
   /** Every target of a military site has been destroyed; `by` struck the final blow. */
   | { k: 'site'; id: number; by: number }
   | { k: 'flak'; x: number; y: number; z: number }
-  | { k: 'coin'; id: number; n: number; why: RewardReason };
+  | { k: 'coin'; id: number; n: number; why: RewardReason }
+  /** A pilot's run of kills without dying reached n. */
+  | { k: 'streak'; id: number; n: number };
 
 export interface PlayerStats { kills: number; deaths: number; assists: number; targets: number; wins: number; matches: number; earned: number }
 /** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
