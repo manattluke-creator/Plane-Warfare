@@ -7,6 +7,7 @@
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
 import { copyFlightState, createFlightState, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
+import { nextZoom, validZoom } from './ui/minimap.ts';
 import { GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import {
@@ -356,6 +357,10 @@ export class Session {
     this.link.update(dt);
     this.renderTime = performance.now() + this.offset - INTERP_MS;
 
+    if (inp.actHit('mapZoom')) {
+      s.mapZoom = nextZoom(validZoom(s.mapZoom));
+      saveSettings(s);
+    }
     if (inp.actHit('camera')) {
       s.camera = (s.camera + 1) % CAMERAS.length;
       saveSettings(s);
@@ -740,12 +745,19 @@ export class Session {
       } else this.leadId = -1;
       hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2);
       if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
-      hud.radarBegin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z));
-      for (const s of SITES) hud.radarSite(s.x - this.pos.x, s.z - this.pos.z, this.friendlySite(s), this.siteAlive[s.id] > 0);
-      for (const v of this.planes.values()) {
-        if (v.shown && v.id !== this.myId) hud.radarBlip(v.pos.x - this.pos.x, v.pos.z - this.pos.z, this.isFriend(v.id));
+      if (g.settings.minimap) {
+        const map = hud.map, zoom = g.settings.mapZoom, me = this.roster.get(this.myId)?.[2] ?? -1, teams = this.match?.mode === 'tdm';
+        map.begin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z), zoom, teams ? me : -1);
+        for (const s of SITES) {
+          map.site(s.x - this.pos.x, s.z - this.pos.z, s.kind, this.friendlySite(s) ? 'friend' : teams && s.team >= 0 ? 'enemy' : 'neutral', this.siteAlive[s.id] > 0);
+        }
+        if (zoom === 0) for (const t of this.near) map.ground(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
+        for (const v of this.planes.values()) {
+          if (v.shown && v.id !== this.myId) map.plane(v.pos.x - this.pos.x, v.pos.z - this.pos.z, v.vel.x, v.vel.z, this.isFriend(v.id), v.id === this.targetSel);
+        }
+        for (const m of this.missiles.values()) map.missile(m.pos.x - this.pos.x, m.pos.z - this.pos.z);
+        map.end(zoom);
       }
-      for (const m of this.missiles.values()) hud.radarBlip(m.pos.x - this.pos.x, m.pos.z - this.pos.z, false, true);
     }
     hud.end(dt);
   }

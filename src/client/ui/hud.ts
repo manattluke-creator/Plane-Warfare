@@ -5,7 +5,7 @@
  */
 import { Vector3, type PerspectiveCamera } from 'three';
 import { AIRCRAFT } from '../../shared/aircraft.ts';
-import { ISLANDS, MAP_HALF } from '../../shared/map.ts';
+import { Minimap } from './minimap.ts';
 import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow } from '../../shared/protocol.ts';
 
 export interface HudStatus {
@@ -32,7 +32,6 @@ export interface HudStatus {
 }
 
 const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', HUDC = '#a8ffb8';
-const RADAR_R = 62, RADAR_RANGE = 3200;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent: HTMLElement, text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -58,13 +57,14 @@ export class Hud {
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
   private bmb: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
-  private radarHeading = 0;
+  readonly map: Minimap;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
     this.root = root;
     this.camera = camera;
     this.canvas = el('canvas', 'hud-canvas', root);
     this.g = this.canvas.getContext('2d')!;
+    this.map = new Minimap(this.g);
     const top = el('div', 'hud-top', root);
     this.score = el('div', 'hud-score', top);
     this.timer = el('div', 'hud-timer', top);
@@ -318,74 +318,6 @@ export class Hud {
     g.arc(this.sx, this.sy, 7, 0, 7);
     g.moveTo(this.sx - 2, this.sy); g.lineTo(this.sx + 2, this.sy);
     g.stroke();
-  }
-
-  radarBegin(x: number, z: number, heading: number): void {
-    const g = this.g;
-    const cx = 16 + RADAR_R, cy = 16 + RADAR_R;
-    this.radarHeading = heading;
-    g.save();
-    g.beginPath();
-    g.arc(cx, cy, RADAR_R, 0, 7);
-    g.fillStyle = 'rgba(6,20,30,0.55)';
-    g.fill();
-    g.clip();
-    const k = RADAR_R / RADAR_RANGE;
-    g.translate(cx, cy);
-    g.rotate(heading);
-    g.translate(-x * k, -z * k);
-    g.fillStyle = 'rgba(120,170,110,0.45)';
-    for (const is of ISLANDS) { g.beginPath(); g.arc(is.x * k, is.z * k, is.r * k, 0, 7); g.fill(); }
-    g.strokeStyle = 'rgba(255,70,60,0.8)';
-    g.lineWidth = 1.5;
-    g.strokeRect(-MAP_HALF * k, -MAP_HALF * k, MAP_HALF * 2 * k, MAP_HALF * 2 * k);
-    g.restore();
-    g.strokeStyle = 'rgba(168,255,184,0.6)';
-    g.lineWidth = 1.5;
-    g.beginPath();
-    g.arc(cx, cy, RADAR_R, 0, 7);
-    g.moveTo(cx, cy - 6); g.lineTo(cx + 4, cy + 5); g.lineTo(cx - 4, cy + 5); g.closePath();
-    g.stroke();
-    g.lineWidth = 2;
-  }
-
-  /** dx, dz = world offset from the player. */
-  radarBlip(dx: number, dz: number, friend: boolean, missile = false): void {
-    const k = RADAR_R / RADAR_RANGE;
-    const c = Math.cos(this.radarHeading), s = Math.sin(this.radarHeading);
-    let x = (dx * c - dz * s) * k, y = (dx * s + dz * c) * k;
-    const d = Math.hypot(x, y);
-    if (d > RADAR_R - 3) { if (missile) return; x *= (RADAR_R - 3) / d; y *= (RADAR_R - 3) / d; }
-    const g = this.g;
-    g.fillStyle = missile ? '#ffffff' : friend ? FRIEND : ENEMY;
-    g.fillRect(16 + RADAR_R + x - (missile ? 1 : 2.5), 16 + RADAR_R + y - (missile ? 1 : 2.5), missile ? 2 : 5, missile ? 2 : 5);
-  }
-
-  /** A military site on the radar: a larger hollow square, struck through once destroyed. */
-  radarSite(dx: number, dz: number, friend: boolean, alive: boolean): void {
-    const k = RADAR_R / RADAR_RANGE;
-    const c = Math.cos(this.radarHeading), s = Math.sin(this.radarHeading);
-    const x = 16 + RADAR_R + (dx * c - dz * s) * k, y = 16 + RADAR_R + (dx * s + dz * c) * k;
-    if (Math.hypot(x - 16 - RADAR_R, y - 16 - RADAR_R) > RADAR_R - 6) return;
-    const g = this.g;
-    g.strokeStyle = !alive ? 'rgba(160,170,180,0.7)' : friend ? FRIEND : '#ffb347';
-    g.lineWidth = 1.5;
-    g.strokeRect(x - 4, y - 4, 8, 8);
-    if (!alive) { g.beginPath(); g.moveTo(x - 4, y - 4); g.lineTo(x + 4, y + 4); g.stroke(); }
-    g.lineWidth = 2;
-  }
-
-  /** Ground target on the radar (hollow square). */
-  radarGround(dx: number, dz: number, friend: boolean): void {
-    const k = RADAR_R / RADAR_RANGE;
-    const c = Math.cos(this.radarHeading), s = Math.sin(this.radarHeading);
-    const x = (dx * c - dz * s) * k, y = (dx * s + dz * c) * k;
-    if (Math.hypot(x, y) > RADAR_R - 4) return;
-    const g = this.g;
-    g.strokeStyle = friend ? FRIEND : '#ffb347';
-    g.lineWidth = 1;
-    g.strokeRect(16 + RADAR_R + x - 2, 16 + RADAR_R + y - 2, 4, 4);
-    g.lineWidth = 2;
   }
 
   end(dt: number): void {

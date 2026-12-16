@@ -96,7 +96,7 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn'): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap'): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
@@ -108,6 +108,7 @@ export class Menu {
     check('set-invert', 'invertY');
     check('set-autolevel', 'autoLevel');
     this.setCamera = seg('set-camera', String(this.s.camera), (v) => { this.s.camera = Number(v); saveSettings(this.s); });
+    check('set-minimap', 'minimap');
     check('set-fps', 'showFps');
 
     this.root.addEventListener('click', (e) => {

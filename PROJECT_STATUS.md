@@ -12,6 +12,9 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - **Ground assault.** 18 sites and 228 destructible targets (2 airbases, 4 camps, 3 towns, 3 industrial complexes, 6 outposts), 13 structure types, damaged and wrecked states, shared site-completion bonus, rebuild timers, no rewards from friendly sites or Practice Mode.
 - **Audio.** Master, sound-effects and engine volumes plus an engine on/off switch; a single engine voice for the whole session.
 
+### Batch 1
+- **Minimap** (done). Heading-up disc with terrain, runways, sites by type (camp triangle, town square, industry diamond, airbase circle, outpost dot; blue friendly, red enemy, amber neutral, grey when destroyed), aircraft arrowheads, missiles and a north marker. `M` cycles three zoom levels (1.5, 3.2, 6.5 km); Settings can hide it. Terrain is painted once into a 176 px bitmap. Tests: 4 unit tests; browser check at 1366×650 shows no measurable frame cost.
+
 ### Earlier
 - Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
 - Core game: 3 aircraft, Team Deathmatch and Free-for-All, Quick Play, server browser, private rooms, invite links, Practice Mode (offline).
@@ -23,7 +26,7 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - Performance (software-rendered headless Chrome): 60 FPS, 48 to 68 draw calls, 44k to 56k triangles on Low, 145k on High. Build: 185 KB gzipped JavaScript, 0.7 MB total.
 
 ## Remaining (Batch 1, in order)
-1. Minimap
+1. ~~Minimap~~ done
 2. Kill streaks
 3. Aircraft damage effects
 4. Daily missions

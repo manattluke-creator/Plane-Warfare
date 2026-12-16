@@ -30,6 +30,7 @@ Keyboard flight is the default and needs no mouse. Every key can be changed in *
 | Select next enemy | `T` |
 | Level the aircraft | `X` |
 | Camera: chase, cockpit, bomb sight | `C` |
+| Minimap zoom | `M` |
 | Air brake | left `Shift` |
 | Reload guns | `R` |
 | Scoreboard | hold `Tab` |

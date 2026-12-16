@@ -22,6 +22,7 @@ export const ACTIONS = [
   ['target', 'Next target', 'KeyT'],
   ['level', 'Level the aircraft', 'KeyX'],
   ['camera', 'Change camera', 'KeyC'],
+  ['mapZoom', 'Minimap zoom', 'KeyM'],
   ['brake', 'Air brake', 'ShiftLeft'],
   ['reload', 'Reload guns', 'KeyR'],
   ['scoreboard', 'Scoreboard (hold)', 'Tab'],
@@ -59,6 +60,9 @@ export interface Settings {
   engineVol: number;
   /** Rounds fired while the crosshair is inside the green lead box are guided onto the target. */
   aimAssist: boolean;
+  /** HUD minimap, and its zoom level (index into MAP_ZOOMS). */
+  minimap: boolean;
+  mapZoom: number;
   showFps: boolean;
   /** Index into CAMERAS. */
   camera: number;
@@ -68,7 +72,7 @@ export interface Settings {
 const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
   v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), autoLevel: true, sensitivity: 1, invertY: false,
-  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, showFps: true, camera: 0, quickMode: 'any',
+  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any',
 };
 
 export function loadSettings(): Settings {

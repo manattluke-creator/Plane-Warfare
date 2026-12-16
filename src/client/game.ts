@@ -91,6 +91,7 @@ export class Game {
     this.sfx.setLevels(s.sfxVol, s.engineOn, s.engineVol);
     if (!this.input.wantLock) this.input.unlock();
     document.body.classList.toggle('pointer-steer', s.control === 'pointer');
+    document.body.classList.toggle('no-map', !s.minimap);
     this.sfx.setVolume(s.volume);
     this.stats.hidden = !s.showFps;
     this.resize();
