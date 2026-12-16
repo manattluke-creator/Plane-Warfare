@@ -32,7 +32,7 @@ export class Game {
   onPause: (() => void) | null = null;
 
   /** Latest measurements, also read by automated tests. */
-  readonly perf = { fps: 0, draws: 0, tris: 0, scale: 1, frameMs: 0, worstMs: 0 };
+  readonly perf = { fps: 0, draws: 0, tris: 0, scale: 1, frameMs: 0, worstMs: 0, cpuMs: 0 };
   private detected: QualityLevel;
   private fog = new Fog(SKY_HORIZON, 1000, 5000);
   private link: Link | null = null;
@@ -41,7 +41,7 @@ export class Game {
   private showT = 0;
   private stats = $('stats');
   private last = performance.now();
-  private frames = 0; private statT = 0; private worst = 0;
+  private frames = 0; private statT = 0; private worst = 0; private cpu = 0;
   // Auto quality: resolution scale that follows the measured frame rate.
   private scale = 1; private slow = 0; private fast = 0; private probe = 0; private probeFps = 0; private holdUntil = 0;
 
@@ -170,6 +170,7 @@ export class Game {
     this.world.update(this.camera.position, this.session?.focus() ?? null);
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
+    this.cpu += performance.now() - now;
     this.measure(raw);
   };
 
@@ -197,13 +198,14 @@ export class Game {
     p.fps = Math.round(this.frames / this.statT);
     p.frameMs = Number(((this.statT / this.frames) * 1000).toFixed(1));
     p.worstMs = Math.round(this.worst);
+    p.cpuMs = Number((this.cpu / this.frames).toFixed(2));
     p.draws = info.calls; p.tris = info.triangles; p.scale = this.scale;
     if (this.settings.showFps) {
       const ping = this.session && this.link?.online ? ` · ${Math.round(this.link.rtt)} ms` : '';
       this.stats.textContent = `${p.fps} FPS · ${p.draws} draws · ${(p.tris / 1000).toFixed(1)}k tris · ${this.quality.level}${ping}`;
     }
     if (this.settings.quality === 'auto' && !document.hidden) this.autoScale(p.fps);
-    this.frames = 0; this.statT = 0; this.worst = 0;
+    this.frames = 0; this.statT = 0; this.worst = 0; this.cpu = 0;
   }
 
   /**

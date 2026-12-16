@@ -17,6 +17,7 @@ function harness(mode: GameMode, drones?: number) {
     if (typeof msg === 'string') {
       const m = JSON.parse(msg);
       if (m.t === 'ev' && pid === listener) events.push(...m.e);
+      if (m.t === 'match') lastMatch = m;
     } else {
       const s = decodeSnapshot(msg);
       assert.ok(s, 'snapshot decodes');
@@ -24,6 +25,7 @@ function harness(mode: GameMode, drones?: number) {
     }
   });
   let listener = -1;
+  let lastMatch: { teamScores: [number, number] } | null = null;
   const seq = new Map<number, number>();
   const input = (p: Player, o: Partial<InputPacket> = {}): void => {
     const n = (seq.get(p.id) ?? 0) + 1;
@@ -40,7 +42,7 @@ function harness(mode: GameMode, drones?: number) {
     if (listener < 0) listener = p.id;
     return p;
   };
-  return { room, events, snaps, input, run, join };
+  return { room, events, snaps, input, run, join, match: () => lastMatch };
 }
 
 /** Puts `b` dead ahead of `a` (or behind, for negative distances), both flying north at the same speed. */
@@ -216,6 +218,7 @@ test('combat: no friendly fire in Team Deathmatch', () => {
   h.run(3, () => { h.input(a, { buttons: BTN_FIRE }); h.input(b); h.input(c); });
   assert.ok(!b.alive);
   assert.deepEqual(h.room.teamScores, [1, 0]);
+  assert.deepEqual(h.match()?.teamScores, [1, 0], 'clients are told the new team score');
 });
 
 test('missiles: need a server-verified lock to guide, and can be fired blind', () => {

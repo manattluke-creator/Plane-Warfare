@@ -14,7 +14,7 @@ button, input { font: inherit; color: inherit; }
 #menu { position: fixed; inset: 0; z-index: 4; display: flex; gap: 2rem; padding: 4vh 4vw;
   background: linear-gradient(90deg, rgb(8 16 24 / 0.78) 0, rgb(8 16 24 / 0.45) 26rem, rgb(8 16 24 / 0) 44rem); overflow-y: auto; }
 #menu.paused { background: rgb(8 16 24 / 0.66); }
-.menu-col { width: 21rem; flex: none; display: flex; flex-direction: column; gap: 0.7rem; }
+.menu-col { width: 21rem; flex: none; display: flex; flex-direction: column; gap: 0.7rem; padding-bottom: 2.1rem; }
 .logo { font-size: 3.1rem; line-height: 0.92; font-weight: 900; font-style: italic; letter-spacing: 0.03em; display: flex; flex-direction: column;
   background: linear-gradient(100deg, #fff 0 40%, #ffd27a 50%, #fff 60% 100%); background-size: 250% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent; animation: sheen 5s linear infinite;

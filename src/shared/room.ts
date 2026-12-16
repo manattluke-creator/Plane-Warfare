@@ -436,7 +436,7 @@ export class GameRoom {
     const killer = killerId >= 0 && killerId !== v.id ? this.players.get(killerId) : undefined;
     if (killer) {
       killer.kills++; killer.score += 100;
-      if (this.mode === 'tdm' && killer.team >= 0) this.teamScores[killer.team]++;
+      if (this.mode === 'tdm' && killer.team >= 0) { this.teamScores[killer.team]++; this.matchDirty = true; }
     } else v.score = Math.max(0, v.score - 25);
     const assists: number[] = [];
     for (const [id, rec] of v.dmgBy) {

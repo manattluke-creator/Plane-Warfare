@@ -26,6 +26,7 @@ export class Menu {
   private s: Settings;
   private root = $('menu');
   private link: WsLink | null = null;
+  private connecting = false;
   private op = 0;
   private createMode = 'tdm';
   private createVis = 'private';
@@ -107,7 +108,7 @@ export class Menu {
   // ---- visibility -------------------------------------------------------------------------
 
   showMain(message?: string): void {
-    if (this.link && !this.link.open) { this.link.close(); this.link = null; }
+    if (this.link && !this.link.open && !this.connecting) { this.link.close(); this.link = null; }
     this.root.hidden = false;
     this.root.classList.remove('paused');
     $('nav-main').hidden = false;
@@ -198,20 +199,25 @@ export class Menu {
   private async lobby(): Promise<WsLink> {
     const url = serverUrl();
     if (!url) throw new Error('Online play has not been set up yet. Practice Mode works offline.');
-    if (!this.link || !this.link.open) {
-      const link = new WsLink(url);
+    let link = this.link;
+    if (!link || !link.open) {
+      link = new WsLink(url);
       this.link = link;
+      this.connecting = true;
       try {
-        await link.connect((m) => { if (this.link === link) this.busy(m); });
+        const l = link;
+        await l.connect((m) => { if (this.link === l) this.busy(m); });
       } catch {
         link.close();
         if (this.link === link) this.link = null;
         throw new Error('Could not reach the multiplayer server. Check your connection and try again. Practice Mode works offline.');
+      } finally {
+        this.connecting = false;
       }
     }
-    const hello = await this.link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft }, 'hello');
+    const hello = await link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft }, 'hello');
     if (hello.t === 'hello' && hello.v !== PROTOCOL_VERSION) throw new Error('This page is out of date. Please reload it.');
-    return this.link;
+    return link;
   }
 
   /** Runs a lobby request behind a "please wait" dialog; resolves null if it failed or was cancelled. */
@@ -232,7 +238,7 @@ export class Menu {
 
   private async enter(label: string, msg: Record<string, unknown>): Promise<void> {
     const w = await this.online(label, msg, 'welcome');
-    if (w?.t !== 'welcome' || !this.link) return;
+    if (w?.t !== 'welcome' || !this.link?.open) return;
     this.hide();
     this.game.start(this.link, w);
   }
