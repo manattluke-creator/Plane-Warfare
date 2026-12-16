@@ -122,6 +122,17 @@ export class Minimap {
     if (!alive) { g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke(); }
   }
 
+  /** An airfield that will repair and re-arm the player: a green cross. */
+  supply(dx: number, dz: number): void {
+    this.at(dx, dz, 6);
+    const g = this.g, { x, y } = this.p;
+    g.strokeStyle = 'rgba(0,0,0,0.7)'; g.lineWidth = 4.5;
+    g.beginPath(); g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke();
+    g.strokeStyle = '#7dffa6'; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(x - 4, y); g.lineTo(x + 4, y); g.moveTo(x, y - 4); g.lineTo(x, y + 4); g.stroke();
+    g.lineWidth = 1.5;
+  }
+
   /** One standing structure of a nearby site. */
   ground(dx: number, dz: number, friend: boolean): void {
     if (this.at(dx, dz, 3)) return;

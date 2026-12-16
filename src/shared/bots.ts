@@ -9,8 +9,8 @@
  */
 import { Vector3 } from 'three';
 import { steerToward } from './flight.ts';
-import { GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type GroundTarget } from './map.ts';
-import { BTN_BOMB, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET } from './protocol.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type Airfield, type GroundTarget } from './map.ts';
+import { BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET, SUPPLY_FULL } from './protocol.ts';
 import type { Player } from './room.ts';
 import * as W from './weapons.ts';
 
@@ -18,7 +18,7 @@ import * as W from './weapons.ts';
 export const BOT_FILL = 6;
 export const BOT_NAMES = ['Falcon', 'Viper', 'Kestrel', 'Raven', 'Cobra', 'Osprey', 'Hornet', 'Lynx', 'Merlin', 'Jackal', 'Heron', 'Badger'];
 
-const PATROL = 0, ATTACK = 1, BOMB = 2, EVADE = 3, EGRESS = 4;
+const PATROL = 0, ATTACK = 1, BOMB = 2, EVADE = 3, EGRESS = 4, RESUPPLY = 5;
 
 export interface BotState {
   /** 0.3 (novice) to 0.85 (veteran). */
@@ -34,6 +34,8 @@ export interface BotState {
   seenMissile: number; flareSeen: number; ex: number; ey: number; ez: number;
   wx: number; wy: number; wz: number; waypointUntil: number;
   clear: number; clearAt: number;
+  /** Resupply run: airfield index, which end to come in from (+1 = from the south end, flying north), 0 = heading for the gate / 1 = on the run, and when to consider another. */
+  field: number; approach: number; stage: number; supplyAt: number;
 }
 
 export function newBot(rng: () => number): BotState {
@@ -42,6 +44,7 @@ export function newBot(rng: () => number): BotState {
     mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1,
     errX: 0, errY: 0, errAt: 0, burstUntil: 0, restUntil: 0, missileAt: 4000 + rng() * 6000, lockSince: 0,
     seenMissile: -1, flareSeen: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
+    field: -1, approach: 1, stage: 0, supplyAt: 15_000 + rng() * 20_000,
   };
 }
 
@@ -54,6 +57,8 @@ export interface BotWorld {
   isEnemy(a: Player, b: Player): boolean;
   /** True when ground target `i` is standing and `p` is allowed to attack it. */
   canBomb(p: Player, i: number): boolean;
+  /** True when `p` may repair and re-arm at airfield `a`. */
+  canSupply(p: Player, a: Airfield): boolean;
 }
 
 const FWD = new Vector3(0, 0, -1), RIGHT = new Vector3(1, 0, 0), UPV = new Vector3(0, 1, 0);
@@ -114,6 +119,24 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
     return;
   }
   if ((b.mode === EVADE || b.mode === EGRESS) && now < b.modeUntil) return;
+  // Badly damaged, or out of missiles and flares: go home for repairs, unless a fight is right here.
+  if (b.mode === RESUPPLY) {
+    if (p.supply === SUPPLY_FULL || now > b.modeUntil) { b.mode = EGRESS; b.modeUntil = now + 4000; b.supplyAt = now + 45_000; return; }
+    if (!pickEnemy(w, p, 450)) return;
+    b.supplyAt = now + 20_000;
+  } else if (now >= b.supplyAt && (p.hp < p.def.hp * 0.45 || (p.missiles === 0 && p.flares === 0)) && !pickEnemy(w, p, 1100)) {
+    let best = -1, bd = 1e9;
+    for (let i = 0; i < AIRFIELDS.length; i++) {
+      const a = AIRFIELDS[i], d = Math.hypot(a.x - pos.x, a.z - pos.z);
+      if (d < bd && w.canSupply(p, a)) { bd = d; best = i; }
+    }
+    if (best >= 0) {
+      b.mode = RESUPPLY; b.field = best; b.stage = 0; b.modeUntil = now + 90_000; b.targetId = NO_TARGET;
+      b.approach = pos.z > AIRFIELDS[best].z ? 1 : -1;
+      return;
+    }
+    b.supplyAt = now + 30_000;
+  }
   const enemy = pickEnemy(w, p, b.bomber && p.bombs > 0 ? 900 : 2300 + 700 * b.skill);
   if (enemy) {
     if (b.mode !== ATTACK || b.targetId !== enemy.id) b.lockSince = 0;
@@ -147,7 +170,7 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
     decide(w, p, b);
   }
   fwd.copy(FWD).applyQuaternion(s.quat);
-  let fire = false, bomb = false, pressed = 0, throttle = 0.85;
+  let fire = false, bomb = false, brake = false, pressed = 0, throttle = 0.85, floor = 320;
   p.wantTarget = NO_TARGET;
 
   // Countermeasures: one decision per incoming missile, taken when it is close enough for a flare to work.
@@ -215,6 +238,25 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
       throttle = 0.8;
     }
   }
+  if (b.mode === RESUPPLY) {
+    const a = AIRFIELDS[b.field];
+    // Come in over the near end of the runway, then fly its length low and slowly.
+    const gateZ = a.z + b.approach * (a.length / 2 + 480), endZ = a.z - b.approach * (a.length / 2 + 220);
+    const dGate = Math.hypot(a.x - pos.x, gateZ - pos.z);
+    if (b.stage === 0 && dGate < 380) b.stage = 1;
+    if (b.stage === 0) {
+      aim.set(a.x - pos.x, a.elev + 170 - pos.y, gateZ - pos.z).normalize();
+      throttle = dGate > 1600 ? 0.9 : 0.4;
+      if (dGate < 900) floor = 60;
+    } else {
+      const sp = s.vel.length();
+      aim.set((a.x - pos.x) * 1.4, Math.max(-110, Math.min(110, a.elev + 95 - pos.y)), -b.approach * 420).normalize();
+      throttle = sp > 104 ? 0.05 : sp < 84 ? 0.75 : 0.4;
+      brake = sp > 112;
+      floor = 45;
+      if ((pos.z - endZ) * b.approach < 0) { b.mode = EGRESS; b.modeUntil = now + 4000; b.supplyAt = now + (p.supply === SUPPLY_FULL ? 45_000 : 12_000); }
+    }
+  }
   if (b.mode === EVADE) {
     aim.set(b.ex, b.ey, b.ez).normalize();
     throttle = 1;
@@ -233,7 +275,7 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
     for (const t of [1.5, 3, 5]) ground = Math.max(ground, terrainHeight(pos.x + s.vel.x * t, pos.z + s.vel.z * t));
     b.clear = pos.y - ground;
   }
-  if (b.clear < 320) { aim.y = Math.max(aim.y, b.clear < 150 ? 0.95 : 0.6); aim.normalize(); fire = false; }
+  if (b.clear < floor) { aim.y = Math.max(aim.y, b.clear < floor * 0.47 ? 0.95 : 0.6); aim.normalize(); fire = false; }
   if (pos.y > 2400) { aim.y = Math.min(aim.y, -0.3); aim.normalize(); }
   if (Math.abs(pos.x) > MAP_HALF - 700 || Math.abs(pos.z) > MAP_HALF - 700) aim.lerp(tmp.set(-pos.x, 0, -pos.z).normalize(), 0.7).normalize();
 
@@ -241,6 +283,6 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
   // Less skilled pilots are gentler on the controls, so they turn wider.
   const hands = 0.78 + 0.22 * b.skill;
   p.input.pitch *= hands; p.input.roll *= hands; p.input.throttle = throttle;
-  p.buttons = (fire ? BTN_FIRE : 0) | (bomb ? BTN_BOMB : 0);
+  p.buttons = (fire ? BTN_FIRE : 0) | (bomb ? BTN_BOMB : 0) | (brake ? BTN_BRAKE : 0);
   return pressed;
 }

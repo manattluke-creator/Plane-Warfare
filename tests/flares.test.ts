@@ -128,7 +128,7 @@ test('flares: AI pilots release them at incoming missiles, veterans far more rel
     prey.bot!.skill = skill;
     const priv = h.room as unknown as { missiles: unknown[] };
     let used = 0;
-    for (let trial = 0; trial < 30; trial++) {
+    for (let trial = 0; trial < 120; trial++) {
       prey.state.pos.set(0, 2200, 0); prey.state.quat.identity(); prey.state.vel.set(0, 0, -150); prey.hp = prey.def.hp; prey.flares = W.FLARES; prey.flareCd = 0;
       for (const o of h.room.players.values()) if (o.bot && o !== prey) { o.state.pos.set(-4000, 2500, -4000 + o.id * 300); o.state.vel.set(0, 0, -150); o.state.quat.identity(); }
       me.state.pos.set(4000, 2500, 4000); me.state.quat.identity(); me.state.vel.set(0, 0, -150);
@@ -140,8 +140,8 @@ test('flares: AI pilots release them at incoming missiles, veterans far more rel
     return used;
   };
   const vet = count(0.85, 'VET01'), novice = count(0.3, 'NOV01');
-  assert.ok(vet >= 18, `veterans usually flare (${vet}/30)`);
-  assert.ok(novice <= 20 && novice < vet, `novices often forget (${novice}/30 against ${vet}/30)`);
+  assert.ok(vet >= 72, `veterans usually flare (${vet}/120)`);
+  assert.ok(novice <= 66 && novice < vet - 15, `novices often forget (${novice}/120 against ${vet}/120)`);
 });
 
 test('flares: drawn from a fixed pool on the client and always burn out', () => {

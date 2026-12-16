@@ -4,7 +4,7 @@
  */
 import { Quaternion, Vector3 } from 'three';
 import type { AircraftDef } from './aircraft.ts';
-import { MAP_CEILING } from './map.ts';
+import { AIRFIELDS, MAP_CEILING, type Airfield } from './map.ts';
 import { clamp } from './math.ts';
 
 export const GRAVITY = 9.81;
@@ -99,6 +99,50 @@ export function stepFlight(s: FlightState, inp: FlightInput, def: AircraftDef, d
   s.vel.y -= GRAVITY * clamp(1 - speed / (def.minSpeed * 1.2), 0, 1) * dt;
 
   s.pos.addScaledVector(s.vel, dt);
+}
+
+/** Height of the aircraft's centre above the runway when it stands on its wheels. */
+export const GEAR_HEIGHT = 3;
+/** Sink rate (m/s) above which a touchdown is a crash. */
+export const TOUCHDOWN_SINK = 14;
+
+/** The runway (with a strip of grass either side) under this point, or null. */
+export function runwayAt(x: number, z: number): Airfield | null {
+  for (const a of AIRFIELDS) if (Math.abs(x - a.x) < a.width / 2 + 25 && Math.abs(z - a.z) < a.length / 2 + 30) return a;
+  return null;
+}
+
+const level = new Quaternion();
+const upv = new Vector3();
+const Y = new Vector3(0, 1, 0);
+
+/**
+ * Landing gear. Call after stepFlight: an aircraft that meets a runway gently, the right way up,
+ * rolls along it instead of crashing, settles level, and slows to a stop with the throttle closed.
+ * Returns true while the aircraft is on its wheels. Deterministic, like the flight step.
+ */
+export function runwayRoll(s: FlightState, dt: number): boolean {
+  const a = runwayAt(s.pos.x, s.pos.z);
+  if (!a) return false;
+  const floor = a.elev + GEAR_HEIGHT;
+  if (s.pos.y > floor || s.vel.y < -TOUCHDOWN_SINK) return false;
+  if (upv.copy(Y).applyQuaternion(s.quat).y < 0.8) return false;
+  s.pos.y = floor;
+  if (s.vel.y < 0) s.vel.y = 0;
+  // Settle onto the wheels: wings level, nose on the horizon (firmly if it points into the ground).
+  fwd.set(0, 0, -1).applyQuaternion(s.quat);
+  const nose = fwd.y;
+  fwd.y = 0;
+  if (fwd.lengthSq() > 1e-6) {
+    level.setFromAxisAngle(Y, Math.atan2(-fwd.x, -fwd.z));
+    s.quat.slerp(level, clamp((nose < 0 ? 15 : 1.2) * dt, 0, 1));
+  }
+  // Wheel brakes once the throttle is closed.
+  if (s.throttle < 0.2) {
+    const v = Math.hypot(s.vel.x, s.vel.z);
+    if (v > 0) { const k = Math.max(0, v - 14 * dt) / v; s.vel.x *= k; s.vel.z *= k; }
+  }
+  return true;
 }
 
 const inv = new Quaternion();

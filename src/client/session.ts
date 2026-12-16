@@ -6,16 +6,18 @@
  */
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
-import { copyFlightState, createFlightState, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
+import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
-import { GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
+  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED,
+  SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
 import { DT } from '../shared/room.ts';
 import * as W from '../shared/weapons.ts';
+import * as S from '../shared/supply.ts';
 import { keyboardControls, type KeyCommand } from './flyByWire.ts';
 import type { Game } from './game.ts';
 import type { Incoming, Link } from './net.ts';
@@ -92,6 +94,8 @@ export class Session {
   // Camera.
   private camQ = new Quaternion(); private shake = 0; private orbit = 0; private deathPos = new Vector3(0, 800, 0); private respawnAt = 0;
   private boardShown = false; private rosterDirty = true; private disposed = false;
+  // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
+  private supplyWas = 0; private supplyNear = -1; private supplyDist = 0;
 
   constructor(game: Game, link: Link, welcome: Extract<ServerMessage, { t: 'welcome' }>) {
     this.game = game;
@@ -115,6 +119,16 @@ export class Session {
 
   inviteCode(): string { return this.code; }
   setAircraft(id: number): void { this.link.sendJson({ t: 'aircraft', id }); }
+  /** Bit i set when airfield i will repair and re-arm this pilot. */
+  supplyMask(): number {
+    const team = this.roster.get(this.myId)?.[2] ?? -1, mode = this.match?.mode ?? 'ffa';
+    let mask = 0;
+    AIRFIELDS.forEach((a, i) => { if (S.fieldOpen(mode, team, a)) mask |= 1 << i; });
+    return mask;
+  }
+  /** 0..1 flash for the zone markers while the ground crew is working. */
+  supplyPulse(): number { return this.alive && this.own?.supply === SUPPLY_ACTIVE ? 0.5 + 0.5 * Math.sin(performance.now() / 160) : 0; }
+
   /** Position the world should treat as "the player" (boundary curtains), or null while dead. */
   focus(): Vector3 | null { return this.alive ? this.pos : null; }
 
@@ -246,7 +260,7 @@ export class Session {
     this.own = o;
     const f = o.f, t = this.scratch, def = this.def;
     t.pos.set(f[0], f[1], f[2]); t.quat.set(f[3], f[4], f[5], f[6]); t.vel.set(f[7], f[8], f[9]); t.ang.set(f[10], f[11], f[12]); t.throttle = f[13];
-    for (const p of this.pending) stepFlight(t, p.inp, def, DT);
+    for (const p of this.pending) { stepFlight(t, p.inp, def, DT); runwayRoll(t, DT); }
     if (!this.alive) {
       // Just spawned: adopt the server state outright and point the controls where the nose points.
       this.alive = true;
@@ -495,6 +509,7 @@ export class Session {
     const def = this.def;
     copyFlightState(this.prev, this.pred);
     stepFlight(this.pred, fi, def, DT);
+    runwayRoll(this.pred, DT);
 
     // Show our own gunfire immediately; the server decides what it actually hits.
     const own = this.own;
@@ -749,6 +764,11 @@ export class Session {
         hud.groundMarker(vb, named ? `${TARGET_KINDS[t.type].name} ${range(d)}` : '', this.targetHp[t.id] / 100, friend);
       }
       if (this.impactOk) hud.impact(this.impact);
+      // The nearest field that will take this aircraft, once there is something to fix or reload.
+      if (this.supplyNear >= 0 && this.supplyDist > 250 && this.wantsSupply() > 0) {
+        const a = AIRFIELDS[this.supplyNear];
+        hud.supplyMarker(vb.set(a.x, a.elev + 30, a.z), this.supplyDist, this.wantsSupply() > 1);
+      }
 
       for (const v of this.planes.values()) {
         if (!v.shown || v.id === this.myId) continue;
@@ -782,6 +802,7 @@ export class Session {
           map.site(s.x - this.pos.x, s.z - this.pos.z, s.kind, this.friendlySite(s) ? 'friend' : teams && s.team >= 0 ? 'enemy' : 'neutral', this.siteAlive[s.id] > 0);
         }
         if (zoom === 0) for (const t of this.near) map.ground(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
+        if (this.wantsSupply() > 0) { const mask = this.supplyMask(); AIRFIELDS.forEach((a, i) => { if (mask & (1 << i)) map.supply(a.x - this.pos.x, a.z - this.pos.z); }); }
         for (const v of this.planes.values()) {
           if (v.shown && v.id !== this.myId) map.plane(v.pos.x - this.pos.x, v.pos.z - this.pos.z, v.vel.x, v.vel.z, this.isFriend(v.id), v.id === this.targetSel);
         }
@@ -790,6 +811,36 @@ export class Session {
       }
     }
     hud.end(dt);
+  }
+
+  private onWheels(): boolean {
+    const a = runwayAt(this.pos.x, this.pos.z);
+    return !!a && this.pos.y <= a.elev + GEAR_HEIGHT + 0.4;
+  }
+
+  /** 0 = nothing needed, 1 = something to top up, 2 = urgent (badly damaged or out of missiles and flares). */
+  private wantsSupply(): number {
+    const o = this.own, def = this.def;
+    if (!o || !this.alive) return 0;
+    if (o.hp < def.hp * 0.45 || (o.missiles === 0 && o.flares === 0)) return 2;
+    return o.hp < def.hp * 0.9 || o.missiles < def.missiles || o.flares < W.FLARES || (def.bombs > 0 && o.bombs === 0) ? 1 : 0;
+  }
+
+  /** The resupply panel: what the ground crew is doing, or why it is not. */
+  private supplyStatus(): { line: string; frac: number; on: boolean } {
+    const o = this.own, def = this.def, k = this.game.settings.keys;
+    if (!o || !this.alive || !o.supply) return { line: '', frac: -1, on: false };
+    const parts = [o.hp / def.hp, o.reload > 0 ? 1 - o.reload : o.ammo / def.gun.ammo, def.missiles ? o.missiles / def.missiles : 1, def.bombs ? o.bombs / def.bombs : 1, o.flares / W.FLARES];
+    const frac = parts.reduce((a, b) => a + Math.min(1, b), 0) / parts.length;
+    switch (o.supply) {
+      case SUPPLY_ACTIVE:
+        return { line: `RESUPPLYING ${Math.round(frac * 100)}%  ·  hull ${Math.round((100 * o.hp) / def.hp)}%  ·  missiles ${o.missiles}/${def.missiles}  ·  bombs ${o.bombs}/${def.bombs}  ·  flares ${o.flares}/${W.FLARES}`, frac, on: true };
+      case SUPPLY_FAST: return { line: `RESUPPLY ZONE  ·  TOO FAST: slow below ${Math.round(S.SUPPLY_SPEED * 3.6)} km/h (${keyName(k.throttleDown)} throttle down, ${keyName(k.brake)} air brake)`, frac, on: false };
+      case SUPPLY_HIGH: return { line: `RESUPPLY ZONE BELOW  ·  descend to under ${Math.round(AIRFIELDS[Math.max(0, this.supplyNear)].elev + S.SUPPLY_ALT)} m and slow down`, frac, on: false };
+      case SUPPLY_COMBAT: return { line: 'RESUPPLY PAUSED  ·  no service while you are firing or being hit', frac, on: false };
+      case SUPPLY_FULL: return { line: 'FULLY REPAIRED AND RE-ARMED', frac: -1, on: true };
+    }
+    return { line: '', frac: -1, on: false };
   }
 
   private resultTitle(): string {
@@ -823,6 +874,23 @@ export class Session {
     const hurt = this.alive ? W.damageStage((this.own?.hp ?? 0) / def.hp) : 0;
     if (hurt >= 3 && !missileWarn && (this.alarmT -= dt) <= 0) { this.alarmT = 1.5; g.sfx.alarm(); }
 
+    // Resupply: find the nearest field that serves this pilot, and announce the moment the work is finished.
+    const sup = this.alive ? this.own?.supply ?? 0 : 0;
+    if (sup === SUPPLY_FULL && this.supplyWas === SUPPLY_ACTIVE) { g.hud.center('RESUPPLY COMPLETE', 'Repaired and re-armed', 2200); g.sfx.lockOn(); }
+    this.supplyWas = sup;
+    this.supplyNear = -1;
+    if (this.alive) {
+      const mask = this.supplyMask();
+      let best = 1e9;
+      AIRFIELDS.forEach((a, i) => {
+        if (!(mask & (1 << i))) return;
+        const d = Math.max(Math.abs(a.x - this.pos.x) - S.SUPPLY_HALF_WIDTH, Math.abs(a.z - this.pos.z) - a.length / 2 - S.SUPPLY_OVERRUN, 0);
+        if (d < best) { best = d; this.supplyNear = i; }
+      });
+      this.supplyDist = best;
+    }
+    const supply = this.supplyStatus();
+
     const me = this.roster.get(this.myId);
     const serverNow = performance.now() + this.offset;
     const practice = m?.mode === 'practice';
@@ -846,11 +914,12 @@ export class Session {
       shield: this.alive && ((this.planes.get(this.myId)?.flags ?? 0) & PF_PROTECTED) !== 0,
       oobLeft: outside ? Math.max(0, OOB_LIMIT - this.oob) : -1,
       respawnIn: this.alive || m?.phase === 'ended' ? 0 : (this.respawnAt - performance.now()) / 1000,
-      missileWarn, damage: hurt, stall: this.alive && speed < def.minSpeed * 1.15,
+      missileWarn, damage: hurt, stall: this.alive && speed < def.minSpeed * 1.15 && !this.onWheels(),
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
       flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(g.settings.keys.flare),
+      supplyLine: supply.line, supplyFrac: supply.frac, supplyOn: supply.on,
       target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,
     }, dt);
     g.hud.setHint(g.input.enabled && g.input.wantLock && !g.input.locked ? 'Click to take control of your aircraft' : '');

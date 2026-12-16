@@ -11,6 +11,7 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AIRFIELDS, ISLANDS, MAP_CEILING, MAP_HALF, inSite, noise2, terrainHeight, type Airfield, type Island } from '../../shared/map.ts';
 import { clamp, mulberry32 } from '../../shared/math.ts';
+import { SUPPLY_HALF_WIDTH, SUPPLY_OVERRUN } from '../../shared/supply.ts';
 import type { QualityPreset } from '../settings.ts';
 import { TEAM_BLUE, TEAM_NONE, TEAM_RED, prep } from './models.ts';
 
@@ -147,8 +148,30 @@ function scatter(
   return mesh;
 }
 
+/**
+ * The resupply zone of one airfield as a single mesh: a painted outline on the ground and a row of
+ * tall marker gates to fly between. One draw call, shown only to pilots the field will serve.
+ */
+function supplyGeometry(a: Airfield): BufferGeometry {
+  const g: BufferGeometry[] = [];
+  const hw = SUPPLY_HALF_WIDTH, hl = a.length / 2 + SUPPLY_OVERRUN, c = 0xffffff;
+  const box = (w: number, h: number, d: number, x: number, y: number, z: number): void => { g.push(prep(new BoxGeometry(w, h, d), c, [a.x + x, a.elev + y, a.z + z])); };
+  for (const sx of [-1, 1]) box(4, 0.5, hl * 2, sx * hw, 1, 0);
+  for (const sz of [-1, 1]) box(hw * 2, 0.5, 4, 0, 1, sz * hl);
+  const gates = Math.max(3, Math.round((hl * 2) / 330));
+  for (let i = 0; i <= gates; i++) {
+    const z = -hl + (i / gates) * hl * 2;
+    for (const sx of [-1, 1]) { box(3, 46, 3, sx * hw, 23, z); box(16, 5, 3, sx * (hw - 8), 46, z); }
+  }
+  // A cross on each end: the usual sign for repairs.
+  for (const sz of [-1, 1]) { box(34, 0.5, 9, 0, 1, sz * (hl - 40)); box(9, 0.5, 34, 0, 1, sz * (hl - 40)); }
+  return mergeGeometries(g)!;
+}
+
 export class World {
   readonly group = new Group();
+  private supply: Mesh[] = [];
+  private supplyMat = new MeshBasicMaterial({ color: 0x66ff9a, transparent: true, opacity: 0.55, depthWrite: false, fog: false });
   private sky: Mesh;
   private sun: Mesh;
   private walls: { mesh: Mesh; mat: MeshBasicMaterial; axis: 'x' | 'z'; at: number }[] = [];
@@ -172,6 +195,12 @@ export class World {
       if (trees) this.group.add(trees);
     }
     for (const a of AIRFIELDS) this.group.add(new Mesh(airfieldGeometry(a), land));
+    for (const a of AIRFIELDS) {
+      const zone = new Mesh(supplyGeometry(a), this.supplyMat);
+      zone.visible = false;
+      this.supply.push(zone);
+      this.group.add(zone);
+    }
     this.group.add(new Mesh(oceanGeometry(q.level === 'low' ? 56 : 96), land));
     // A plain apron of deep water out to the horizon.
     const far = new Mesh(new PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), new MeshLambertMaterial({ color: 0x1c5a86 }));
@@ -224,7 +253,10 @@ export class World {
     }
   }
 
-  update(camera: Vector3, player: Vector3 | null): void {
+  /** `open` has bit i set when airfield i will resupply the player; `pulse` (0..1) brightens the markers while it is doing so. */
+  update(camera: Vector3, player: Vector3 | null, open = 0, pulse = 0): void {
+    for (let i = 0; i < this.supply.length; i++) this.supply[i].visible = (open & (1 << i)) !== 0;
+    this.supplyMat.opacity = 0.42 + 0.4 * pulse;
     this.sky.position.copy(camera);
     this.sun.position.copy(camera).addScaledVector(SUN_DIR, this.radius * 0.9);
     this.sun.lookAt(camera);

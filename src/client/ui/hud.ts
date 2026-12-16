@@ -28,6 +28,8 @@ export interface HudStatus {
   missiles: number; bombs: number; bombMax: number; bombRegen: number;
   /** Flares left, release cooldown remaining (0..1) and the key that releases one. */
   flares: number; flareCd: number; flareKey: string;
+  /** Airfield resupply: message ('' hides the panel), overall progress 0..1 (-1 = no bar) and whether it is under way. */
+  supplyLine: string; supplyFrac: number; supplyOn: boolean;
   /** One-line description of the selected target, or ''. */
   target: string;
   /** Key reminder shown along the bottom, or ''. */
@@ -39,6 +41,7 @@ export interface HudStatus {
 }
 
 const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', HUDC = '#a8ffb8';
+const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent: HTMLElement, text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -63,7 +66,7 @@ export class Hud {
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
-  private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
+  private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private supplyEl: HTMLElement; private supplyText: HTMLElement; private supplyBar: HTMLElement; private toasts: HTMLElement;
   readonly map: Minimap;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
@@ -100,6 +103,10 @@ export class Hud {
     this.streakRow.classList.add('hud-streak');
     this.targetEl = el('div', 'hud-target', root);
     this.toasts = el('div', 'hud-toasts', root);
+    this.supplyEl = el('div', 'hud-supply', root);
+    this.supplyText = el('div', '', this.supplyEl);
+    this.supplyBar = el('div', 'hud-fill', el('div', 'hud-bar', this.supplyEl));
+    this.supplyEl.hidden = true;
     this.help = el('div', 'hud-help', root);
     this.board = el('div', 'hud-board', root);
     this.board.hidden = true;
@@ -280,6 +287,19 @@ export class Hud {
     if (!friend) { this.bar(x, y + 11, 54, 5, frac, color); this.label(frac > 0 ? `${Math.round(frac * 100)}%` : 'DESTROYED', x, y + 30, color); }
   }
 
+  /** The nearest airfield that will repair and re-arm the pilot. */
+  supplyMarker(p: Vector3, dist: number, urgent: boolean): void {
+    if (!this.project(p) || this.sx < 60 || this.sx > this.w - 60 || this.sy < 40 || this.sy > this.h - 40) return;
+    const g = this.g, x = this.sx, y = this.sy, color = '#7dffa6';
+    g.strokeStyle = color;
+    g.lineWidth = urgent ? 3 : 2;
+    g.beginPath();
+    g.moveTo(x - 7, y); g.lineTo(x + 7, y); g.moveTo(x, y - 7); g.lineTo(x, y + 7);
+    g.stroke();
+    g.lineWidth = 2;
+    this.label(`RESUPPLY  ${dist < 1000 ? `${Math.round(dist / 10) * 10}m` : `${(dist / 1000).toFixed(1)}km`}`, x, y - 14, color, urgent);
+  }
+
   /** Pixels per radian at the centre of the view, for drawing things of a given angular size. */
   focal(): number { return this.h / 2 / Math.tan((this.camera.fov * Math.PI) / 360); }
 
@@ -413,6 +433,13 @@ export class Hud {
     this.coinEl.textContent = `+${s.coins}`;
     this.streakRow.hidden = s.streak < 2;
     if (s.streak >= 2) this.streakEl.textContent = `×${s.streak}${streakRank(s.streak) ? ` ${streakRank(s.streak)!.name.toUpperCase()}` : ''}`;
+    this.supplyEl.hidden = !s.supplyLine;
+    if (s.supplyLine) {
+      this.supplyText.textContent = s.supplyLine;
+      this.supplyEl.classList.toggle('on', s.supplyOn);
+      this.supplyBar.parentElement!.hidden = s.supplyFrac < 0;
+      this.supplyBar.style.width = `${Math.round(clamp01(s.supplyFrac) * 100)}%`;
+    }
     this.targetEl.textContent = s.target;
     this.targetEl.hidden = !s.target;
     this.help.textContent = s.help;

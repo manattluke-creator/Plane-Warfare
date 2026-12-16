@@ -186,7 +186,7 @@ export class Game {
       if (!this.paused || this.link?.online) this.session.update(dt);
     } else this.flyShowcase(dt);
     this.fx.update(dt);
-    this.world.update(this.camera.position, this.session?.focus() ?? null);
+    this.world.update(this.camera.position, this.session?.focus() ?? null, this.session?.supplyMask() ?? 0, this.session?.supplyPulse() ?? 0);
     if ((this.cullT -= dt) <= 0) { this.cullT = 0.5; this.targets.cull(this.camera.position, this.quality.viewDist); }
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();

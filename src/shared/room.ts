@@ -4,19 +4,21 @@
  */
 import { Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from './aircraft.ts';
-import { createFlightState, steerToward, stepFlight, type FlightInput } from './flight.ts';
+import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
-  GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, spawnPoints, terrainHeight,
+  AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, spawnPoints, terrainHeight,
   type GroundTarget, type SpawnPoint,
 } from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
 import {
   BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
+  SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, SUPPLY_NONE,
   decodeInput, encodeBody, encodeSnapshot,
   type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
   type RewardReason, type RoomInfo, type RosterRow, type Weapon,
 } from './protocol.ts';
 import * as W from './weapons.ts';
+import * as S from './supply.ts';
 import { BOT_FILL, BOT_NAMES, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
 import { SKINS, equippedSkin, type SkinState } from './skins.ts';
 
@@ -81,6 +83,8 @@ export class Player {
   upgrades: Record<string, number[]> | null = null;
   missiles = 0; bombs = 0; bombRegen = 0; bombCd = 0; wantTarget = NO_TARGET;
   flares = 0; flareCd = 0;
+  /** Airfield resupply: state code shown to the pilot, loading timer, fractional rounds, and when the pilot was last hit or last used a weapon. */
+  supply = SUPPLY_NONE; supT = 0; ammoAcc = 0; hurtAt = -1e9; shotAt = -1e9; landed = false;
   /** Ticks with real control input this match. Used to keep idle players from earning or being farmed. */
   activeTicks = 0;
   killsOn = new Map<number, number>(); needTargets = true;
@@ -249,6 +253,7 @@ export class GameRoom {
       time: 0, players: this.players, missiles: this.missiles, rng: this.rng,
       isEnemy: (a, b) => this.isEnemy(a, b),
       canBomb: (p, i) => this.targets[i].alive && this.canHitTarget(p.team, GROUND_TARGETS[i]),
+      canSupply: (p, a) => S.fieldOpen(this.mode, p.team, a),
     });
     w.time = this.time;
     return w;
@@ -352,6 +357,7 @@ export class GameRoom {
     const def = p.def;
     p.input.brake = (buttons & BTN_BRAKE) !== 0;
     stepFlight(p.state, p.input, def, DT);
+    p.landed = runwayRoll(p.state, DT);
     const live = this.phase !== 'ended';
     p.gunCd -= DT;
     if (live && (buttons & BTN_FIRE) !== 0 && p.ammo > 0 && p.reloadLeft <= 0) {
@@ -359,7 +365,7 @@ export class GameRoom {
       const seek = p.gunCd <= 0 && (buttons & BTN_ASSIST) !== 0 ? this.assistTarget(p) : null;
       while (p.gunCd <= 0 && p.ammo > 0) { this.fireBullet(p, def, seek ? seek.id : -1); p.gunCd += interval; p.ammo--; }
       p.firing = true;
-      p.protectUntil = 0;
+      p.protectUntil = 0; p.shotAt = this.time;
       if (p.ammo <= 0) p.reloadLeft = def.gun.reload;
     } else if (p.gunCd < 0) p.gunCd = 0;
     if ((pressed & BTN_RELOAD) !== 0 && p.reloadLeft <= 0 && p.ammo < def.gun.ammo) p.reloadLeft = def.gun.reload;
@@ -436,7 +442,7 @@ export class GameRoom {
       for (const f of this.flares) if (f.owner === t.id && m.target >= 0) this.tryDecoy(m, f, W.FLARE_PRE);
     }
     p.pylons[slot] = def.missileReload;
-    p.protectUntil = 0;
+    p.protectUntil = 0; p.shotAt = this.time;
     this.events.push({ k: 'launch', id: p.id, x: pos.x, y: pos.y, z: pos.z });
   }
 
@@ -446,7 +452,7 @@ export class GameRoom {
     this.bombId = (this.bombId % 60000) + 1;
     this.bombs.push({ id: this.bombId, owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
     if (p.bombs === def.bombs) p.bombRegen = def.bombReload;
-    p.bombs--; p.bombCd = W.BOMB_CD; p.protectUntil = 0;
+    p.bombs--; p.bombCd = W.BOMB_CD; p.protectUntil = 0; p.shotAt = this.time;
     this.events.push({ k: 'bomb', id: this.bombId, o: p.id, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
   }
 
@@ -503,9 +509,44 @@ export class GameRoom {
       const outside = Math.abs(s.x) > MAP_HALF || Math.abs(s.z) > MAP_HALF || s.y > MAP_CEILING + 300;
       p.oob = outside ? p.oob + DT : 0;
       if (p.oob > OOB_LIMIT || Math.abs(s.x) > HARD_LIMIT || Math.abs(s.z) > HARD_LIMIT) { this.kill(p, -1, 'boundary'); continue; }
-      if (!p.drone || p.bot) this.trackLock(p);
+      if (!p.drone || p.bot) { this.trackLock(p); this.resupply(p); }
       const i = this.tickN % HISTORY;
       p.hist[i * 3] = s.x; p.hist[i * 3 + 1] = s.y; p.hist[i * 3 + 2] = s.z; p.histTick[i] = this.tickN;
+    }
+  }
+
+  /**
+   * Repairs and re-arms an aircraft flying low and slowly along (or standing on) a runway open to it.
+   * Nothing here protects the aircraft: it can be shot the whole time, service stops for a while
+   * whenever it is hit or uses a weapon, and nothing is ever raised above the aircraft's own limits.
+   */
+  private resupply(p: Player): void {
+    const pos = p.state.pos, def = p.def;
+    const a = this.phase === 'ended' ? null : S.supplyField(pos.x, pos.z);
+    if (!a || pos.y - a.elev > S.SUPPLY_NOTICE_ALT || !S.fieldOpen(this.mode, p.team, a)) { p.supply = SUPPLY_NONE; return; }
+    const full = p.hp >= def.hp && p.ammo >= def.gun.ammo && p.reloadLeft <= 0 && p.missiles >= def.missiles && p.bombs >= def.bombs && p.flares >= W.FLARES;
+    const high = pos.y - a.elev > S.SUPPLY_ALT, hot = this.time - p.hurtAt < S.SUPPLY_QUIET_MS || this.time - p.shotAt < S.SUPPLY_FIRE_MS;
+    const fast = p.state.vel.length() > S.SUPPLY_SPEED;
+    // Nothing needed: say so only to a pilot who is actually in the pattern, not to one racing past.
+    if (full) { p.supply = high || hot || fast ? SUPPLY_NONE : SUPPLY_FULL; return; }
+    if (high) { p.supply = SUPPLY_HIGH; return; }
+    if (hot) { p.supply = SUPPLY_COMBAT; return; }
+    if (fast) { p.supply = SUPPLY_FAST; return; }
+    p.supply = SUPPLY_ACTIVE;
+    const k = (p.landed && pos.y <= a.elev + GEAR_HEIGHT + 0.5 ? S.SUPPLY_LANDED : 1) * DT;
+    p.hp = Math.min(def.hp, p.hp + def.hp * S.SUPPLY_HULL * k);
+    if (p.reloadLeft > 0) p.reloadLeft = Math.max(0.001, p.reloadLeft - 2 * k);
+    else if (p.ammo < def.gun.ammo) {
+      p.ammoAcc += def.gun.ammo * S.SUPPLY_AMMO * k;
+      const n = Math.floor(p.ammoAcc);
+      p.ammoAcc -= n;
+      p.ammo = Math.min(def.gun.ammo, p.ammo + n);
+    }
+    if ((p.supT += k) >= S.SUPPLY_ITEM) {
+      p.supT = 0;
+      if (p.missiles < def.missiles) p.missiles++;
+      if (p.bombs < def.bombs) p.bombs++;
+      if (p.flares < W.FLARES) p.flares++;
     }
   }
 
@@ -546,6 +587,7 @@ export class GameRoom {
     p.pylons = def.pylons.map(() => 0);
     p.missiles = def.missiles; p.bombs = def.bombs; p.bombRegen = def.bombReload; p.bombCd = 0;
     p.flares = W.FLARES; p.flareCd = 0;
+    p.supply = SUPPLY_NONE; p.supT = 0; p.ammoAcc = 0; p.hurtAt = p.shotAt = -1e9; p.landed = false;
     p.protectUntil = this.time + W.SPAWN_PROTECT_MS;
     p.oob = 0; p.lockId = -1; p.lockTime = 0; p.starve = 0;
     p.dmgBy.clear(); p.lastHitBy = -1;
@@ -765,9 +807,12 @@ export class GameRoom {
       const ss = this.sites[site.id];
       if (site.aa.length === 0 || (ss.cd -= DT) > 0) continue;
       ss.cd = W.AA_INTERVAL;
+      const field = S.SITE_FIELD[site.id];
       let near: Player | null = null, nd = W.AA_RANGE;
       for (const p of this.players.values()) {
         if (!p.alive || this.time < p.protectUntil || (site.team >= 0 && p.team === site.team)) continue;
+        // A field that would service this pilot fires only if the pilot has just been using weapons.
+        if (field >= 0 && this.time - p.shotAt > S.SUPPLY_TRUCE_MS && S.fieldOpen(this.mode, p.team, AIRFIELDS[field])) continue;
         const c = p.state.pos, reach = W.AA_RANGE + site.r;
         if (Math.abs(c.x - site.x) > reach || Math.abs(c.z - site.z) > reach) continue;
         for (const id of site.aa) {
@@ -801,6 +846,7 @@ export class GameRoom {
     if (!t.alive || this.time < t.protectUntil || this.phase === 'ended') return;
     t.hp -= dmg;
     if (from >= 0 && from !== t.id) {
+      t.hurtAt = this.time;
       const rec = t.dmgBy.get(from);
       if (rec) { rec.dmg += dmg; rec.t = this.time; } else t.dmgBy.set(from, { dmg, t: this.time });
       t.lastHitBy = from; t.lastHitAt = this.time;
@@ -1014,7 +1060,7 @@ export class GameRoom {
         pos: p.state.pos, quat: p.state.quat, vel: p.state.vel, ang: p.state.ang, throttle: p.state.throttle,
         hp: p.hp, ammo: p.ammo, reload: p.reloadLeft / def.gun.reload, pylons: p.pylons.map((c) => c / def.missileReload),
         missiles: p.missiles, bombs: p.bombs, bombRegen: p.bombs < def.bombs ? p.bombRegen / def.bombReload : 0,
-        flares: p.flares, flareCd: p.flareCd / W.FLARE_CD, supply: 0,
+        flares: p.flares, flareCd: p.flareCd / W.FLARE_CD, supply: p.supply,
       } : null;
       this.send(p.id, encodeSnapshot(this.time, this.tickN, p.lastSeq, own, body));
     }
