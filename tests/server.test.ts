@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
 import test, { after, before } from 'node:test';
 import { Quaternion, Vector3 } from 'three';
 import { aircraftDef } from '../src/shared/aircraft.ts';
@@ -331,4 +332,61 @@ test('progression: anonymous signed profile, upgrade purchases, persistence acro
   await replay.connect();
   assert.deepEqual([replay.profile!.coins, replay.profile!.up.skylance?.[0]], [200 - upgradeCost(0), 1], 'an older save cannot roll progress back');
   replay.close();
+});
+
+test('optional profile store: the newest save is kept in the database and survives a server restart', { timeout: 30_000 }, async () => {
+  // Stand-in for the Upstash Redis REST API: POST a JSON command array, get { result }.
+  const data = new Map<string, string>();
+  let calls = 0, unauthorised = 0;
+  const db = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (req.headers.authorization !== 'Bearer test-db-token') { unauthorised++; res.writeHead(401).end('{}'); return; }
+      calls++;
+      const [cmd, key, value] = JSON.parse(body) as string[];
+      if (cmd === 'SET') data.set(key, value);
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result: cmd === 'GET' ? data.get(key) ?? null : 'OK' }));
+    });
+  });
+  await new Promise<void>((ok) => db.listen(0, '127.0.0.1', ok));
+  const dbUrl = `http://127.0.0.1:${(db.address() as { port: number }).port}`;
+  const port = PORT + 1;
+  const start = async (): Promise<ChildProcess> => {
+    const p = spawn(process.execPath, ['server/index.ts'], {
+      env: { ...process.env, PORT: String(port), PROFILE_SECRET: 'test-only-secret', UPSTASH_REDIS_REST_URL: dbUrl, UPSTASH_REDIS_REST_TOKEN: 'test-db-token' }, stdio: 'ignore',
+    });
+    for (let i = 0; i < 50; i++) {
+      try { const h = await (await fetch(`http://127.0.0.1:${port}/health`)).json() as { store: boolean }; assert.equal(h.store, true); return p; } catch { await sleep(100); }
+    }
+    throw new Error('second server did not start');
+  };
+  const talk = async (save: string, buy: boolean): Promise<ProfileMessage[]> => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`), seen: ProfileMessage[] = [];
+    ws.onmessage = (e) => { const m = JSON.parse(String(e.data)) as ServerMessage; if (m.t === 'profile') seen.push(m); };
+    await new Promise<void>((ok) => { ws.onopen = () => ok(); });
+    ws.send(JSON.stringify({ t: 'hello', name: 'Keeper', aircraft: 0, save }));
+    await sleep(400);
+    if (buy) { ws.send(JSON.stringify({ t: 'buy', a: 0, cat: 4 })); await sleep(500); }
+    ws.close();
+    await sleep(200);
+    return seen;
+  };
+  let second = await start();
+  try {
+    const first = await talk('', true);
+    const fresh = first[0].save, bought = first.at(-1)!;
+    assert.deepEqual([first[0].coins, bought.coins, bought.up.skylance?.[4]], [200, 200 - upgradeCost(0), 1]);
+    assert.equal(data.size, 1, 'the purchase was written to the database');
+    assert.ok([...data.values()][0] === bought.save, 'what is stored is the signed save itself');
+    // Restart: the server's memory is gone. The player returns with the save from before the purchase.
+    second.kill();
+    await sleep(300);
+    second = await start();
+    const back = await talk(fresh, false);
+    const last = back.at(-1)!;
+    assert.deepEqual([last.coins, last.up.skylance?.[4]], [200 - upgradeCost(0), 1], 'the stored copy wins over an older browser save');
+    assert.equal(unauthorised, 0);
+    assert.ok(calls >= 3);
+  } finally { second.kill(); db.close(); }
 });

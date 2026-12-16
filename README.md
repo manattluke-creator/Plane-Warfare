@@ -7,25 +7,42 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 - Five low-poly fighters with different speed, agility, armour and weapons
 - Online Team Deathmatch and Free-for-All for up to 12 players per room: Quick Play, a server browser, and private rooms with a 5-letter code or invite link
 - Practice Mode against clearly labelled training drones, which works without the multiplayer server
-- Machine guns, lock-on missiles, assists, scoreboards, respawns with spawn protection
+- Keyboard-only flying by default (no mouse or trackpad needed), with rebindable keys; mouse flight is optional
+- Machine guns, homing missiles you can out-turn, bombs, and destructible ground targets defended by anti-aircraft guns
+- Coins for kills, assists, ground targets and finished matches; five-level upgrades for each aircraft in the Hangar
+- Progress is saved without any account or sign-up
+- Assists, scoreboards, respawns with spawn protection
 - Low / Medium / High / Auto graphics; Auto picks a light preset on weak or unknown hardware
 
 ## Controls
 
-| Action | Keys |
+Keyboard flight is the default and needs no mouse. Every key can be changed in **Controls**.
+
+| Action | Key |
 | --- | --- |
-| Steer | Mouse (the aircraft flies toward the aim circle) |
-| Throttle | `W` / `S` or mouse wheel |
-| Air brake | `X` |
-| Fine control | Arrow keys (pitch, roll), `A` / `D` (rudder), `Q` / `E` (roll) |
-| Guns | Left mouse button or `Space` |
-| Missile (needs a lock for guidance) | Right mouse button or `F` |
-| Reload | `R` |
-| Chase / cockpit camera | `C` |
+| Climb / dive | `W` / `S` |
+| Turn left / right (banks by itself, levels out when released) | `A` / `D` |
+| Roll left / right | `Q` / `E` |
+| Throttle up / down | `↑` / `↓` |
+| Machine guns | `Space` |
+| Homing missile (hold the target near the nose until LOCK) | `F` |
+| Drop bomb | `B` |
+| Select next enemy | `T` |
+| Level the aircraft | `X` |
+| Camera: chase, cockpit, bomb sight | `C` |
+| Air brake | left `Shift` |
+| Reload guns | `R` |
 | Scoreboard | hold `Tab` |
 | Pause menu | `Esc` |
 
-Mouse sensitivity, invert-Y, a direct "virtual joystick" control mode, field of view and volume are in Settings.
+The aircraft holds the nose angle you leave it at and levels its wings when no turn key is held (this can be switched off). **Settings** also has two mouse modes (aim with the mouse, or a virtual stick), control sensitivity, invert pitch, field of view and volume. In the mouse modes, left click fires and right click launches a missile.
+
+## Coins, upgrades and saved progress
+
+- Coins are earned only in live online matches: enemy aircraft 50, assist 20, ground targets 30 to 60 (plus 15 for bombing them), finishing a match 40, winning 60. Practice Mode, warm-up and the results screen pay nothing.
+- The server decides every reward. Shooting team-mates, hitting your own base, farming an idle or repeatedly killed player, and sitting idle through a match pay little or nothing.
+- Each aircraft has nine upgrade categories with five levels (150, 250, 400, 600, 900 coins). A fully upgraded aircraft is roughly 6% faster, 10% more agile and 20% tougher, so skill still decides fights.
+- No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new pilot unless the optional database below is set up.
 
 ## How it works
 
@@ -35,7 +52,7 @@ Mouse sensitivity, invert-Y, a direct "virtual joystick" control mode, field of 
 | Shared simulation | `src/shared` | Flight model, weapons, map and room logic used by both sides |
 | Multiplayer server | `server/index.ts`, hosted on Render | Authoritative WebSocket server: validates movement and combat, lag compensation, reconnects |
 
-The repository contains no secrets. The server address in `src/client/net.ts` is public by design.
+The repository contains no secrets. The server address in `src/client/net.ts` is public by design, and the key that signs saved progress lives only in the server's environment (`PROFILE_SECRET`).
 
 ## Development
 
@@ -71,3 +88,15 @@ Things to know about the Free plan:
 - It includes 750 instance hours per month, enough for one always-on service.
 - `ALLOWED_ORIGINS` in `render.yaml` limits game connections to pages served from `https://manattluke-creator.github.io`. Change it there if the site moves.
 - Later pushes to `main` redeploy the server automatically.
+- `PROFILE_SECRET` signs saved progress. The blueprint lets Render generate it. If it is ever changed or removed, existing saves stop being accepted and players start over; without it the health page shows `"persist":false`.
+
+### Optional: a free database as a second copy of every profile
+
+Saved progress already survives server restarts, because the signed save lives in the player's browser and nothing is written to Render's temporary disk. A database adds one thing: the server keeps the newest save for every pilot, so an out-of-date browser save is brought back up to date. The server supports a free [Upstash Redis](https://upstash.com) database (no payment details required):
+
+1. Create an account at https://console.upstash.com and create one **Redis** database on the Free plan.
+2. On the database page, copy the **REST URL** and the **REST token**.
+3. In the Render dashboard open `plane-warfare-server` → **Environment** and add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` with those two values. Save; Render redeploys.
+4. `https://plane-warfare-server.onrender.com/health` then shows `"store":true`.
+
+Render's own free databases are not suitable for this: free Postgres is deleted 30 days after creation and free Key Value is in-memory only.

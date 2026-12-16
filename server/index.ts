@@ -85,6 +85,48 @@ function loadProfile(save: unknown): Profile {
   return p;
 }
 
+// ---- optional durable copy of every profile --------------------------------------------------
+// The signed save in the player's browser already carries progress across server restarts. When a
+// free Upstash Redis database is configured (two environment variables, see README), the server also
+// keeps the newest save per player there, so a cleared or rolled-back browser save is brought back
+// up to date. Nothing is written to Render's disk, which is wiped on every restart.
+const KV_URL = (process.env.UPSTASH_REDIS_REST_URL ?? '').replace(/\/+$/, ''), KV_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN ?? '';
+const STORE = PERSIST && /^https?:\/\//.test(KV_URL) && KV_TOKEN.length > 0;
+const unsaved = new Set<Profile>();
+
+async function kv(cmd: string[]): Promise<unknown> {
+  const r = await fetch(KV_URL, {
+    method: 'POST', headers: { Authorization: `Bearer ${KV_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(cmd), signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok) throw new Error(`profile store answered ${r.status}`);
+  return ((await r.json()) as { result?: unknown }).result;
+}
+
+function storeSoon(p: Profile): void { if (STORE) unsaved.add(p); }
+
+async function flushStore(): Promise<void> {
+  const batch = [...unsaved];
+  unsaved.clear();
+  for (const p of batch) {
+    try { await kv(['SET', `pw:profile:${p.id}`, signProfile(p)]); } catch { unsaved.add(p); /* retried on the next flush */ }
+  }
+}
+
+/** Brings a returning player's profile up to the stored copy when that one is newer. */
+async function syncFromStore(c: Client): Promise<void> {
+  const p = c.profile;
+  if (!STORE || !p) return;
+  try {
+    const kept = readSave(await kv(['GET', `pw:profile:${p.id}`]));
+    if (!kept || kept.id !== p.id || kept.n <= p.n || c.profile !== p) return;
+    p.n = kept.n; p.coins = kept.coins; p.stats = kept.stats;
+    for (const k of Object.keys(p.up)) delete p.up[k]; // same object: a room may already hold it
+    Object.assign(p.up, kept.up);
+    sendProfile(c);
+  } catch { /* the store is a backup; the signed save still works without it */ }
+}
+
 function sendProfile(c: Client): void {
   const p = c.profile;
   if (!p) return;
@@ -103,6 +145,7 @@ function reward(c: Client | undefined, coins: number, why: RewardReason): void {
   const stat = STAT[why];
   if (stat) p.stats[stat]++;
   c.dirty = true;
+  storeSoon(p);
 }
 
 function buy(c: Client, aircraft: unknown, cat: unknown): void {
@@ -114,6 +157,8 @@ function buy(c: Client, aircraft: unknown, cat: unknown): void {
   if (p.coins < cost) { send(c, { t: 'error', msg: 'Not enough coins for that upgrade.' }); return; }
   p.coins -= cost; levels[i]++; p.n++;
   sendProfile(c);
+  storeSoon(p);
+  void flushStore();
 }
 
 const clients = new Set<Client>();
@@ -216,6 +261,7 @@ function onText(c: Client, text: string): void {
       send(c, { t: 'hello', v: PROTOCOL_VERSION });
       c.profile = loadProfile(m.save);
       sendProfile(c);
+      void syncFromStore(c);
       break;
     case 'list':
       send(c, { t: 'rooms', rooms: [...rooms.values()].filter((r) => r.isPublic).map((r) => r.info()) });
@@ -275,7 +321,7 @@ const http = createServer((req, res) => {
     let players = 0;
     for (const r of rooms.values()) players += r.humanCount();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, game: 'plane-warfare', v: PROTOCOL_VERSION, rooms: rooms.size, players, persist: PERSIST }));
+    res.end(JSON.stringify({ ok: true, game: 'plane-warfare', v: PROTOCOL_VERSION, rooms: rooms.size, players, persist: PERSIST, store: STORE }));
   } else {
     res.writeHead(404);
     res.end();
@@ -294,7 +340,7 @@ wss.on('connection', (ws) => {
   ws.on('message', (data, isBinary) => onMessage(c, data, isBinary));
   ws.on('pong', () => { c.alive = true; });
   ws.on('error', () => ws.terminate());
-  ws.on('close', () => { leaveRoom(c, true); clients.delete(c); });
+  ws.on('close', () => { leaveRoom(c, true); clients.delete(c); void flushStore(); });
 });
 
 // Fixed-rate simulation: catch up after a stall, but never spiral.
@@ -311,6 +357,7 @@ setInterval(() => {
 }, 5);
 
 setInterval(() => { for (const c of clients) { c.msgs = 0; if (c.dirty) sendProfile(c); } }, 1000);
+setInterval(() => void flushStore(), 15_000);
 
 setInterval(() => {
   const now = Date.now();

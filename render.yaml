@@ -18,3 +18,8 @@ services:
       # Only pages served from the game's website may open game connections.
       - key: ALLOWED_ORIGINS
         value: https://manattluke-creator.github.io
+      # Signs players' saved progress (coins and upgrades). Render generates a random value; it is never in the repository.
+      - key: PROFILE_SECRET
+        generateValue: true
+      # Optional: a free Upstash Redis database as a second copy of every profile (see README).
+      # Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN in the Render dashboard, never here.
