@@ -84,6 +84,39 @@ test('AI pilots: team games stay even as people come and go', () => {
   assert.ok(w.bots().length > 0);
 });
 
+test('AI pilots: make up the numbers when the people in a team game are lopsided, and newcomers join the side that is behind', () => {
+  const w = world('tdm', true, 'UNEVN');
+  const humans: Player[] = [];
+  const count = (t: number, f: (p: Player) => boolean): number => [...w.room.players.values()].filter((p) => p.team === t && f(p)).length;
+  const fly = (s = 1.2): void => w.run(s, () => humans.forEach((p) => w.input(p)));
+  for (let n = 1; n <= 8; n++) { humans.push(w.join(`P${n}`)); fly(); }
+  assert.equal(w.bots().length, 0, 'eight people, four a side, need no AI');
+  // Three of one side leave: 4 v 1.
+  for (const p of humans.filter((h) => h.team === 1).slice(0, 3)) { w.room.removePlayer(p.id); humans.splice(humans.indexOf(p), 1); }
+  fly(2.5);
+  assert.equal(count(0, (p) => !p.drone), 4); assert.equal(count(1, (p) => !p.drone), 1);
+  assert.equal(w.bots().length, 3, 'three AI pilots fill the gap');
+  assert.ok(w.bots().every((b) => b.team === 1), 'all on the short side');
+  assert.equal(count(0, () => true), count(1, () => true));
+  // A newcomer joins the side with fewer people and takes an AI pilot's place.
+  const late = w.join('Late'); humans.push(late); fly(2.5);
+  assert.equal(late.team, 1);
+  assert.equal(w.bots().length, 2);
+  assert.equal(count(0, () => true), 4); assert.equal(count(1, () => true), 4);
+  // With equal numbers of people, the next person joins the side that is losing.
+  for (const p of humans.filter((h) => h.team === 0).slice(0, 2)) { w.room.removePlayer(p.id); humans.splice(humans.indexOf(p), 1); }
+  fly(2.5);
+  assert.deepEqual([count(0, (p) => !p.drone), count(1, (p) => !p.drone)], [2, 2]);
+  w.room.teamScores[0] = 9; w.room.teamScores[1] = 3;
+  assert.equal(w.join('Behind').team, 1, 'joins the trailing side');
+  // A parked (disconnected) slot does not make its side look full.
+  const t = world('tdm', true, 'PARKD');
+  const a = t.join('A'), b = t.join('B');
+  assert.notEqual(a.team, b.team);
+  t.room.disconnect(a.id);
+  assert.equal(t.join('C').team, a.team, 'takes the place of the pilot who dropped');
+});
+
 test('AI pilots: fly, fight, launch missiles, bomb, and stay inside the map without hitting the ground', { timeout: 120_000 }, () => {
   const w = world('ffa', true, 'FIGHT');
   const me = w.join('Human');

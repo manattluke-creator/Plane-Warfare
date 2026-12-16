@@ -32,6 +32,8 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 interface Client {
   ws: WebSocket; name: string; aircraft: number;
+  /** The callsign the browser asked for; `name` is the one actually flown under. */
+  asked: string;
   room: GameRoom | null; pid: number;
   msgs: number; alive: boolean;
   profile: Profile | null; dirty: boolean;
@@ -144,6 +146,7 @@ function sendProfile(c: Client): void {
   send(c, {
     t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: p.acct ? '' : signProfile(p), persist: PERSIST,
     missions: missionsView(p.m, Date.now()), skins: p.k, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
+    call: !p.acct && accounts?.taken(c.asked) ? guestCall(c.asked) : undefined,
   });
 }
 
@@ -297,6 +300,16 @@ function flushAccounts(): Promise<void> {
   return writes;
 }
 
+/**
+ * The callsign a guest flies under. A registered pilot's username belongs to that pilot: it is the
+ * name on the leaderboards, so a guest who asks for it gets a marked variant instead. Usernames
+ * cannot contain a hyphen, so the variant is never somebody else's.
+ */
+function guestCall(name: string): string {
+  if (!accounts?.taken(name)) return name;
+  return name.length <= 10 ? `${name}-guest` : `${name.slice(0, 14)}-G`;
+}
+
 /** The one in-memory profile of an account, read from the database the first time it is needed. */
 function accountProfile(s: Session): Promise<Profile | null> {
   const have = live.get(s.id);
@@ -331,6 +344,7 @@ async function identify(c: Client, tok: unknown, save: unknown): Promise<void> {
     send(c, { t: 'acct', state });
   }
   c.profile = loadProfile(save);
+  c.name = guestCall(c.asked);
   sendProfile(c);
   void syncFromStore(c);
 }
@@ -558,6 +572,7 @@ function leaveRoom(c: Client, keepSlot: boolean): void {
 function joinRoom(c: Client, room: GameRoom): void {
   if (c.room === room) return;
   leaveRoom(c, false);
+  if (!c.profile?.acct) c.name = guestCall(c.name);
   const p = room.addPlayer(c.name, c.aircraft);
   if (!p) { send(c, { t: 'error', msg: 'That room is full.' }); return; }
   p.token = randomBytes(12).toString('base64url');
@@ -602,7 +617,7 @@ function onText(c: Client, text: string): void {
 async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
   switch (m.t) {
     case 'hello':
-      if (!c.room) c.name = sanitizeName(m.name);
+      if (!c.room) c.name = c.asked = sanitizeName(m.name);
       c.aircraft = AIRCRAFT[Number(m.aircraft)] ? Number(m.aircraft) : 0;
       send(c, { t: 'hello', v: PROTOCOL_VERSION });
       await identify(c, m.tok, m.save);
@@ -683,7 +698,7 @@ const wss = new WebSocketServer({
 
 wss.on('connection', (ws) => {
   if (clients.size >= MAX_CLIENTS) { ws.close(1013, 'Server full'); return; }
-  const c: Client = { ws, name: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, profile: null, dirty: false, queue: Promise.resolve(), gone: false };
+  const c: Client = { ws, name: 'Pilot', asked: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, profile: null, dirty: false, queue: Promise.resolve(), gone: false };
   clients.add(c);
   ws.on('message', (data, isBinary) => onMessage(c, data, isBinary));
   ws.on('pong', () => { c.alive = true; });

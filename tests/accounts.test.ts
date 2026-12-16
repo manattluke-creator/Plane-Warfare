@@ -141,6 +141,18 @@ test('account management: password change, new recovery code and deletion all ne
   await assert.rejects(acc.login(ip(), 'Manager', 'yet-another-1'), refused(401));
 });
 
+test('registered usernames are known to the server, whatever the capitals, and freed when the account is deleted', async () => {
+  assert.equal(acc.taken('Reserved_1'), false);
+  const r = await acc.register(ip(), 'Reserved_1', PW, null, null, fresh());
+  assert.ok(acc.taken('Reserved_1') && acc.taken('reserved_1') && acc.taken('RESERVED_1'));
+  assert.equal(acc.taken('Reserved_1-guest'), false);
+  const restarted = new Accounts(sql);
+  await restarted.init();
+  assert.ok(restarted.taken('reserved_1'), 'read from the database when the server starts');
+  await acc.remove(r.token, PW);
+  assert.equal(acc.taken('Reserved_1'), false);
+});
+
 test('a pilot keeps at most ten signed-in devices', async () => {
   const r = await acc.register(ip(), 'ManyDevices', PW, null, null, fresh());
   const tokens = [r.token];

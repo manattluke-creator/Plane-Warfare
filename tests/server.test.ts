@@ -574,6 +574,36 @@ test('accounts: a guest registers and the verified progress moves in once; forge
   d.close(); e.close();
 });
 
+test('callsigns: an account flies under its username, and a guest cannot borrow a registered pilot\'s name', { timeout: 30_000 }, async () => {
+  const reg = await api('register', { username: 'RealOwner', password: PW });
+  assert.equal(reg.status, 200);
+  // The owner types some other callsign: signed in, the username is what everyone sees.
+  const owner = new Bot('Something Else'); owner.tok = String(reg.token);
+  await owner.connect();
+  assert.equal(owner.profile!.acct?.name, 'RealOwner'); assert.equal(owner.profile!.call, undefined);
+  const room = await owner.enter({ t: 'create', name: 'Names', mode: 'ffa', pub: false, bots: false });
+  // A guest asking for that name (in any capitals) plays on, under a marked variant, and is told so.
+  const copy = new Bot('realowner'); await copy.connect();
+  assert.equal(copy.profile!.call, 'realowner-guest'); assert.equal(copy.profile!.acct, undefined);
+  await copy.enter({ t: 'join', code: room.code });
+  // A guest with a free callsign is left alone.
+  const free = new Bot('Free Bird'); await free.connect();
+  assert.equal(free.profile!.call, undefined);
+  await free.enter({ t: 'join', code: room.code });
+  await until(() => owner.roster.length === 3, 3000, 'three pilots in the roster');
+  assert.deepEqual(owner.roster.map((r) => r[1]).sort(), ['Free Bird', 'RealOwner', 'realowner-guest']);
+  // Long names keep their start: the marker replaces the end.
+  const long = await api('register', { username: 'A_Very_Long_Name', password: PW });
+  assert.equal(long.status, 200);
+  const twin = new Bot('A_Very_Long_Name'); await twin.connect();
+  assert.equal(twin.profile!.call, 'A_Very_Long_Na-G');
+  // Once the account is deleted the name is free for guests again.
+  assert.equal((await api('delete', { password: PW }, String(long.token))).status, 200);
+  twin.close(); await twin.connect();
+  assert.equal(twin.profile!.call, undefined);
+  for (const b of [owner, copy, free, twin]) b.close();
+});
+
 test('accounts: sessions, recovery and limits protect an account from anyone but its owner', { timeout: 30_000 }, async () => {
   const reg = await api('register', { username: 'Keeper_1', password: PW });
   const tok = String(reg.token);

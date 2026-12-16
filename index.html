@@ -18,6 +18,7 @@
         <p class="tagline">Multiplayer dogfights, right in your browser</p>
         <label class="field" id="name-field">Callsign
           <input id="name" maxlength="16" autocomplete="off" spellcheck="false" />
+          <small id="name-note" class="name-note" hidden></small>
         </label>
         <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins <span id="rank-line" class="rank-line"></span></p>
         <div class="field steer">Steer with
@@ -92,6 +93,7 @@
           </div>
           <div id="hangar-paint" hidden>
             <h3 class="sub">Paint schemes <span id="paint-note" class="muted"></span></h3>
+            <canvas id="skin-stage" class="skin-stage" hidden></canvas>
             <div id="skins" class="skins"></div>
             <div class="row"><button id="skin-go" class="primary small"></button><span id="skin-info" class="muted"></span></div>
           </div>

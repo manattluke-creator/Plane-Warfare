@@ -117,6 +117,8 @@ const SLOW_DOWN = 'Too many attempts. Please wait a few minutes and try again.';
 export class Accounts {
   /** Guest identities already moved into an account; their old saves are no longer honoured. */
   readonly claimed = new Set<string>();
+  /** Every registered username, lower case: a guest may not fly under one of them. */
+  private names = new Set<string>();
   private sql: Sql;
   private limits = new Limiter();
   private sessions = new Map<string, { s: Session; until: number }>();
@@ -129,6 +131,7 @@ export class Accounts {
 
   async init(): Promise<void> {
     for (const r of (await this.sql.query('SELECT guest FROM migrations')).rows) this.claimed.add(String(r.guest));
+    for (const r of (await this.sql.query('SELECT uname FROM accounts')).rows) this.names.add(String(r.uname));
     await this.tidy();
   }
 
@@ -183,6 +186,7 @@ export class Accounts {
     this.limits.add(`reg:${ip}`); this.limits.add('reg:*');
     const migrated = !!guest && rows[0]?.guest === guest.id;
     if (migrated) this.claimed.add(guest.id);
+    this.names.add(uname);
     return { id, name, token, recovery, migrated };
   }
 
@@ -297,10 +301,14 @@ export class Accounts {
     const s = await this.need(token);
     await this.confirm(s, password);
     await this.sql.query('DELETE FROM accounts WHERE id = $1', [s.id]);
+    this.names.delete(s.name.toLowerCase());
     this.forget(s.id);
     this.boards.clear(); this.pilots.clear();
     return s;
   }
+
+  /** True when `name` is somebody's account username (whatever its capitals). */
+  taken(name: string): boolean { return this.names.has(name.toLowerCase()); }
 
   // ---- stored progress ---------------------------------------------------------------------------
 

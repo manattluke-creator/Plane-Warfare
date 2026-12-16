@@ -108,6 +108,8 @@ export interface ProfileMessage {
   acct?: { name: string };
   /** True when this server offers accounts and leaderboards. */
   accounts?: boolean;
+  /** For a guest whose callsign is a registered pilot's username: the name they fly under online instead. */
+  call?: string;
 }
 
 export type ServerMessage =

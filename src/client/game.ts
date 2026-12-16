@@ -3,6 +3,7 @@
  * behind the menu; during one it hands each frame to the Session.
  */
 import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, WebGLRenderer } from 'three';
+import { aircraftDef } from '../shared/aircraft.ts';
 import type { ServerMessage } from '../shared/protocol.ts';
 import { Sfx } from './audio.ts';
 import { Input } from './input.ts';
@@ -45,6 +46,9 @@ export class Game {
   private paused = false;
   private showcase: PlaneModel | null = null;
   private preview = false; private orbit = 0;
+  /** Pause-menu paint preview: a small second pass of the same renderer, copied onto a 2D canvas in the Hangar. */
+  private stage: { scene: Scene; cam: PerspectiveCamera; model: PlaneModel | null; ctx: CanvasRenderingContext2D; spin: number; due: number } | null = null;
+  private stageOn = false;
   private showT = 0;
   private stats = $('stats');
   private last = performance.now();
@@ -131,6 +135,65 @@ export class Game {
     if (!this.session) this.resize();
   }
 
+  /**
+   * Mid-match paint preview: shows `aircraft` in paint scheme `skin` turning slowly on the small
+   * canvas in the pause-menu Hangar. Drawn only while that canvas is on screen.
+   */
+  setStage(aircraft: number, skin: number): void {
+    const canvas = $('skin-stage') as HTMLCanvasElement;
+    if (!this.session) { this.clearStage(); return; }
+    let st = this.stage;
+    if (!st) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const scene = new Scene(), back = new Color(0x1b3246);
+      scene.background = back;
+      scene.fog = new Fog(back, 1000, 5000); // far beyond the model: only there so the shaders match the main scene's
+      scene.add(new HemisphereLight(0xe6f1ff, 0x5b6a4c, 1.9));
+      const sun = new DirectionalLight(0xfff1d6, 2.4);
+      sun.position.set(0.5, 1, 0.7);
+      scene.add(sun);
+      const cam = new PerspectiveCamera(30, 2, 1, 200);
+      cam.position.set(0, 3.4, 15.5);
+      cam.lookAt(0, -0.2, 0);
+      st = this.stage = { scene, cam, model: null, ctx, spin: 0.7, due: 0 };
+    }
+    if (st.model?.def.id !== aircraftDef(aircraft).id || st.model.skin !== skin) {
+      if (st.model) st.scene.remove(st.model.root);
+      st.model = new PlaneModel(aircraft, TEAM_NONE, skin);
+      st.scene.add(st.model.root);
+    }
+    canvas.hidden = false;
+    this.stageOn = true;
+    st.due = 0;
+  }
+
+  clearStage(): void {
+    if (!this.stageOn) return;
+    this.stageOn = false;
+    ($('skin-stage') as HTMLCanvasElement).hidden = true;
+  }
+
+  /** Draws the paint preview into a corner of the frame buffer and copies it out before the real frame covers it. */
+  private drawStage(dt: number): void {
+    const st = this.stage!, canvas = st.ctx.canvas, m = st.model;
+    const w = Math.min(canvas.clientWidth, innerWidth), h = Math.min(canvas.clientHeight, innerHeight);
+    if (!m || w < 40 || h < 40) return; // panel closed
+    st.spin += dt * 0.7;
+    if ((st.due -= dt) > 0) return; // thirty pictures a second is plenty for a turntable
+    st.due = 1 / 31;
+    const r = this.renderer, pr = r.getPixelRatio(), pw = Math.floor(w * pr), ph = Math.floor(h * pr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    m.root.rotation.set(0, st.spin, 0.1, 'YXZ');
+    m.update(1 / 31, 0, 0, 0, 0.5, 0xf, true);
+    st.cam.aspect = w / h;
+    st.cam.updateProjectionMatrix();
+    r.setViewport(0, 0, w, h); r.setScissor(0, 0, w, h); r.setScissorTest(true);
+    r.render(st.scene, st.cam);
+    r.setScissorTest(false); r.setViewport(0, 0, innerWidth, innerHeight);
+    st.ctx.drawImage(r.domElement, 0, r.domElement.height - ph, pw, ph, 0, 0, pw, ph);
+  }
+
   /** Starts Flight School at lesson `lesson`: an offline practice room that the tutorial drives. */
   startTutorial(name: string, lesson: number): void {
     const link = new LocalLink(name, this.settings.aircraft, true);
@@ -143,6 +206,7 @@ export class Game {
     this.tutorial?.dispose();
     this.tutorial = null;
     this.session?.dispose();
+    this.clearStage();
     if (this.showcase) { this.scene.remove(this.showcase.root); this.showcase = null; }
     this.link = link;
     this.session = new Session(this, link, welcome);
@@ -154,6 +218,7 @@ export class Game {
 
   resume(): void {
     this.paused = false;
+    this.clearStage();
     this.input.enabled = true;
     this.tutorial?.show(true);
     if (this.input.wantLock) this.input.lock();
@@ -180,6 +245,7 @@ export class Game {
     this.tutorial = null;
     this.session.dispose();
     this.session = null;
+    this.clearStage();
     this.link = null;
     this.paused = false;
     this.input.enabled = false;
@@ -205,6 +271,7 @@ export class Game {
     this.fx.update(dt);
     this.world.update(this.camera.position, this.session?.focus() ?? null, this.session?.supplyMask() ?? 0, this.session?.supplyPulse() ?? 0);
     if ((this.cullT -= dt) <= 0) { this.cullT = 0.5; this.targets.cull(this.camera.position, this.quality.viewDist); }
+    if (this.stageOn && this.paused) this.drawStage(raw);
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
     this.cpu += performance.now() - now;

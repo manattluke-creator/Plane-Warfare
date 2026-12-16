@@ -99,6 +99,10 @@ export class AccountPanels {
     name.disabled = !!s;
     name.value = s ? s.name : this.host.callsign();
     name.title = s ? 'Signed in: you fly under your account name' : '';
+    // A guest may not borrow a registered pilot's name; say what they will be called instead.
+    const call = !s && p?.call && name.value.trim().toLowerCase() === p.call.replace(/-(guest|G)$/, '').toLowerCase() ? p.call : '';
+    $('name-note').hidden = !call;
+    $('name-note').textContent = call ? `That name belongs to a registered pilot. Online you fly as ${call}. Log in if it is yours.` : '';
     const xp = p?.stats?.xp ?? 0, r = rankOf(xp);
     $('rank-line').textContent = p ? `${r.mark} ${r.name}` : '';
     $('rank-line').title = p ? `${num(xp)} XP${nextRank(xp) ? ` · ${num(nextRank(xp)!.xp - xp)} XP to ${nextRank(xp)!.name}` : ''}` : '';

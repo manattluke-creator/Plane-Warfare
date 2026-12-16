@@ -154,6 +154,9 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .skins small { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 0.66rem; color: #cfdbe4; }
 .skins small.own { color: #5fd38a; font-weight: 700; } .skins small.eq { color: #ffd27a; font-weight: 800; }
 #skin-go { font-size: 0.85rem; padding: 0.45rem 0.9rem; }
+.skin-stage { display: block; width: 100%; height: 8.5rem; border: 1px solid rgb(255 255 255 / 0.14); background: #1b3246; }
+.skin-stage[hidden] { display: none; }
+@media (max-height: 700px) { .skin-stage { height: 5.7rem; } }
 
 /* ---- daily missions card (main menu and pause menu) ---- */
 .missions { flex: none; width: 17.5rem; margin-left: auto; align-self: flex-end; background: rgb(10 20 30 / 0.86); border: 1px solid rgb(255 255 255 / 0.14);
@@ -192,6 +195,7 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .nav.pair { flex-direction: row; gap: 0.45rem; } .nav.pair > button { flex: 1; min-width: 0; padding-left: 0.6rem; padding-right: 0.35rem; letter-spacing: 0.03em; white-space: nowrap; }
 .rank-line { float: right; font-weight: 600; color: #ffd27a; font-size: 0.85rem; letter-spacing: 0.02em; }
 .field input:disabled { opacity: 0.75; border-style: dashed; }
+.name-note { font-size: 0.68rem; font-weight: 400; letter-spacing: 0; text-transform: none; color: #ffd27a; line-height: 1.25; }
 .stack { display: flex; flex-direction: column; gap: 0.7rem; }
 .form-error { color: #ff8a7d; font-size: 0.88rem; font-weight: 600; }
 .code-text { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.35rem; letter-spacing: 0.08em; padding: 0.7rem; text-align: center; user-select: all;

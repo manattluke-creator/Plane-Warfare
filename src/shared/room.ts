@@ -320,11 +320,22 @@ export class GameRoom {
     return rows;
   }
 
-  /** The team with fewer people (AI pilots are then moved to even the totals out). */
+  /**
+   * The side a person joins: the one with fewer people flying (parked, disconnected slots do not
+   * count), then the one that is behind on score, so a newcomer never piles onto the leaders. AI
+   * pilots are then removed or moved to even the totals out.
+   */
   private smallerTeam(): number {
+    const [a, b] = this.teamPeople();
+    if (a !== b) return a < b ? 0 : 1;
+    return this.teamScores[0] <= this.teamScores[1] ? 0 : 1;
+  }
+
+  /** Connected people on each side of a team game. */
+  private teamPeople(): [number, number] {
     let a = 0, b = 0;
-    for (const p of this.players.values()) if (!p.drone) { if (p.team === 0) a++; else if (p.team === 1) b++; }
-    return a <= b ? 0 : 1;
+    for (const p of this.players.values()) if (!p.drone && p.connected) { if (p.team === 0) a++; else if (p.team === 1) b++; }
+    return [a, b];
   }
 
   botCount(): number {
@@ -347,11 +358,18 @@ export class GameRoom {
   /**
    * Keeps the room topped up with AI pilots: enough to make BOT_FILL participants while people are
    * present, none once enough people have joined or everyone has left. In team games the AI are
-   * placed (and, if need be, moved) so the two sides stay even.
+   * placed (and, if need be, moved) so the two sides stay even, and a few stay on when the people
+   * alone are lopsided.
    */
   private syncBots(): void {
     const people = this.humanCount(true);
-    const want = this.bots && this.humanCount() > 0 ? Math.max(0, Math.min(BOT_FILL, MAX_PLAYERS) - people) : 0;
+    let want = this.bots && this.humanCount() > 0 ? Math.max(0, Math.min(BOT_FILL, MAX_PLAYERS) - people) : 0;
+    if (this.bots && this.mode === 'tdm' && this.humanCount() > 0) {
+      // People cannot be moved between sides, so when one side is two or more short (others left,
+      // or a group joined together) AI pilots make up the difference even in a busy room.
+      const [a, b] = this.teamPeople(), short = Math.abs(a - b);
+      if (short >= 2) want = Math.max(want, Math.min(short, MAX_PLAYERS - people));
+    }
     const bots = [...this.players.values()].filter((p) => p.bot);
     const size = (team: number): number => { let n = 0; for (const p of this.players.values()) if (p.team === team && (p.bot || p.connected)) n++; return n; };
     // Too many: the next to go is on the larger side, and preferably not in the middle of a fight.

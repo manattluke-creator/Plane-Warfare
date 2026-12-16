@@ -4,7 +4,7 @@ import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../share
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
-import { sessionToken } from '../account.ts';
+import { session as accountSession, sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
 import { AccountPanels } from './account.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
@@ -89,6 +89,9 @@ export class Menu {
       this.s.name = name.value.replace(/\s+/g, ' ').trim().slice(0, 16) || this.s.name;
       name.value = this.s.name;
       saveSettings(this.s);
+      $('name-note').hidden = true;
+      // Tell the server straight away, so it can say whether the name is free for a guest to use.
+      if (this.link?.open && !this.game.session) this.lobby(true).catch(() => { /* the status line reports it */ });
     });
 
     seg('quick-mode', this.s.quickMode, (v) => { this.s.quickMode = v as Settings['quickMode']; saveSettings(this.s); });
@@ -134,7 +137,7 @@ export class Menu {
     $('code-join').addEventListener('click', () => void this.joinCode($<HTMLInputElement>('code').value));
     $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') void this.joinCode($<HTMLInputElement>('code').value); });
     $('create-go').addEventListener('click', () => {
-      const roomName = $<HTMLInputElement>('room-name').value.trim() || `${this.s.name}'s room`;
+      const roomName = $<HTMLInputElement>('room-name').value.trim() || `${this.pilotName()}'s room`;
       void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public', bots: this.createBots === 'on' });
     });
     $('modal-ok').addEventListener('click', () => {
@@ -178,6 +181,9 @@ export class Menu {
       void this.joinCode(room);
     }
   }
+
+  /** The name shown on this pilot's aircraft: the account's username when signed in, else the guest callsign. */
+  private pilotName(): string { return accountSession()?.name ?? this.s.name; }
 
   // ---- visibility -------------------------------------------------------------------------
 
@@ -249,7 +255,7 @@ export class Menu {
     if (this.game.session && !this.game.tutorial) return;
     this.hide();
     if (this.game.tutorial) { this.game.tutorial.go(i); this.game.resume(); }
-    else this.game.startTutorial(this.s.name, i);
+    else this.game.startTutorial(this.pilotName(), i);
   }
 
   private settle(ok: boolean): void {
@@ -297,7 +303,7 @@ export class Menu {
         await this.enter('Finding a match…', { t: 'quick', mode: this.s.quickMode });
         break;
       case 'practice': {
-        const link = new LocalLink(this.s.name, this.s.aircraft);
+        const link = new LocalLink(this.pilotName(), this.s.aircraft);
         this.hide();
         this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false });
         break;
@@ -628,9 +634,17 @@ export class Menu {
       : this.game.session ? `${sk.note}. Applies the next time you respawn.` : sk.note;
   }
 
-  /** Shows the selected aircraft in the picked paint scheme behind the menu (main menu only; no preview mid-match). */
+  /**
+   * Shows the selected aircraft in the picked paint scheme: circling behind the main menu, or, during
+   * a match, turning on the small stage in the pause-menu Hangar.
+   */
   private previewSkin(): void {
     const painting = !$('panel-aircraft').hidden && !$('hangar-paint').hidden;
+    if (this.game.session) {
+      if (painting && !this.root.hidden) this.game.setStage(this.s.aircraft, this.skinPick); else this.game.clearStage();
+      return;
+    }
+    this.game.clearStage();
     this.game.setPreview(painting);
     this.game.setShowcase(this.s.aircraft, painting ? this.skinPick : equippedSkin(profile()?.skins, AIRCRAFT[this.s.aircraft].key));
   }
