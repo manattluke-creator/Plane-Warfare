@@ -9,6 +9,9 @@ import { BOMB_GRAVITY } from '../../shared/weapons.ts';
 import { terrainHeight } from '../../shared/map.ts';
 
 const MAX_BOMBS = 48;
+/** Burning fragments thrown out when an aircraft is destroyed. */
+export const MAX_WRECKS = 12;
+const WRECK_GRAVITY = 26;
 const BACK = new Vector3(0, 0, 1);
 const STRIDE = 16; // x y z vx vy vz life maxLife size0 size1 r0 g0 b0 r1 g1 b1
 
@@ -96,6 +99,8 @@ export class Effects {
   private bombMesh: InstancedMesh;
   private bombs = new Float32Array(MAX_BOMBS * 7); // x y z vx vy vz id
   private bombN = 0;
+  private wrecks = new Float32Array(MAX_WRECKS * 8); // x y z vx vy vz life emitTimer
+  private wreckN = 0;
   private m4 = new Matrix4(); private q4 = new Quaternion(); private one = new Vector3(1, 1, 1);
 
   /** `budget` scales particle counts with the graphics setting. */
@@ -141,10 +146,59 @@ export class Effects {
     for (let i = 0; i < Math.ceil(7 * n * size); i++) this.smoke.spawn(p, rand(45), rand(45) + 10, rand(45), 1.2 + Math.random(), 0.7, 0.5, DEBRIS, DEBRIS);
   }
 
-  /** Trailing smoke from a damaged aircraft; `fire` adds flames when it is badly hit. */
-  damageSmoke(p: Vector3, fire: boolean): void {
-    this.smoke.spawn(p, rand(2), 1 + rand(1), rand(2), 1.4 + Math.random() * 0.8, 1.2, 5, fire ? SMOKE_DARK : SMOKE_MID, SMOKE_LIGHT);
-    if (fire) this.glow.spawn(p, rand(2), rand(2), rand(2), 0.3, 1.6, 0.4, FIRE_A, FIRE_B);
+  /** Seconds between damage puffs for a damage stage (1 light, 2 moderate, 3 critical); sparser on low graphics. */
+  damageInterval(stage: number): number {
+    return [0, 0.34, 0.12, 0.055][stage] / Math.min(1.3, Math.max(0.55, this.budget));
+  }
+
+  /**
+   * One puff from a damaged aircraft at `p`: light = a thin pale wisp, moderate = grey smoke,
+   * critical = thick dark smoke with flame and the odd shower of sparks.
+   */
+  damageTrail(p: Vector3, stage: number): void {
+    if (stage <= 0) return;
+    if (stage === 1) { this.smoke.spawn(p, rand(1), 0.5 + rand(0.5), rand(1), 0.9 + Math.random() * 0.4, 0.6, 2.4, SMOKE_LIGHT, SMOKE_LIGHT); return; }
+    const crit = stage >= 3;
+    this.smoke.spawn(p, rand(2), 1 + rand(1), rand(2), (crit ? 1.7 : 1.3) + Math.random() * 0.8, crit ? 1.6 : 1.1, crit ? 6.5 : 4.2, crit ? SMOKE_DARK : SMOKE_MID, SMOKE_LIGHT);
+    if (!crit) return;
+    this.glow.spawn(p, rand(2), rand(2), rand(2), 0.3, 1.7, 0.4, FIRE_A, FIRE_B);
+    if (Math.random() < 0.12) for (let i = 0; i < Math.ceil(3 * this.budget); i++) this.glow.spawn(p, rand(22), rand(22), rand(22), 0.3, 0.55, 0.1, SPARK, FIRE_B);
+  }
+
+  /** An aircraft breaking up: a larger fireball and a few burning fragments that arc away trailing smoke. */
+  wreck(p: Vector3, vel: Vector3): void {
+    this.explosion(p, 1.35);
+    const n = Math.max(2, Math.round(3 * this.budget));
+    for (let k = 0; k < n && this.wreckN < MAX_WRECKS; k++) {
+      this.wrecks.set([p.x, p.y, p.z, vel.x * 0.55 + rand(38), vel.y * 0.55 + 6 + rand(30), vel.z * 0.55 + rand(38), 2.2 + Math.random() * 2.2, 0], this.wreckN++ * 8);
+    }
+  }
+
+  /** Fragments in flight (for tests and the performance read-out). */
+  get wreckCount(): number { return this.wreckN; }
+
+  private updateWrecks(dt: number): void {
+    const w = this.wrecks, v = this.v, every = 0.045 / Math.min(1.3, Math.max(0.55, this.budget));
+    for (let k = 0; k < this.wreckN; k++) {
+      const i = k * 8;
+      w[i + 4] -= WRECK_GRAVITY * dt;
+      w[i] += w[i + 3] * dt; w[i + 1] += w[i + 4] * dt; w[i + 2] += w[i + 5] * dt;
+      w[i + 6] -= dt;
+      v.set(w[i], w[i + 1], w[i + 2]);
+      const ground = Math.max(0, terrainHeight(w[i], w[i + 2]));
+      if (w[i + 6] <= 0 || w[i + 1] <= ground) {
+        if (w[i + 1] <= ground) for (let j = 0; j < 3; j++) this.smoke.spawn(v, rand(5), 3 + rand(3), rand(5), 1.2 + Math.random(), 2, 6, SMOKE_DARK, SMOKE_MID);
+        this.wreckN--;
+        w.copyWithin(i, this.wreckN * 8, (this.wreckN + 1) * 8);
+        k--;
+        continue;
+      }
+      if ((w[i + 7] -= dt) <= 0) {
+        w[i + 7] = every;
+        this.smoke.spawn(v, rand(1.5), rand(1.5), rand(1.5), 1 + Math.random() * 0.7, 1, 4, SMOKE_DARK, SMOKE_MID);
+        this.glow.spawn(v, 0, 0, 0, 0.22, 1.5, 0.4, FIRE_A, FIRE_B);
+      }
+    }
   }
 
   missileTrail(p: Vector3): void {
@@ -186,6 +240,7 @@ export class Effects {
 
   update(dt: number): void {
     this.updateBombs(dt);
+    this.updateWrecks(dt);
     this.glow.update(dt);
     this.smoke.update(dt);
     const t = this.tr, m = this.tracers.instanceMatrix.array, v = this.v;

@@ -21,6 +21,8 @@ export interface HudStatus {
   oobLeft: number;
   respawnIn: number;
   missileWarn: boolean; stall: boolean; pullUp: boolean;
+  /** Hull damage stage (0 to 3), for the critical-damage warning. */
+  damage: number;
   scoreLine: string; timer: string; note: string;
   /** Missiles left this life; bombs ready, capacity, and progress (0..1 remaining) of the bomb being re-armed. */
   missiles: number; bombs: number; bombMax: number; bombRegen: number;
@@ -389,7 +391,8 @@ export class Hud {
     const frac = s.maxHp > 0 ? s.hp / s.maxHp : 0;
     this.hp.textContent = s.alive ? String(Math.ceil(s.hp)) : '0';
     this.hpBar.style.width = `${Math.round(frac * 100)}%`;
-    this.hpBar.classList.toggle('warn', frac < 0.35);
+    this.hpBar.classList.toggle('warn', s.alive && s.damage >= 2);
+    this.hpBar.parentElement!.classList.toggle('crit', s.alive && s.damage >= 3);
     this.ammo.textContent = s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo);
     this.msl.textContent = s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY';
     this.bmb.textContent = s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
@@ -407,6 +410,7 @@ export class Hud {
     else if (s.missileWarn) warn = 'MISSILE INCOMING';
     else if (s.pullUp) warn = 'PULL UP';
     else if (s.stall) warn = 'STALL';
+    else if (s.damage >= 3) warn = 'CRITICAL DAMAGE';
     else if (s.shield) warn = 'SPAWN SHIELD';
     this.warn.textContent = warn;
     this.warn.classList.toggle('soft', warn === 'SPAWN SHIELD' || warn.startsWith('RESPAWN'));

@@ -88,7 +88,7 @@ export class Session {
   private earned = 0; private balance = -1; private helpUntil = performance.now() + 45_000;
   private gunT = 0; private gunIdx = 0; private gunSoundT = 0;
   // Targeting and warnings.
-  private lockId = -1; private lockT = 0; private lockReady = false; private lockSoundT = 0; private warnT = 0; private oob = 0;
+  private lockId = -1; private lockT = 0; private lockReady = false; private lockSoundT = 0; private warnT = 0; private alarmT = 0; private oob = 0;
   // Camera.
   private camQ = new Quaternion(); private shake = 0; private orbit = 0; private deathPos = new Vector3(0, 800, 0); private respawnAt = 0;
   private boardShown = false; private rosterDirty = true; private disposed = false;
@@ -346,7 +346,8 @@ export class Session {
           if (e.id === this.myId) { this.earned += e.n; this.rosterDirty = true; hud.coin(e.n, COIN_TEXT[e.why] ?? 'Bonus'); }
           break;
         case 'kill': {
-          const victim = this.name(e.victim), vf = this.isFriend(e.victim);
+          const victim = this.name(e.victim), vf = this.isFriend(e.victim), wreck = this.planes.get(e.victim);
+          if (wreck && (wreck.shown || e.victim === this.myId)) g.fx.wreck(wreck.pos, wreck.vel);
           if (e.killer >= 0) {
             const verb = e.w === 'missile' ? 'missiled' : e.w === 'gun' ? 'shot down' : e.w === 'bomb' ? 'bombed' : 'forced down';
             hud.feed(this.name(e.killer), this.isFriend(e.killer), verb, victim, vf, e.assists.length ? `(+${e.assists.length} assist)` : '');
@@ -527,9 +528,10 @@ export class Session {
           while (v.gunT <= 0) { v.gunT += 120 / def.gun.rpm; this.tracer(v.pos, v.quat, v.vel, def, v.gunIdx++); }
         } else v.gunT = 0;
       }
-      if (v.hp < 0.5 && near && (v.smokeT -= dt) <= 0) {
-        v.smokeT = 0.07;
-        g.fx.damageSmoke(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), v.hp < 0.25);
+      const stage = W.damageStage(v.hp);
+      if (stage && near && (v.smokeT -= dt) <= 0) {
+        v.smokeT = g.fx.damageInterval(stage);
+        g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage);
       }
     }
     for (const m of this.missiles.values()) {
@@ -803,6 +805,8 @@ export class Session {
     let missileWarn = false;
     for (const mi of this.missiles.values()) if (mi.target === this.myId) missileWarn = true;
     if (missileWarn && (this.warnT -= dt) <= 0) { this.warnT = 0.3; g.sfx.warning(); }
+    const hurt = this.alive ? W.damageStage((this.own?.hp ?? 0) / def.hp) : 0;
+    if (hurt >= 3 && !missileWarn && (this.alarmT -= dt) <= 0) { this.alarmT = 1.5; g.sfx.alarm(); }
 
     const me = this.roster.get(this.myId);
     const serverNow = performance.now() + this.offset;
@@ -827,7 +831,7 @@ export class Session {
       shield: this.alive && ((this.planes.get(this.myId)?.flags ?? 0) & PF_PROTECTED) !== 0,
       oobLeft: outside ? Math.max(0, OOB_LIMIT - this.oob) : -1,
       respawnIn: this.alive || m?.phase === 'ended' ? 0 : (this.respawnAt - performance.now()) / 1000,
-      missileWarn, stall: this.alive && speed < def.minSpeed * 1.15,
+      missileWarn, damage: hurt, stall: this.alive && speed < def.minSpeed * 1.15,
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
