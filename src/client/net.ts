@@ -4,6 +4,7 @@
  */
 import type { ServerMessage } from '../shared/protocol.ts';
 import { GameRoom, TICK_MS } from '../shared/room.ts';
+import { profile, savedToken, setProfile } from './profile.ts';
 
 /**
  * Public address of the multiplayer server. This is not a secret: every player's browser
@@ -120,6 +121,7 @@ export class WsLink implements Link {
     let m: ServerMessage;
     try { m = JSON.parse(data); } catch { return; }
     if (m.t === 'pong') { this.rtt = this.rtt ? this.rtt * 0.7 + (performance.now() - m.c) * 0.3 : performance.now() - m.c; return; }
+    if (m.t === 'profile') setProfile(m);
     if (m.t === 'welcome') {
       this.token = m.token;
       if (this.resuming) { this.resuming = false; this.onStatus?.('open'); }
@@ -152,7 +154,7 @@ export class WsLink implements Link {
       try {
         await this.openSocket();
         this.resuming = true;
-        this.sendJson({ t: 'resume', token: this.token });
+        this.sendJson({ t: 'resume', token: this.token, save: savedToken() });
         return;
       } catch { /* try again */ }
     }
@@ -215,6 +217,8 @@ export class LocalLink implements Link {
       if (pid === this.playerId) this.onMessage?.(typeof msg === 'string' ? (JSON.parse(msg) as ServerMessage) : msg);
     });
     this.playerId = this.room.addPlayer(name, aircraft)!.id;
+    // Practice flies the aircraft as upgraded online, but the practice room never pays coins.
+    this.room.setUpgrades(this.playerId, profile()?.up ?? null);
   }
 
   sendJson(o: Record<string, unknown>): void {

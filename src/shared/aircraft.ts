@@ -132,8 +132,8 @@ export const UPGRADE_INFO: Record<UpgradeCat, { name: string; desc: string }> = 
   agility: { name: 'Maneuverability', desc: 'Faster pitch, roll and turn response.' },
   armor: { name: 'Durability', desc: 'More hull points.' },
   guns: { name: 'Machine guns', desc: 'More damage per round and a longer belt.' },
-  missiles: { name: 'Missile capacity', desc: 'Carries more homing missiles.' },
-  bombs: { name: 'Bomb capacity', desc: 'Carries more bombs.' },
+  missiles: { name: 'Missile capacity', desc: 'Carries more homing missiles and re-arms the rails a little faster.' },
+  bombs: { name: 'Bomb capacity', desc: 'Carries more bombs and re-arms them a little faster.' },
   reload: { name: 'Reload speed', desc: 'Guns, missile rails and bombs re-arm faster.' },
 };
 const COSTS = [150, 250, 400, 600, 900];
@@ -170,7 +170,8 @@ export function upgradedDef(base: AircraftDef, levels?: readonly number[] | null
     hp: Math.round(base.hp * (1 + 0.04 * armor)),
     gun: { ...base.gun, damage: base.gun.damage * (1 + 0.025 * guns), ammo: Math.round(base.gun.ammo * (1 + 0.05 * guns)), reload: base.gun.reload * rl },
     missiles: base.missiles + EXTRA[missiles], bombs: base.bombs + EXTRA[bombs],
-    missileReload: base.missileReload * rl, bombReload: base.bombReload * rl,
+    // Capacity grows in whole rounds, so each level of those two categories also shortens that weapon's re-arm a little.
+    missileReload: base.missileReload * rl * (1 - 0.03 * missiles), bombReload: base.bombReload * rl * (1 - 0.03 * bombs),
   };
   if (upgraded.size > 4000) upgraded.clear();
   upgraded.set(key, d);

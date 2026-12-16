@@ -442,7 +442,7 @@ export class GameRoom {
       const t = m.target >= 0 ? this.players.get(m.target) : undefined;
       if (t && t.alive) {
         const dist = va.copy(t.state.pos).sub(m.pos).length();
-        va.addScaledVector(t.state.vel, (dist / m.speed) * 0.8).normalize();
+        va.addScaledVector(t.state.vel, (dist / m.speed) * W.MISSILE_LEAD).normalize();
         const ang = m.dir.angleTo(va);
         if (ang > W.MISSILE_GIMBAL) m.target = -1;
         else if (ang > 1e-4) m.dir.applyAxisAngle(vb.crossVectors(m.dir, va).normalize(), Math.min(ang, W.MISSILE_TURN * DT)).normalize();

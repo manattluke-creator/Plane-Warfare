@@ -5,8 +5,14 @@ export const GUN_SPREAD = 0.012;
 
 export const MISSILE_SPEED = 470;
 export const MISSILE_ACCEL = 170;
-/** Max turn rate, rad/s. A fighter at corner speed turns tighter, so a well-timed break defeats it. */
-export const MISSILE_TURN = 2.3;
+/**
+ * Max turn rate, rad/s, and how much of the target's motion the seeker anticipates (0 = chases the
+ * target's tail, 1 = perfect intercept). Tuned by experiment (tests/controls.test.ts): an aircraft
+ * flying straight is hit from any side, while a hard turn begun in good time, several hundred
+ * metres out, makes the missile overshoot about half the time. Breaking too late does not help.
+ */
+export const MISSILE_TURN = 0.95;
+export const MISSILE_LEAD = 0.25;
 /** The seeker loses its target beyond this off-boresight angle, rad. */
 export const MISSILE_GIMBAL = 1.4;
 export const MISSILE_LIFE = 7;

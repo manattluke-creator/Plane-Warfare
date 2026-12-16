@@ -18,6 +18,7 @@
         <label class="field" id="name-field">Callsign
           <input id="name" maxlength="16" autocomplete="off" spellcheck="false" />
         </label>
+        <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins</p>
         <nav id="nav-main" class="nav">
           <button data-act="quick" class="primary">Quick Play</button>
           <div class="seg" id="quick-mode">
@@ -25,14 +26,14 @@
           </div>
           <button data-panel="browser">Server Browser</button>
           <button data-panel="create">Create Private Server</button>
-          <button data-panel="aircraft">Aircraft <span id="nav-aircraft" class="muted"></span></button>
+          <button data-panel="aircraft">Hangar &amp; Upgrades <span id="nav-aircraft" class="muted"></span></button>
           <button data-act="practice">Practice Mode</button>
           <button data-panel="settings">Settings</button>
           <button data-panel="controls">Controls</button>
         </nav>
         <nav id="nav-pause" class="nav" hidden>
           <button data-act="resume" class="primary">Resume</button>
-          <button data-panel="aircraft">Change Aircraft</button>
+          <button data-panel="aircraft">Hangar &amp; Upgrades</button>
           <button data-panel="settings">Settings</button>
           <button data-panel="controls">Controls</button>
           <button data-act="invite" id="btn-invite">Copy Invite Link</button>
@@ -63,9 +64,11 @@
         </section>
 
         <section class="panel" id="panel-aircraft" hidden>
-          <header><h2>Aircraft</h2></header>
+          <header><h2>Hangar</h2><span class="coins"><i></i><b id="hangar-coins">–</b> coins</span></header>
           <div id="aircraft-list" class="cards"></div>
           <div id="aircraft-info"></div>
+          <h3 class="sub">Upgrades <span id="upgrade-note" class="muted"></span></h3>
+          <div id="upgrades" class="upgrades"></div>
         </section>
 
         <section class="panel" id="panel-settings" hidden>
@@ -75,33 +78,33 @@
             <span id="quality-note" class="muted"></span>
           </div>
           <div class="field">Flight controls
-            <div class="seg" id="set-control"><button data-v="mouseAim">Mouse aim (easy)</button><button data-v="direct">Direct stick</button></div>
+            <div class="seg" id="set-control"><button data-v="keyboard">Keyboard (recommended)</button><button data-v="mouseAim">Mouse aim</button><button data-v="direct">Mouse stick</button></div>
+            <span class="muted">Keyboard flight needs no mouse or trackpad at all.</span>
           </div>
-          <label class="field">Mouse sensitivity <input id="set-sens" type="range" min="0.3" max="3" step="0.05" /><span id="set-sens-v" class="muted"></span></label>
+          <div class="field">Camera
+            <div class="seg" id="set-camera"><button data-v="0">Chase</button><button data-v="1">Cockpit</button><button data-v="2">Bomb sight</button></div>
+          </div>
+          <label class="field">Control sensitivity <input id="set-sens" type="range" min="0.3" max="3" step="0.05" /><span id="set-sens-v" class="muted"></span></label>
           <label class="field">Field of view <input id="set-fov" type="range" min="55" max="95" step="1" /><span id="set-fov-v" class="muted"></span></label>
           <label class="field">Volume <input id="set-vol" type="range" min="0" max="1" step="0.05" /><span id="set-vol-v" class="muted"></span></label>
           <label class="check"><input id="set-invert" type="checkbox" /> Invert pitch</label>
-          <label class="check"><input id="set-cockpit" type="checkbox" /> First-person cockpit camera</label>
+          <label class="check"><input id="set-autolevel" type="checkbox" /> Level the wings automatically when no turn key is held</label>
           <label class="check"><input id="set-fps" type="checkbox" /> Show performance counter</label>
         </section>
 
         <section class="panel" id="panel-controls" hidden>
           <header><h2>Controls</h2></header>
-          <table class="keys">
-            <tr><td>Mouse</td><td>Steer (mouse aim) or pitch and roll (direct stick)</td></tr>
-            <tr><td>Left click / Space</td><td>Machine guns</td></tr>
-            <tr><td>Right click / F</td><td>Fire missile (hold a target in the ring until LOCK)</td></tr>
-            <tr><td>W / S</td><td>Throttle up / down</td></tr>
-            <tr><td>X</td><td>Air brake</td></tr>
-            <tr><td>A / D</td><td>Rudder (yaw)</td></tr>
-            <tr><td>Q / E</td><td>Roll left / right</td></tr>
-            <tr><td>Arrow keys</td><td>Pitch and roll</td></tr>
-            <tr><td>R</td><td>Reload guns</td></tr>
-            <tr><td>C</td><td>Chase / cockpit camera</td></tr>
-            <tr><td>Tab</td><td>Scoreboard</td></tr>
-            <tr><td>Esc</td><td>Pause menu</td></tr>
-          </table>
-          <p class="muted">Tips: turning hard bleeds speed, so dive to get it back. Break hard across a missile's path to shake it. Stay inside the red curtains: they mark the edge of the combat area.</p>
+          <p class="muted">Everything can be flown from the keyboard. Click a key to change it, then press the new key (Esc cancels).</p>
+          <div id="binds" class="binds"></div>
+          <div class="row"><button id="binds-reset" class="small">Reset keys to defaults</button><span class="muted">Esc opens the pause menu.</span></div>
+          <ul class="tips">
+            <li><b>Flying:</b> hold a turn key and the aircraft banks and turns by itself; let go and it levels out and keeps its heading. Climb or dive, then release: it holds that angle. The level key returns to straight and level flight.</li>
+            <li><b>Missiles:</b> press the target key to pick an enemy, keep it near your nose until the diamond reads LOCK, then fire. Each aircraft carries a limited number per life.</li>
+            <li><b>Being hunted:</b> when MISSILE flashes, turn hard across the missile's path. A late, tight break makes it overshoot.</li>
+            <li><b>Bombing:</b> switch to the bomb sight camera and release when the orange circle is over a ground target. Bombs re-arm slowly.</li>
+            <li><b>Coins:</b> earned in online matches for kills, assists, ground targets and finishing matches. Spend them in the Hangar.</li>
+            <li><b>Mouse flight</b> is still available in Settings: left click fires, right click launches a missile.</li>
+          </ul>
         </section>
       </div>
     </div>
@@ -110,7 +113,7 @@
       <div class="modal-box">
         <div class="spinner" id="modal-spin"></div>
         <p id="modal-text"></p>
-        <button id="modal-ok">OK</button>
+        <div class="modal-actions"><button id="modal-ok">OK</button><button id="modal-cancel" hidden>Cancel</button></div>
       </div>
     </div>
 

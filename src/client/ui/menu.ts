@@ -1,9 +1,10 @@
 /** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
-import { AIRCRAFT } from '../../shared/aircraft.ts';
+import { AIRCRAFT, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, cleanLevels, upgradeCost, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
-import { saveSettings, type ControlMode, type Quality, type Settings } from '../settings.ts';
+import { onProfile, profile, savedToken } from '../profile.ts';
+import { ACTIONS, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type Quality, type Settings } from '../settings.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -21,6 +22,19 @@ function seg(id: string, value: string, onChange: (v: string) => void): (v: stri
 
 const MODE_NAMES: Record<string, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', practice: 'Practice' };
 
+/** The number each upgrade category changes, as shown in the hangar (current → next level). */
+const UPGRADE_STAT: Record<UpgradeCat, (d: AircraftDef) => string> = {
+  engine: (d) => `${Math.round(d.turnDrag * 100)}% turn drag`,
+  speed: (d) => `${Math.round(d.maxSpeed * 3.6)} km/h`,
+  accel: (d) => `${d.accel.toFixed(1)} m/s²`,
+  agility: (d) => `${Math.round(d.pitchRate * 57.3)}°/s`,
+  armor: (d) => `${d.hp} hull`,
+  guns: (d) => `${d.gun.damage.toFixed(1)} dmg · ${d.gun.ammo} rds`,
+  missiles: (d) => `${d.missiles} missiles · ${d.missileReload.toFixed(1)} s re-arm`,
+  bombs: (d) => `${d.bombs} bombs · ${d.bombReload.toFixed(1)} s re-arm`,
+  reload: (d) => `${d.gun.reload.toFixed(2)} s gun reload`,
+};
+
 export class Menu {
   private game: Game;
   private s: Settings;
@@ -31,6 +45,13 @@ export class Menu {
   private createMode = 'tdm';
   private createVis = 'private';
   private busyNow = false;
+  private answer: ((ok: boolean) => void) | null = null;
+  private lobbying: Promise<WsLink> | null = null;
+  private quiet = false;
+  /** The link currently carrying a match (its `hello` has been said; saying it again would be wrong mid-match). */
+  private playing: WsLink | null = null;
+  private setCamera: (v: string) => void = () => { /* set in the constructor */ };
+  private capture: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(game: Game, settings: Settings) {
     this.game = game;
@@ -59,13 +80,14 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'cockpit' | 'showFps'): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps'): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
     };
     check('set-invert', 'invertY');
-    check('set-cockpit', 'cockpit');
+    check('set-autolevel', 'autoLevel');
+    this.setCamera = seg('set-camera', String(this.s.camera), (v) => { this.s.camera = Number(v); saveSettings(this.s); });
     check('set-fps', 'showFps');
 
     this.root.addEventListener('click', (e) => {
@@ -83,15 +105,21 @@ export class Menu {
       void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public' });
     });
     $('modal-ok').addEventListener('click', () => {
-      if (this.busyNow) { this.op++; this.link?.close(); this.link = null; }
+      if (this.busyNow) { this.op++; if (this.link !== this.playing) { this.link?.close(); this.link = null; } }
       $('modal').hidden = true;
+      this.settle(true);
     });
+    $('modal-cancel').addEventListener('click', () => { $('modal').hidden = true; this.settle(false); });
+    $('binds-reset').addEventListener('click', () => { Object.assign(this.s.keys, defaultKeys()); saveSettings(this.s); this.buildBinds(); });
+    onProfile(() => this.showProfile());
     addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !this.game.session || !$('modal').hidden) return;
       if (this.root.hidden) this.game.pause(); else { this.hide(); this.game.resume(); }
     });
 
     this.buildAircraft();
+    this.buildBinds();
+    this.showProfile();
     this.qualityNote();
     void this.checkServer();
     this.game.onSessionEnd = (reason) => this.showMain(reason);
@@ -108,6 +136,7 @@ export class Menu {
   // ---- visibility -------------------------------------------------------------------------
 
   showMain(message?: string): void {
+    this.playing = null;
     if (this.link && !this.link.open && !this.connecting) { this.link.close(); this.link = null; }
     this.root.hidden = false;
     this.root.classList.remove('paused');
@@ -138,9 +167,32 @@ export class Menu {
     for (const p of this.root.querySelectorAll<HTMLElement>('.panel')) p.hidden = p.id !== `panel-${name}`;
     for (const b of this.root.querySelectorAll<HTMLElement>('.nav button[data-panel]')) b.classList.toggle('active', b.dataset.panel === name);
     if (name === 'browser') void this.refreshRooms();
+    if (name === 'settings') this.setCamera(String(this.s.camera));
+    if (name === 'aircraft') this.showUpgrades();
+    this.stopCapture();
+  }
+
+  private settle(ok: boolean): void {
+    const a = this.answer;
+    this.answer = null;
+    $('modal-cancel').hidden = true;
+    a?.(ok);
+  }
+
+  /** Yes/no question; resolves true when confirmed. */
+  private ask(text: string, yes: string): Promise<boolean> {
+    this.settle(false);
+    this.busyNow = false;
+    $('modal-text').textContent = text;
+    $('modal-spin').hidden = true;
+    $('modal-ok').textContent = yes;
+    $('modal-cancel').hidden = false;
+    $('modal').hidden = false;
+    return new Promise((resolve) => { this.answer = resolve; });
   }
 
   private busy(text: string): void {
+    this.settle(false);
     this.busyNow = true;
     $('modal-text').textContent = text;
     $('modal-spin').hidden = false;
@@ -149,6 +201,7 @@ export class Menu {
   }
 
   private alert(text: string): void {
+    this.settle(false);
     this.busyNow = false;
     $('modal-text').textContent = text;
     $('modal-spin').hidden = true;
@@ -196,17 +249,27 @@ export class Menu {
   }
 
   /** Opens (or reuses) the lobby connection and introduces this player to the server. */
-  private async lobby(): Promise<WsLink> {
+  private lobby(quiet = false): Promise<WsLink> {
+    if (!quiet) this.quiet = false;
+    if (!this.lobbying) {
+      this.quiet = quiet;
+      this.lobbying = this.openLobby().finally(() => { this.lobbying = null; });
+    }
+    return this.lobbying;
+  }
+
+  private async openLobby(): Promise<WsLink> {
     const url = serverUrl();
     if (!url) throw new Error('Online play has not been set up yet. Practice Mode works offline.');
     let link = this.link;
+    if (link && link.open && link === this.playing) return link;
     if (!link || !link.open) {
       link = new WsLink(url);
       this.link = link;
       this.connecting = true;
       try {
         const l = link;
-        await l.connect((m) => { if (this.link === l) this.busy(m); });
+        await l.connect((m) => { if (this.link === l && !this.quiet) this.busy(m); });
       } catch {
         link.close();
         if (this.link === link) this.link = null;
@@ -215,7 +278,8 @@ export class Menu {
         this.connecting = false;
       }
     }
-    const hello = await link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft }, 'hello');
+    // The signed save is how the server recognises a returning player: no account, nothing to type.
+    const hello = await link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft, save: savedToken() }, 'hello');
     if (hello.t === 'hello' && hello.v !== PROTOCOL_VERSION) throw new Error('This page is out of date. Please reload it.');
     return link;
   }
@@ -240,6 +304,7 @@ export class Menu {
     const w = await this.online(label, msg, 'welcome');
     if (w?.t !== 'welcome' || !this.link?.open) return;
     this.hide();
+    this.playing = this.link;
     this.game.start(this.link, w);
   }
 
@@ -282,7 +347,11 @@ export class Menu {
     if (!url) { set('bad', 'Multiplayer is not set up yet. Practice Mode works offline.'); return; }
     if (!line.classList.contains('ok')) set('wait', 'Contacting the multiplayer server…');
     const h = await probeServer(url);
-    if (h?.ok) set('ok', `Multiplayer online · ${h.players} pilot${h.players === 1 ? '' : 's'} flying`);
+    if (h?.ok) {
+      set('ok', `Multiplayer online · ${h.players} pilot${h.players === 1 ? '' : 's'} flying`);
+      // Fetch the coin balance in the background so the menu and hangar are up to date.
+      if (!this.game.session && !this.link?.open && !this.lobbying) this.lobby(true).catch(() => { /* shown when the player goes online */ });
+    }
     else set('bad', 'Multiplayer server unreachable. Practice Mode works offline.');
   }
 
@@ -306,6 +375,7 @@ export class Menu {
     this.s.aircraft = id;
     for (const b of $('aircraft-list').querySelectorAll('button')) b.classList.toggle('on', b.dataset.id === String(id));
     $('nav-aircraft').textContent = a.name;
+    this.showUpgrades();
     const info = $('aircraft-info');
     info.replaceChildren();
     info.appendChild(document.createElement('h3')).textContent = `${a.name} · ${a.role}`;
@@ -324,6 +394,94 @@ export class Menu {
     saveSettings(this.s);
     if (this.game.session) this.game.session.setAircraft(id);
     else this.game.setShowcase(id);
+  }
+
+  // ---- coins and upgrades -----------------------------------------------------------------
+
+  private showProfile(): void {
+    const coins = profile()?.coins;
+    $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);
+    this.showUpgrades();
+  }
+
+  private showUpgrades(): void {
+    const box = $('upgrades'), p = profile(), base = AIRCRAFT[this.s.aircraft];
+    if (!box || !base) return;
+    const levels = cleanLevels(p?.up[base.key]), now = upgradedDef(base, levels);
+    $('upgrade-note').textContent = !p ? 'Go online once to open your account-free pilot profile.'
+      : p.persist ? `for the ${base.name}` : `for the ${base.name} · this server is not keeping long-term saves`;
+    box.replaceChildren();
+    UPGRADE_CATS.forEach((cat, i) => {
+      const lv = levels[i], cost = upgradeCost(lv), info = UPGRADE_INFO[cat];
+      const row = box.appendChild(document.createElement('div'));
+      row.className = 'up';
+      row.title = info.desc;
+      row.appendChild(document.createElement('span')).textContent = info.name;
+      const pips = row.appendChild(document.createElement('i'));
+      for (let n = 0; n < UPGRADE_MAX; n++) pips.appendChild(document.createElement('b')).className = n < lv ? 'on' : '';
+      const stat = row.appendChild(document.createElement('em'));
+      stat.textContent = UPGRADE_STAT[cat](now);
+      const btn = row.appendChild(document.createElement('button'));
+      btn.className = 'small';
+      if (lv >= UPGRADE_MAX) { btn.textContent = 'Maxed'; btn.disabled = true; return; }
+      const next = levels.slice();
+      next[i]++;
+      const after = UPGRADE_STAT[cat](upgradedDef(base, next));
+      stat.textContent += ` → ${after}`;
+      btn.textContent = `${cost} coins`;
+      btn.disabled = !p || p.coins < cost;
+      btn.addEventListener('click', () => void this.buy(base, i, lv + 1, cost, `${UPGRADE_STAT[cat](now)} → ${after}`));
+    });
+  }
+
+  private async buy(a: AircraftDef, cat: number, level: number, cost: number, change: string): Promise<void> {
+    const info = UPGRADE_INFO[UPGRADE_CATS[cat]];
+    const left = (profile()?.coins ?? 0) - cost;
+    if (!(await this.ask(`Upgrade ${a.name} · ${info.name} to level ${level}?\n${change}\nCost: ${cost} coins (you will have ${left} left).`, `Buy for ${cost}`))) return;
+    const r = await this.online('Purchasing…', { t: 'buy', a: a.id, cat }, 'profile');
+    if (r?.t === 'profile') this.game.sfx.lockOn();
+  }
+
+  // ---- key bindings -----------------------------------------------------------------------
+
+  private buildBinds(): void {
+    const box = $('binds');
+    box.replaceChildren();
+    for (const [id, label] of ACTIONS) {
+      const row = box.appendChild(document.createElement('label'));
+      row.textContent = label;
+      const b = row.appendChild(document.createElement('button'));
+      b.className = 'small';
+      b.textContent = keyName(this.s.keys[id]);
+      b.addEventListener('click', () => this.rebind(id, b));
+    }
+  }
+
+  private stopCapture(): void {
+    if (!this.capture) return;
+    removeEventListener('keydown', this.capture, true);
+    this.capture = null;
+    this.buildBinds();
+  }
+
+  /** Waits for the next key press and binds it to `id`; a key already in use swaps with the old one. */
+  private rebind(id: Action, button: HTMLButtonElement): void {
+    this.stopCapture();
+    button = [...$('binds').querySelectorAll('button')][ACTIONS.findIndex((a) => a[0] === id)] ?? button;
+    button.textContent = 'Press a key…';
+    button.classList.add('on');
+    this.capture = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code !== 'Escape' && e.code) {
+        const keys = this.s.keys, old = keys[id];
+        for (const [other] of ACTIONS) if (other !== id && keys[other] === e.code) keys[other] = old;
+        keys[id] = e.code;
+        saveSettings(this.s);
+      }
+      this.stopCapture();
+    };
+    addEventListener('keydown', this.capture, true);
   }
 
   private qualityNote(): void {

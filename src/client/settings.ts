@@ -3,33 +3,75 @@ import { AIRCRAFT } from '../shared/aircraft.ts';
 
 export type Quality = 'auto' | 'low' | 'medium' | 'high';
 export type QualityLevel = Exclude<Quality, 'auto'>;
-export type ControlMode = 'mouseAim' | 'direct';
+export type ControlMode = 'keyboard' | 'mouseAim' | 'direct';
+
+/** Every bindable action: id, label shown in the controls screen, default key (KeyboardEvent.code). */
+export const ACTIONS = [
+  ['pitchUp', 'Pitch up (climb)', 'KeyW'],
+  ['pitchDown', 'Pitch down (dive)', 'KeyS'],
+  ['turnLeft', 'Turn left', 'KeyA'],
+  ['turnRight', 'Turn right', 'KeyD'],
+  ['rollLeft', 'Roll left', 'KeyQ'],
+  ['rollRight', 'Roll right', 'KeyE'],
+  ['throttleUp', 'Throttle up', 'ArrowUp'],
+  ['throttleDown', 'Throttle down', 'ArrowDown'],
+  ['fire', 'Machine guns', 'Space'],
+  ['missile', 'Homing missile', 'KeyF'],
+  ['bomb', 'Drop bomb', 'KeyB'],
+  ['target', 'Next target', 'KeyT'],
+  ['level', 'Level the aircraft', 'KeyX'],
+  ['camera', 'Change camera', 'KeyC'],
+  ['brake', 'Air brake', 'ShiftLeft'],
+  ['reload', 'Reload guns', 'KeyR'],
+  ['scoreboard', 'Scoreboard (hold)', 'Tab'],
+] as const;
+export type Action = (typeof ACTIONS)[number][0];
+export type KeyMap = Record<Action, string>;
+export const defaultKeys = (): KeyMap => Object.fromEntries(ACTIONS.map(([id, , code]) => [id, code])) as KeyMap;
+
+/** Short label for a key code, for buttons and on-screen hints. */
+export function keyName(code: string): string {
+  const arrows: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+  if (arrows[code]) return arrows[code];
+  return code.replace(/^Key|^Digit/, '').replace(/^Numpad/, 'Num ').replace(/^(Shift|Control|Alt)(Left|Right)$/, (_m, k, side) => `${side[0]}-${k === 'Control' ? 'Ctrl' : k}`);
+}
+
+export const CAMERAS = ['Chase', 'Cockpit', 'Bomb sight'] as const;
 
 export interface Settings {
+  /** Settings format version, for one-off migrations. */
+  v: number;
   name: string;
   aircraft: number;
   quality: Quality;
   control: ControlMode;
+  keys: KeyMap;
+  /** Keyboard flight: roll back to wings-level when the turn keys are released. */
+  autoLevel: boolean;
   sensitivity: number;
   invertY: boolean;
   fov: number;
   volume: number;
   showFps: boolean;
-  cockpit: boolean;
+  /** Index into CAMERAS. */
+  camera: number;
   quickMode: 'any' | 'tdm' | 'ffa';
 }
 
 const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
-  name: '', aircraft: 0, quality: 'auto', control: 'mouseAim', sensitivity: 1, invertY: false,
-  fov: 70, volume: 0.6, showFps: true, cockpit: false, quickMode: 'any',
+  v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), autoLevel: true, sensitivity: 1, invertY: false,
+  fov: 70, volume: 0.6, showFps: true, camera: 0, quickMode: 'any',
 };
 
 export function loadSettings(): Settings {
   let saved: Partial<Settings> = {};
   try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}; } catch { /* corrupted or blocked storage */ }
-  const s = { ...DEFAULTS, ...saved };
+  const s: Settings = { ...DEFAULTS, ...saved, keys: { ...defaultKeys(), ...(saved.keys ?? {}) } };
+  // Version 2 introduced keyboard flight as the standard control scheme.
+  if (saved.v !== 2) { s.v = 2; s.control = 'keyboard'; }
   if (!AIRCRAFT[s.aircraft]) s.aircraft = 0;
+  if (!(s.camera >= 0 && s.camera < CAMERAS.length)) s.camera = 0;
   if (!s.name) s.name = `Pilot ${Math.floor(100 + Math.random() * 900)}`;
   return s;
 }

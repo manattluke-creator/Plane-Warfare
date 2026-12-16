@@ -85,11 +85,18 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .hud-warn { position: absolute; top: 62%; left: 0; right: 0; text-align: center; font-size: 1.25rem; font-weight: 800; color: #ff4b3e; letter-spacing: 0.1em; animation: blink 0.7s steps(2) infinite; }
 .hud-warn.soft { color: #ffd27a; animation: none; }
 @keyframes blink { 50% { opacity: 0.25; } }
-.hud-panel { position: absolute; bottom: 44px; background: rgb(4 14 22 / 0.5); border: 1px solid rgb(168 255 184 / 0.3); padding: 8px 12px; min-width: 170px; }
+.hud-panel { position: absolute; bottom: 40px; background: rgb(4 14 22 / 0.5); border: 1px solid rgb(168 255 184 / 0.3); padding: 8px 12px; min-width: 170px; }
 .hud-left { left: 12px; } .hud-right { right: 12px; }
 .hud-row { display: flex; align-items: baseline; gap: 8px; font-size: 0.8rem; } .hud-label { width: 3rem; opacity: 0.75; }
 .hud-value { font-size: 1.15rem; font-weight: 700; color: #fff; margin-left: auto; } .hud-unit { width: 2.4rem; opacity: 0.7; font-size: 0.7rem; }
 .hud-bar { height: 6px; background: rgb(255 255 255 / 0.15); margin: 3px 0 5px; } .hud-fill { height: 100%; background: #a8ffb8; width: 0; } .hud-fill.warn { background: #ff4b3e; }
+.hud-target { position: absolute; top: 148px; left: 12px; font-size: 0.78rem; background: rgb(4 14 22 / 0.5); border-left: 3px solid #ff5a4d; padding: 3px 8px; color: #fff; max-width: 15rem; white-space: nowrap; max-width: none; width: max-content; }
+.hud-toasts { position: absolute; top: 15%; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.hud-toast { font-size: 1rem; font-weight: 800; color: #ffd27a; background: rgb(0 0 0 / 0.45); padding: 2px 10px; animation: toast 3.2s ease-out forwards; }
+.hud-toast span { font-weight: 400; color: #fff; font-size: 0.8rem; }
+@keyframes toast { 0% { opacity: 0; transform: translateY(8px); } 8%, 75% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+.hud-help { position: absolute; bottom: 8px; left: 310px; right: 200px; margin: 0 auto; width: fit-content; max-width: calc(100% - 510px); font-size: 0.74rem; line-height: 1.35; color: #fff; background: rgb(4 14 22 / 0.55); padding: 3px 10px; text-align: center; }
+.hud-board-foot { text-align: center; margin-top: 0.7rem; font-weight: 800; color: #ffd27a; }
 .hud-hint { position: absolute; bottom: 18%; left: 0; right: 0; text-align: center; font-size: 1rem; color: #fff; }
 .hud-board { position: absolute; top: 14%; left: 50%; transform: translateX(-50%); width: min(44rem, 92vw); background: rgb(6 16 24 / 0.9); border-top: 4px solid #ffd27a;
   padding: 1rem 1.2rem; font-family: system-ui, sans-serif; color: #eef3f6; text-shadow: none; }
@@ -103,3 +110,30 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
   #menu { gap: 1rem; padding: 2vh 2vw; } .menu-col { width: 17rem; gap: 0.45rem; } .logo { font-size: 2.3rem; } .logo span:last-child { font-size: 1.75rem; }
   .nav > button { padding: 0.45rem 0.7rem; font-size: 0.82rem; } .panel { padding: 0.8rem 0.9rem; gap: 0.55rem; }
 }
+
+/* ---- coins, hangar upgrades, key bindings ---- */
+.coins { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.9rem; color: #cfdbe4; }
+.coins i { width: 0.95rem; height: 0.95rem; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff3c4, #ffc93c 55%, #b8860b); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35); }
+.coins b { color: #ffd27a; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.sub { font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: #cfdbe4; margin-top: 0.1rem; }
+.sub .muted { text-transform: none; letter-spacing: 0; margin-left: 0.4rem; }
+#aircraft-info { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.2rem; }
+#aircraft-info h3, #aircraft-info p { grid-column: 1 / -1; }
+#aircraft-info p { font-size: 0.85rem; margin: 0.2rem 0 0.3rem; }
+.upgrades { display: flex; flex-direction: column; }
+.up { display: grid; grid-template-columns: 9.5rem 4.6rem 1fr 6.4rem; align-items: center; gap: 0.6rem; padding: 0.16rem 0; border-top: 1px solid rgb(255 255 255 / 0.08); font-size: 0.8rem; }
+.up span { font-weight: 700; }
+.up i { display: flex; gap: 3px; } .up i b { flex: 1; height: 0.5rem; background: rgb(255 255 255 / 0.14); } .up i b.on { background: #ffd27a; }
+.up em { font-style: normal; color: #a9b8c4; font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.up button { text-align: center !important; transform: none !important; border-left-width: 1px !important; padding: 0.22rem 0.3rem; }
+.up button:disabled, .binds button:disabled { opacity: 0.45; cursor: default; }
+.binds { display: grid; grid-template-columns: 1fr 1fr; gap: 0.18rem 1.4rem; }
+.binds label { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.82rem; border-top: 1px solid rgb(255 255 255 / 0.08); padding-top: 0.18rem; }
+.binds button { min-width: 5.2rem; text-align: center !important; transform: none !important; border-left-width: 1px !important; padding: 0.2rem 0.4rem; text-transform: none !important; }
+.binds button.on { background: #ffd27a; color: #1a242d; }
+.tips { margin: 0; padding-left: 1.1rem; font-size: 0.8rem; color: #cfdbe4; display: flex; flex-direction: column; gap: 0.18rem; }
+.tips b { color: #ffd27a; }
+.row { align-items: center; }
+.modal-actions { display: flex; gap: 0.6rem; }
+#modal-text { white-space: pre-line; }
+.panel { max-height: 96vh; overflow-y: auto; }

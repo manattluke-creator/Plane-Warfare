@@ -5,26 +5,33 @@
  * every other aircraft and missile is drawn from.
  */
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
-import { aircraftDef, type AircraftDef } from '../shared/aircraft.ts';
+import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
 import { copyFlightState, createFlightState, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
-import { MAP_CEILING, MAP_HALF, OOB_LIMIT, terrainHeight } from '../shared/map.ts';
+import { GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, TARGET_KINDS, terrainHeight, type GroundTarget } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import {
-  BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
-  type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RosterRow, type ServerMessage, type Snapshot,
+  BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
+  type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
 import { DT } from '../shared/room.ts';
 import * as W from '../shared/weapons.ts';
+import { keyboardControls, type KeyCommand } from './flyByWire.ts';
 import type { Game } from './game.ts';
 import type { Incoming, Link } from './net.ts';
 import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
-import { saveSettings } from './settings.ts';
+import { profile } from './profile.ts';
+import { CAMERAS, keyName, saveSettings } from './settings.ts';
 import { Track } from './track.ts';
 
 /** Other aircraft are drawn this far in the past so there are always two snapshots to blend between. */
 const INTERP_MS = 130;
 const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0), ZERO = new Vector3();
 const va = new Vector3(), vb = new Vector3(), vc = new Vector3(), qa = new Quaternion(), m4 = new Matrix4();
+const COIN_TEXT: Record<RewardReason, string> = {
+  kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus',
+  win: 'Victory bonus', match: 'Match completed', death: '',
+};
+const range = (d: number): string => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`);
 
 interface PlaneView {
   id: number; model: PlaneModel; track: Track; aircraft: number; accent: number;
@@ -55,6 +62,8 @@ export class Session {
   private pred = createFlightState(); private prev = createFlightState(); private scratch = createFlightState();
   private pending: { seq: number; inp: FlightInput }[] = [];
   private seq = 0; private acc = 0; private alive = false; private myAircraft: number;
+  /** Stats in use this life (base aircraft plus the upgrades the server applied at spawn). */
+  private def: AircraftDef;
   private err = new Vector3(); private own: OwnSnap | null = null;
   private pos = new Vector3(); private quat = new Quaternion();
   // Controls.
@@ -62,6 +71,15 @@ export class Session {
   private aimYaw = 0; private aimPitch = 0; private aim = new Vector3(0, 0, -1);
   private stickX = 0; private stickY = 0; private throttle = 0.8;
   private wantMissile = false; private wantReload = false;
+  // Keyboard flight: eased key axes and what the assist is holding.
+  private kPitch = 0; private kTurn = 0; private kRoll = 0; private holdPitch = 0; private leveling = false;
+  private cmd: KeyCommand = { pitch: 0, turn: 0, roll: 0, levelWings: true, holdPitch: 0 };
+  // Ground targets (health percent, 0 = destroyed), bombing aid and earnings.
+  private targetHp: number[] = GROUND_TARGETS.map(() => 100);
+  private near: GroundTarget[] = []; private nearT = 0;
+  private impact = new Vector3(); private impactOk = false; private impactT = 0;
+  private targetSel = -1; private targetLine = '';
+  private earned = 0; private balance = -1; private helpUntil = performance.now() + 45_000;
   private gunT = 0; private gunIdx = 0; private gunSoundT = 0;
   // Targeting and warnings.
   private lockId = -1; private lockT = 0; private lockReady = false; private lockSoundT = 0; private warnT = 0; private oob = 0;
@@ -75,6 +93,8 @@ export class Session {
     this.myId = welcome.id;
     this.code = welcome.mode === 'practice' ? '' : welcome.code;
     this.myAircraft = game.settings.aircraft;
+    this.def = aircraftDef(this.myAircraft);
+    game.targets.reset();
     link.onMessage = (m) => this.onMessage(m);
     link.onStatus = (s, why) => {
       if (s === 'reconnecting') game.hud.center('CONNECTION LOST', 'Reconnecting…', 0);
@@ -98,6 +118,9 @@ export class Session {
     return {
       id: this.myId, alive: this.alive, phase: this.match?.phase, mode: this.match?.mode, code: this.code,
       pos: this.pos.toArray().map(Math.round), hp: this.own?.hp ?? 0, ammo: this.own?.ammo ?? 0,
+      missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, earned: this.earned, maxHp: this.def.hp,
+      targetsAlive: this.targetHp.filter((h) => h > 0).length, sel: this.targetSel, lock: this.lockId, lockReady: this.lockReady,
+      throttle: Number(this.throttle.toFixed(2)), speed: Math.round(this.pred.vel.length()),
       kills: me?.[4] ?? 0, deaths: me?.[5] ?? 0, roster: this.rows.length, pending: this.pending.length,
       err: Number(this.err.length().toFixed(3)), rtt: Math.round(this.link.rtt),
       others: [...this.planes.values()].filter((v) => v.shown && v.id !== this.myId).map((v) => ({ id: v.id, pos: v.pos.toArray().map(Math.round) })),
@@ -137,6 +160,13 @@ export class Session {
         break;
       case 'ev':
         this.onEvents(m.e);
+        break;
+      case 'targets':
+        this.targetHp = m.s.slice(0, GROUND_TARGETS.length);
+        this.targetHp.forEach((hp, i) => this.game.targets.set(i, hp > 0));
+        break;
+      case 'loadout':
+        if (AIRCRAFT[m.a]) { this.myAircraft = m.a; this.def = upgradedDef(aircraftDef(m.a), m.lv); }
         break;
       case 'welcome': // resumed after a reconnect: resynchronise the clock and buffers
         this.clocked = false;
@@ -179,7 +209,7 @@ export class Session {
       v.seen = s.tick;
       v.track.push(s.time, p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw, p.vx, p.vy, p.vz);
       v.hp = p.hp; v.flags = p.flags; v.throttle = p.throttle; v.pitch = p.pitch; v.yaw = p.yaw; v.roll = p.roll;
-      if (p.id === this.myId) { mine = true; this.myAircraft = p.aircraft; }
+      if (p.id === this.myId) mine = true;
     }
 
     for (const mi of s.missiles) {
@@ -207,7 +237,7 @@ export class Session {
   /** Rewinds to the server's authoritative state and replays the inputs it has not processed yet. */
   private reconcile(o: OwnSnap): void {
     this.own = o;
-    const f = o.f, t = this.scratch, def = aircraftDef(this.myAircraft);
+    const f = o.f, t = this.scratch, def = this.def;
     t.pos.set(f[0], f[1], f[2]); t.quat.set(f[3], f[4], f[5], f[6]); t.vel.set(f[7], f[8], f[9]); t.ang.set(f[10], f[11], f[12]); t.throttle = f[13];
     for (const p of this.pending) stepFlight(t, p.inp, def, DT);
     if (!this.alive) {
@@ -222,6 +252,8 @@ export class Session {
       this.stickX = this.stickY = 0;
       this.throttle = 0.8;
       this.lockId = -1; this.oob = 0;
+      this.kPitch = this.kTurn = this.kRoll = 0; this.leveling = false;
+      this.holdPitch = this.aimPitch;
       this.camQ.copy(t.quat);
       return;
     }
@@ -260,18 +292,46 @@ export class Session {
           g.sfx.missile(e.id === this.myId ? 0.35 : 0.3 / (1 + va.set(e.x, e.y, e.z).distanceTo(ear) / 300));
           break;
         case 'start':
+          this.earned = 0;
           hud.center('MATCH START', this.match?.mode === 'tdm' ? 'Team Deathmatch' : 'Free-for-All', 2500);
+          break;
+        case 'bomb':
+          g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz));
+          if (e.o === this.myId) g.sfx.missile(0.12);
+          break;
+        case 'tgt':
+          this.targetHp[e.id] = e.hp;
+          break;
+        case 'tup':
+          this.targetHp[e.id] = 100;
+          g.targets.set(e.id, true);
+          break;
+        case 'tdead': {
+          this.targetHp[e.id] = 0;
+          g.targets.set(e.id, false);
+          const t = GROUND_TARGETS[e.id];
+          if (t && e.by >= 0) hud.feed(this.name(e.by), this.isFriend(e.by), e.w === 'bomb' ? 'bombed' : 'destroyed', TARGET_KINDS[t.type].name, this.friendlyTarget(t));
+          break;
+        }
+        case 'flak': {
+          const d = va.set(e.x, e.y, e.z).distanceTo(ear);
+          if (d < 2500) g.fx.flak(va);
+          if (d < 300) g.sfx.explosion(d * 3, 0.3);
+          break;
+        }
+        case 'coin':
+          if (e.id === this.myId) { this.earned += e.n; this.rosterDirty = true; hud.coin(e.n, COIN_TEXT[e.why]); }
           break;
         case 'kill': {
           const victim = this.name(e.victim), vf = this.isFriend(e.victim);
           if (e.killer >= 0) {
-            const verb = e.w === 'missile' ? 'missiled' : e.w === 'gun' ? 'shot down' : 'forced down';
+            const verb = e.w === 'missile' ? 'missiled' : e.w === 'gun' ? 'shot down' : e.w === 'bomb' ? 'bombed' : 'forced down';
             hud.feed(this.name(e.killer), this.isFriend(e.killer), verb, victim, vf, e.assists.length ? `(+${e.assists.length} assist)` : '');
-          } else hud.feed('', false, e.w === 'boundary' ? 'Out of bounds:' : 'Crashed:', victim, vf);
+          } else hud.feed('', false, e.w === 'boundary' ? 'Out of bounds:' : e.w === 'aa' ? 'Shot down by flak:' : 'Crashed:', victim, vf);
           if (e.killer === this.myId) hud.center('ENEMY DOWN', `${victim}  +100`, 2200);
           else if (e.assists.includes(this.myId)) hud.center('ASSIST', `${victim}  +50`, 1800);
           if (e.victim === this.myId) {
-            hud.center(e.killer >= 0 ? `SHOT DOWN BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : 'YOU CRASHED', '', 3000);
+            hud.center(e.killer >= 0 ? `SHOT DOWN BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : 'YOU CRASHED', '', 3000);
           }
           break;
         }
@@ -286,21 +346,27 @@ export class Session {
     this.link.update(dt);
     this.renderTime = performance.now() + this.offset - INTERP_MS;
 
-    if (inp.hit('KeyC')) { s.cockpit = !s.cockpit; saveSettings(s); }
+    if (inp.actHit('camera')) {
+      s.camera = (s.camera + 1) % CAMERAS.length;
+      saveSettings(s);
+      g.hud.center('', `${CAMERAS[s.camera]} camera`, 900);
+    }
     const k = 0.0016 * s.sensitivity, inv = s.invertY ? -1 : 1;
     if (s.control === 'mouseAim') {
       this.aimYaw -= inp.mouseX * k;
       this.aimPitch = clamp(this.aimPitch - inp.mouseY * k * inv, -1.5, 1.5);
-    } else {
+    } else if (s.control === 'direct') {
       const ease = Math.exp(-1.6 * dt);
       this.stickX = clamp(this.stickX + inp.mouseX * k * 2.2, -1, 1) * ease;
       this.stickY = clamp(this.stickY + inp.mouseY * k * 2.2, -1, 1) * ease;
     }
     const cp = Math.cos(this.aimPitch);
     this.aim.set(-Math.sin(this.aimYaw) * cp, Math.sin(this.aimPitch), -Math.cos(this.aimYaw) * cp);
-    this.throttle = clamp(this.throttle + ((inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0)) * 0.7 * dt - inp.wheel * 0.08, 0, 1);
-    if (inp.mouseHit(2) || inp.hit('KeyF')) this.wantMissile = true;
-    if (inp.hit('KeyR')) this.wantReload = true;
+    this.throttle = clamp(this.throttle + inp.axis('throttleUp', 'throttleDown') * 0.7 * dt - inp.wheel * 0.08, 0, 1);
+    if (inp.mouseHit(2) || inp.actHit('missile')) this.wantMissile = true;
+    if (inp.actHit('reload')) this.wantReload = true;
+    if (inp.actHit('target')) this.cycleTarget();
+    if (inp.actHit('level')) { this.leveling = true; this.holdPitch = 0; }
 
     this.acc += dt;
     let steps = 0;
@@ -327,20 +393,42 @@ export class Session {
     };
     if (this.alive) {
       const inv = s.invertY ? -1 : 1;
-      if (s.control === 'mouseAim') {
-        steerToward(this.pred, this.aim, this.ctl);
+      const kp = inp.axis('pitchUp', 'pitchDown') * inv, kt = inp.axis('turnRight', 'turnLeft'), kr = inp.axis('rollRight', 'rollLeft');
+      if (s.control === 'keyboard') {
+        // Keys ease in and out so a tap is a small correction; sensitivity sets how quickly and how far.
+        const rate = clamp(DT * 5 * s.sensitivity, 0.05, 1), gain = clamp(0.45 + 0.4 * s.sensitivity, 0.5, 1);
+        // Letting go takes effect about three times faster than pressing, so the aircraft stops where the pilot meant.
+        const off = Math.min(1, rate * 3);
+        this.kPitch += (kp * gain - this.kPitch) * (kp === 0 ? off : rate);
+        this.kTurn += (kt - this.kTurn) * (kt === 0 ? off : rate);
+        this.kRoll += (kr - this.kRoll) * (kr === 0 ? off : rate);
+        if (kp !== 0 || kt !== 0 || kr !== 0) this.leveling = false;
+        const c = this.cmd;
+        c.pitch = Math.abs(this.kPitch) < 0.03 ? 0 : this.kPitch;
+        c.turn = Math.abs(this.kTurn) < 0.03 ? 0 : this.kTurn;
+        c.roll = Math.abs(this.kRoll) < 0.03 ? 0 : this.kRoll;
+        // While the pilot is pitching, the attitude to hold afterwards follows the nose.
+        if (c.pitch !== 0) this.holdPitch = Math.asin(clamp(va.copy(FWD).applyQuaternion(this.pred.quat).y, -1, 1));
+        c.holdPitch = this.holdPitch;
+        c.levelWings = s.autoLevel || this.leveling;
+        keyboardControls(this.pred, this.def, c, this.ctl);
         pkt.pitch = this.ctl.pitch; pkt.yaw = this.ctl.yaw; pkt.roll = this.ctl.roll;
-      } else { pkt.pitch = -this.stickY * inv; pkt.roll = this.stickX; }
-      const kp = (inp.down('ArrowUp') ? 1 : 0) - (inp.down('ArrowDown') ? 1 : 0);
-      const kr = (inp.down('ArrowRight') || inp.down('KeyE') ? 1 : 0) - (inp.down('ArrowLeft') || inp.down('KeyQ') ? 1 : 0);
-      const ky = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0);
-      if (kp !== 0) pkt.pitch = kp * inv;
-      if (kr !== 0) pkt.roll = kr;
-      if (ky !== 0) pkt.yaw = ky;
-      if (inp.mouseDown(0) || inp.down('Space')) pkt.buttons |= BTN_FIRE;
-      if (inp.down('KeyX')) pkt.buttons |= BTN_BRAKE;
-      if (this.wantMissile) { pkt.buttons |= BTN_MISSILE; if (this.lockReady) pkt.target = this.lockId; }
+      } else {
+        if (s.control === 'mouseAim') {
+          steerToward(this.pred, this.aim, this.ctl);
+          pkt.pitch = this.ctl.pitch; pkt.yaw = this.ctl.yaw; pkt.roll = this.ctl.roll;
+        } else { pkt.pitch = -this.stickY * inv; pkt.roll = this.stickX; }
+        if (kp !== 0) pkt.pitch = kp;
+        if (kr !== 0) pkt.roll = kr;
+        if (kt !== 0) pkt.yaw = kt;
+      }
+      if (inp.mouseDown(0) || inp.act('fire')) pkt.buttons |= BTN_FIRE;
+      if (inp.act('brake')) pkt.buttons |= BTN_BRAKE;
+      if (inp.act('bomb')) pkt.buttons |= BTN_BOMB;
+      if (this.wantMissile) pkt.buttons |= BTN_MISSILE;
       if (this.wantReload) pkt.buttons |= BTN_RELOAD;
+      // The server tracks the lock itself; this tells it which enemy the pilot means.
+      if (this.lockId >= 0) pkt.target = this.lockId;
     }
     this.wantMissile = this.wantReload = false;
     quantizeInput(pkt);
@@ -351,7 +439,7 @@ export class Session {
     this.ctl.pitch = fi.pitch; this.ctl.yaw = fi.yaw; this.ctl.roll = fi.roll; this.ctl.brake = fi.brake;
     if (!this.alive) return;
 
-    const def = aircraftDef(this.myAircraft);
+    const def = this.def;
     copyFlightState(this.prev, this.pred);
     stepFlight(this.pred, fi, def, DT);
 
@@ -382,7 +470,7 @@ export class Session {
         if (v.shown) { v.pos.copy(this.pos); v.quat.copy(this.quat); v.vel.copy(this.pred.vel); }
       } else v.shown = v.seen === this.lastTick && v.track.sample(this.renderTime, v.pos, v.quat, v.vel);
       const root = v.model.root;
-      root.visible = v.shown && ((v.flags & PF_PROTECTED) === 0 || blink);
+      root.visible = v.shown && ((v.flags & PF_PROTECTED) === 0 || blink) && !(me && g.settings.camera === 2);
       if (!v.shown) continue;
       root.position.copy(v.pos);
       root.quaternion.copy(v.quat);
@@ -413,24 +501,65 @@ export class Session {
     }
   }
 
+  private friendlyTarget(t: GroundTarget): boolean {
+    const mine = this.roster.get(this.myId)?.[2] ?? -1;
+    return this.match?.mode === 'tdm' && t.team >= 0 && t.team === mine;
+  }
+
+  /** T: step through the enemy aircraft in view, nearest the nose first. */
+  private cycleTarget(): void {
+    if (!this.alive) return;
+    const fwd = va.copy(FWD).applyQuaternion(this.quat);
+    const list: { id: number; ang: number }[] = [];
+    for (const v of this.planes.values()) {
+      if (!v.shown || this.isFriend(v.id)) continue;
+      vb.subVectors(v.pos, this.pos);
+      if (vb.length() < 6000) list.push({ id: v.id, ang: fwd.angleTo(vb) });
+    }
+    if (!list.length) { this.targetSel = -1; this.game.hud.center('', 'No enemy aircraft in range', 900); return; }
+    list.sort((a, b) => a.ang - b.ang);
+    const i = list.findIndex((e) => e.id === this.targetSel);
+    this.targetSel = list[(i + 1) % list.length].id;
+    this.game.sfx.lockTick();
+  }
+
   private updateCamera(dt: number): void {
     const g = this.game, cam = g.camera, s = g.settings;
     let fov = s.fov;
     if (this.alive) {
       const mouseAim = s.control === 'mouseAim';
-      // Mouse aim looks where the mouse points; direct control trails the aircraft's own attitude.
-      if (mouseAim) qa.setFromRotationMatrix(m4.lookAt(ZERO, this.aim, UP)); else qa.copy(this.quat);
-      this.camQ.slerp(qa, 1 - Math.exp(-(mouseAim ? 14 : 7) * dt));
-      if (s.cockpit) {
-        const c = aircraftDef(this.myAircraft).cockpit;
-        cam.position.set(c[0], c[1], c[2]).applyQuaternion(this.quat).add(this.pos);
-        cam.quaternion.copy(mouseAim ? this.camQ : this.quat);
-      } else {
-        cam.position.set(0, 4.4, 18).applyQuaternion(this.camQ).add(this.pos);
+      const fwd = va.copy(FWD).applyQuaternion(this.quat);
+      if (s.camera === 2) {
+        // Bomb sight: look down and ahead along the heading, so the ground scrolls toward the impact marker.
+        const h = Math.hypot(fwd.x, fwd.z);
+        if (h > 0.15) {
+          vb.set(fwd.x / h * 0.74, -0.67, fwd.z / h * 0.74);
+          qa.setFromRotationMatrix(m4.lookAt(ZERO, vb, vc.set(fwd.x, 0, fwd.z)));
+          this.camQ.slerp(qa, 1 - Math.exp(-6 * dt));
+        }
+        cam.position.set(0, -2.5, 0).add(this.pos);
         cam.quaternion.copy(this.camQ);
+      } else {
+        if (mouseAim) qa.setFromRotationMatrix(m4.lookAt(ZERO, this.aim, UP));
+        else {
+          // Follow the nose but only part of the bank, so turns read clearly without the horizon spinning.
+          vb.copy(UP).applyQuaternion(this.quat);
+          const w = 0.62 * clamp(vb.y * 2, 0, 1) * (1 - fwd.y * fwd.y);
+          vb.multiplyScalar(1 - w).addScaledVector(UP, w);
+          qa.setFromRotationMatrix(m4.lookAt(ZERO, fwd, vb));
+        }
+        this.camQ.slerp(qa, 1 - Math.exp(-(mouseAim ? 14 : 5.5) * dt));
+        if (s.camera === 1) {
+          const c = this.def.cockpit;
+          cam.position.set(c[0], c[1], c[2]).applyQuaternion(this.quat).add(this.pos);
+          cam.quaternion.copy(mouseAim ? this.camQ : this.quat);
+        } else {
+          if (mouseAim) cam.position.set(0, 4.4, 18); else cam.position.set(0, 5.6, 21);
+          cam.position.applyQuaternion(this.camQ).add(this.pos);
+          cam.quaternion.copy(this.camQ);
+        }
       }
-      const def = aircraftDef(this.myAircraft);
-      fov += clamp(this.pred.vel.length() / def.maxSpeed - 0.6, 0, 0.7) * 16;
+      fov += clamp(this.pred.vel.length() / this.def.maxSpeed - 0.6, 0, 0.7) * (s.camera === 2 ? 0 : 16);
     } else {
       // Death camera: slow orbit around the wreck.
       this.orbit += dt * 0.35;
@@ -447,19 +576,54 @@ export class Session {
     cam.updateMatrixWorld();
   }
 
+  /** Nearest standing ground targets (refreshed twice a second) and where a bomb dropped now would land. */
+  private scanGround(dt: number): void {
+    if ((this.nearT -= dt) <= 0) {
+      this.nearT = 0.5;
+      const list: { t: GroundTarget; d: number }[] = [];
+      for (const t of GROUND_TARGETS) {
+        if (this.targetHp[t.id] <= 0) continue;
+        const d = Math.hypot(t.x - this.pos.x, t.z - this.pos.z);
+        if (d < 4000) list.push({ t, d });
+      }
+      list.sort((a, b) => a.d - b.d);
+      this.near = list.slice(0, 8).map((e) => e.t);
+    }
+    if ((this.impactT -= dt) <= 0) {
+      this.impactT = 0.1;
+      this.impactOk = false;
+      if ((this.own?.bombs ?? 0) > 0) {
+        const p = vb.set(0, -1.6, 0).applyQuaternion(this.quat).add(this.pos), v = vc.copy(this.pred.vel), h = 0.1;
+        for (let i = 0; i < 250; i++) {
+          v.y -= W.BOMB_GRAVITY * h;
+          p.addScaledVector(v, h);
+          const ground = Math.max(0, terrainHeight(p.x, p.z));
+          if (p.y <= ground) { this.impact.set(p.x, ground, p.z); this.impactOk = true; break; }
+        }
+      }
+    }
+  }
+
   /** Missile lock logic plus everything drawn on the HUD canvas. */
   private drawHud(dt: number): void {
     const g = this.game, hud = g.hud;
     hud.begin();
+    this.targetLine = '';
     if (this.alive) {
+      this.scanGround(dt);
       const fwd = va.copy(FWD).applyQuaternion(this.quat);
-      const canLock = this.own?.pylons.some((c) => c <= 0) ?? false;
+      const stock = this.own?.missiles ?? 0;
+      const canLock = stock > 0 && (this.own?.pylons.some((c) => c <= 0) ?? false);
+      let sel = this.planes.get(this.targetSel) ?? null;
+      if (sel && (!sel.shown || this.isFriend(sel.id))) { sel = null; this.targetSel = -1; }
       let best = -1, bestAng = W.LOCK_CONE, lead: PlaneView | null = null, leadAng = 0.45;
       for (const v of this.planes.values()) {
         if (!v.shown || this.isFriend(v.id)) continue;
         vb.subVectors(v.pos, this.pos);
         const dist = vb.length(), ang = fwd.angleTo(vb);
-        if (canLock && dist < W.LOCK_RANGE && ang < bestAng) { bestAng = ang; best = v.id; }
+        if (canLock && dist < W.LOCK_RANGE && ang < W.LOCK_CONE) {
+          if (v === sel) { best = v.id; bestAng = -1; } else if (ang < bestAng) { bestAng = ang; best = v.id; }
+        }
         if (dist < 1400 && ang < leadAng) { leadAng = ang; lead = v; }
       }
       if (best >= 0 && best === this.lockId) this.lockT += dt; else { this.lockId = best; this.lockT = 0; }
@@ -470,9 +634,29 @@ export class Session {
         this.lockSoundT = lock >= 1 ? 0.4 : 0.2;
         if (lock >= 1) g.sfx.lockOn(); else g.sfx.lockTick();
       }
+      const practice = this.match?.mode === 'practice';
+      for (const t of this.near) {
+        const d = vb.set(t.x, t.y + 6, t.z).distanceTo(this.pos), friend = this.friendlyTarget(t);
+        hud.groundMarker(vb, friend || d > 2200 ? '' : `${TARGET_KINDS[t.type].name} ${range(d)}`, this.targetHp[t.id] / 100, friend);
+      }
+      if (this.impactOk) hud.impact(this.impact);
       for (const v of this.planes.values()) {
         if (!v.shown || v.id === this.myId) continue;
         hud.marker(v.pos, this.name(v.id), v.pos.distanceTo(this.pos), this.isFriend(v.id), v.id === this.lockId ? lock : -1, v.hp);
+      }
+      const shown = sel ?? target ?? null;
+      if (shown) {
+        const d = shown.pos.distanceTo(this.pos);
+        if (sel) hud.selected(sel.pos, d);
+        const state = shown.id !== this.lockId ? (stock <= 0 ? 'NO MISSILES' : d > W.LOCK_RANGE ? 'OUT OF RANGE' : !canLock ? 'RELOADING' : 'NOT IN SIGHT')
+          : lock >= 1 ? 'LOCKED · FIRE' : `LOCKING ${Math.round(lock * 100)}%`;
+        this.targetLine = `TARGET  ${this.name(shown.id)} · ${shown.model.def.name} · ${range(d)} · HP ${Math.round(shown.hp * 100)}%  —  ${state}`;
+      } else {
+        const t = this.near.find((n) => !this.friendlyTarget(n));
+        if (t) {
+          const d = Math.hypot(t.x - this.pos.x, t.z - this.pos.z), kind = TARGET_KINDS[t.type];
+          if (d < 2500) this.targetLine = `GROUND TARGET  ${kind.name} · ${range(d)} · ${Math.round(this.targetHp[t.id])}%` + (practice ? '' : ` · ${kind.coins} coins`);
+        }
       }
       if (lead) {
         const tof = lead.pos.distanceTo(this.pos) / W.BULLET_SPEED;
@@ -481,6 +665,9 @@ export class Session {
       hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800));
       if (g.settings.control === 'mouseAim') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
       hud.radarBegin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z));
+      for (const t of GROUND_TARGETS) {
+        if (this.targetHp[t.id] > 0) hud.radarGround(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
+      }
       for (const v of this.planes.values()) {
         if (v.shown && v.id !== this.myId) hud.radarBlip(v.pos.x - this.pos.x, v.pos.z - this.pos.z, this.isFriend(v.id));
       }
@@ -499,8 +686,18 @@ export class Session {
     return m.winner === this.myId ? 'VICTORY' : `${this.name(m.winner).toUpperCase()} WINS`;
   }
 
+  /** Key reminder for the first part of a sortie, written from the player's own bindings. */
+  private helpLine(): string {
+    const s = this.game.settings, k = s.keys, n = keyName;
+    if (performance.now() > this.helpUntil) return '';
+    const fly = s.control === 'keyboard'
+      ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
+      : 'Mouse steers';
+    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
+  }
+
   private updateStatus(dt: number): void {
-    const g = this.game, m = this.match, def = aircraftDef(this.myAircraft);
+    const g = this.game, m = this.match, def = this.def;
     const speed = this.alive ? this.pred.vel.length() : 0;
     const outside = this.alive && (Math.abs(this.pos.x) > MAP_HALF || Math.abs(this.pos.z) > MAP_HALF || this.pos.y > MAP_CEILING + 300);
     this.oob = outside ? this.oob + dt : 0;
@@ -510,6 +707,7 @@ export class Session {
 
     const me = this.roster.get(this.myId);
     const serverNow = performance.now() + this.offset;
+    const practice = m?.mode === 'practice';
     let scoreLine = '', timer = '', note = '';
     if (m) {
       if (m.mode === 'tdm') scoreLine = `RED ${m.teamScores[0]}  :  ${m.teamScores[1]} BLUE   ·   first to ${m.scoreLimit}`;
@@ -517,10 +715,10 @@ export class Session {
         const top = this.rows.reduce<RosterRow | null>((a, r) => (!a || r[4] > a[4] ? r : a), null);
         scoreLine = `KILLS ${me?.[4] ?? 0} / ${m.scoreLimit}` + (top && top[0] !== this.myId ? `   ·   Leader: ${top[1]} ${top[4]}` : '');
       } else scoreLine = `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
-      if (m.mode !== 'practice') {
+      if (!practice) {
         if (m.phase === 'playing') timer = mmss(m.endsAt - serverNow);
         else if (m.phase === 'ended') timer = `Next match in ${Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000))}`;
-        else { timer = 'WARM-UP'; note = `Waiting for another pilot. Invite code: ${m.code}`; }
+        else { timer = 'WARM-UP'; note = `Waiting for another pilot (no coins in warm-up). Invite code: ${m.code}`; }
       }
     }
     const ground = this.alive ? Math.max(0, terrainHeight(this.pos.x, this.pos.z)) : 0;
@@ -533,13 +731,19 @@ export class Session {
       missileWarn, stall: this.alive && speed < def.minSpeed * 1.15,
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note,
+      missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
+      target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned,
     }, dt);
-    g.hud.setHint(g.input.enabled && !g.input.locked ? 'Click to take control of your aircraft' : '');
+    g.hud.setHint(g.input.enabled && g.input.wantLock && !g.input.locked ? 'Click to take control of your aircraft' : '');
 
     const ended = m?.phase === 'ended';
-    const show = ended || (g.input.enabled && g.input.down('Tab'));
+    const show = ended || (g.input.enabled && g.input.act('scoreboard'));
+    const balance = profile()?.coins ?? 0;
+    if (balance !== this.balance) { this.balance = balance; this.rosterDirty = true; }
     if (show !== this.boardShown || (show && this.rosterDirty)) {
-      g.hud.scoreboard(show, this.rows, m, this.myId, ended ? this.resultTitle() : '');
+      const footer = practice ? 'Practice Mode · coins are only earned in online matches'
+        : `Coins earned this match: +${this.earned}   ·   Balance: ${balance}`;
+      g.hud.scoreboard(show, this.rows, m, this.myId, ended ? this.resultTitle() : '', footer);
       this.boardShown = show;
       this.rosterDirty = false;
     }

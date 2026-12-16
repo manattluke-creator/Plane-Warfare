@@ -3,9 +3,13 @@
  * tracers, one for glowing particles, one for smoke/debris. Nothing is allocated during play.
  */
 import {
-  AdditiveBlending, BoxGeometry, Color, Group, IcosahedronGeometry, InstancedMesh, MeshBasicMaterial, Vector3,
+  AdditiveBlending, BoxGeometry, Color, CylinderGeometry, Group, IcosahedronGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Quaternion, Vector3,
 } from 'three';
+import { BOMB_GRAVITY } from '../../shared/weapons.ts';
+import { terrainHeight } from '../../shared/map.ts';
 
+const MAX_BOMBS = 48;
+const BACK = new Vector3(0, 0, 1);
 const STRIDE = 16; // x y z vx vy vz life maxLife size0 size1 r0 g0 b0 r1 g1 b1
 
 class ParticlePool {
@@ -88,6 +92,11 @@ export class Effects {
   private trN = 0;
   private budget: number;
   private v = new Vector3();
+  // Falling bombs: a fixed pool flown locally from the server's release event.
+  private bombMesh: InstancedMesh;
+  private bombs = new Float32Array(MAX_BOMBS * 7); // x y z vx vy vz id
+  private bombN = 0;
+  private m4 = new Matrix4(); private q4 = new Quaternion(); private one = new Vector3(1, 1, 1);
 
   /** `budget` scales particle counts with the graphics setting. */
   constructor(budget: number) {
@@ -101,7 +110,12 @@ export class Effects {
     );
     this.tracers.frustumCulled = false;
     this.tracers.count = 0;
-    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers);
+    const bombGeo = new CylinderGeometry(0.55, 0.3, 3.2, 6);
+    bombGeo.rotateX(Math.PI / 2);
+    this.bombMesh = new InstancedMesh(bombGeo, new MeshBasicMaterial({ color: 0x2c3136 }), MAX_BOMBS);
+    this.bombMesh.frustumCulled = false;
+    this.bombMesh.count = 0;
+    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers, this.bombMesh);
   }
 
   /** A bullet streak; purely cosmetic (hits are decided by the server). */
@@ -138,7 +152,40 @@ export class Effects {
     this.glow.spawn(p, 0, 0, 0, 0.09, 1.5, 0.5, FLASH, FIRE_A);
   }
 
+  /** Anti-aircraft burst: a dark puff with a brief flash. */
+  flak(p: Vector3): void {
+    this.glow.spawn(p, 0, 0, 0, 0.1, 3, 7, FLASH, FIRE_A);
+    for (let i = 0; i < Math.ceil(3 * this.budget); i++) this.smoke.spawn(p, rand(6), rand(6), rand(6), 1.2 + Math.random(), 3, 9, SMOKE_DARK, SMOKE_MID);
+  }
+
+  /** Starts drawing a bomb released at `p` with velocity `vel`; it disappears when it reaches the surface. */
+  bomb(id: number, p: Vector3, vel: Vector3): void {
+    if (this.bombN >= MAX_BOMBS) return;
+    this.bombs.set([p.x, p.y, p.z, vel.x, vel.y, vel.z, id], this.bombN++ * 7);
+  }
+
+  private updateBombs(dt: number): void {
+    const b = this.bombs;
+    for (let k = 0; k < this.bombN; k++) {
+      const i = k * 7;
+      b[i + 4] -= BOMB_GRAVITY * dt;
+      b[i] += b[i + 3] * dt; b[i + 1] += b[i + 4] * dt; b[i + 2] += b[i + 5] * dt;
+      if (b[i + 1] <= Math.max(0, terrainHeight(b[i], b[i + 2]))) {
+        this.bombN--;
+        b.copyWithin(i, this.bombN * 7, (this.bombN + 1) * 7);
+        k--;
+        continue;
+      }
+      this.v.set(b[i + 3], b[i + 4], b[i + 5]).normalize();
+      this.q4.setFromUnitVectors(BACK, this.v);
+      this.bombMesh.setMatrixAt(k, this.m4.compose(this.v.set(b[i], b[i + 1], b[i + 2]), this.q4, this.one));
+    }
+    this.bombMesh.count = this.bombN;
+    this.bombMesh.instanceMatrix.needsUpdate = true;
+  }
+
   update(dt: number): void {
+    this.updateBombs(dt);
     this.glow.update(dt);
     this.smoke.update(dt);
     const t = this.tr, m = this.tracers.instanceMatrix.array, v = this.v;
@@ -169,7 +216,7 @@ export class Effects {
   }
 
   dispose(): void {
-    for (const mesh of [this.glow.mesh, this.smoke.mesh, this.tracers]) {
+    for (const mesh of [this.glow.mesh, this.smoke.mesh, this.tracers, this.bombMesh]) {
       mesh.geometry.dispose();
       (mesh.material as MeshBasicMaterial).dispose();
       mesh.dispose();

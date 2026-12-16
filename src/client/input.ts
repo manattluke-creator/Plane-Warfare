@@ -1,27 +1,32 @@
-/** Keyboard and mouse state. Mouse movement is only read while the pointer is locked to the canvas. */
-const GAME_KEYS = new Set([
-  'Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'KeyC', 'KeyX',
-]);
+/**
+ * Keyboard and mouse state. Game code asks about actions ("fire", "turnLeft") and the key map
+ * translates them, so every control can be rebound. Mouse movement is only read while the
+ * pointer is locked to the canvas, which only the mouse flight modes ask for.
+ */
+import type { Action, KeyMap } from './settings.ts';
 
 export class Input {
   enabled = false;
   locked = false;
+  /** Mouse flight modes capture the pointer on click; keyboard flight never needs to. */
+  wantLock = false;
   mouseX = 0;
   mouseY = 0;
   wheel = 0;
   buttons = 0;
   onLockChange: ((locked: boolean) => void) | null = null;
+  private binds: KeyMap;
   private keys = new Set<string>();
   private keyHits = new Set<string>();
   private buttonHits = 0;
   private el: HTMLElement;
 
-  constructor(el: HTMLElement) {
+  constructor(el: HTMLElement, binds: KeyMap) {
     this.el = el;
+    this.binds = binds;
     addEventListener('keydown', (e) => {
       if (!this.enabled || e.ctrlKey || e.metaKey) return;
-      if (GAME_KEYS.has(e.code)) e.preventDefault();
+      if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow') || this.bound(e.code)) e.preventDefault();
       if (!e.repeat) this.keyHits.add(e.code);
       this.keys.add(e.code);
     });
@@ -29,7 +34,7 @@ export class Input {
     addEventListener('blur', () => { this.keys.clear(); this.buttons = 0; });
     el.addEventListener('mousedown', (e) => {
       if (!this.enabled) return;
-      if (!this.locked) { this.lock(); return; }
+      if (this.wantLock && !this.locked) { this.lock(); return; }
       this.buttons |= 1 << e.button;
       this.buttonHits |= 1 << e.button;
     });
@@ -52,6 +57,11 @@ export class Input {
     });
   }
 
+  private bound(code: string): boolean {
+    for (const k in this.binds) if (this.binds[k as Action] === code) return true;
+    return false;
+  }
+
   lock(): void {
     try {
       const p = this.el.requestPointerLock() as unknown;
@@ -66,9 +76,12 @@ export class Input {
   /** Forgets everything held down (used when a menu takes over). */
   clear(): void { this.keys.clear(); this.keyHits.clear(); this.buttons = this.buttonHits = 0; }
 
-  down(code: string): boolean { return this.keys.has(code); }
-  /** True only on the frame the key went down. */
-  hit(code: string): boolean { return this.keyHits.has(code); }
+  /** True while the key bound to `a` is held. */
+  act(a: Action): boolean { return this.keys.has(this.binds[a]); }
+  /** True only on the frame the key bound to `a` went down. */
+  actHit(a: Action): boolean { return this.keyHits.has(this.binds[a]); }
+  /** +1 / 0 / -1 from a pair of opposing actions. */
+  axis(plus: Action, minus: Action): number { return (this.act(plus) ? 1 : 0) - (this.act(minus) ? 1 : 0); }
   mouseDown(button: number): boolean { return (this.buttons & (1 << button)) !== 0; }
   mouseHit(button: number): boolean { return (this.buttonHits & (1 << button)) !== 0; }
 

@@ -21,6 +21,14 @@ export interface HudStatus {
   respawnIn: number;
   missileWarn: boolean; stall: boolean; pullUp: boolean;
   scoreLine: string; timer: string; note: string;
+  /** Missiles left this life; bombs ready, capacity, and progress (0..1 remaining) of the bomb being re-armed. */
+  missiles: number; bombs: number; bombMax: number; bombRegen: number;
+  /** One-line description of the selected target, or ''. */
+  target: string;
+  /** Key reminder shown along the bottom, or ''. */
+  help: string;
+  /** Coins earned this match; -1 hides the readout (Practice Mode). */
+  coins: number;
 }
 
 const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', HUDC = '#a8ffb8';
@@ -49,6 +57,7 @@ export class Hud {
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
+  private bmb: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
   private radarHeading = 0;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
@@ -75,6 +84,12 @@ export class Hud {
     this.hpBar = el('div', 'hud-fill', el('div', 'hud-bar', right));
     this.ammo = this.row(right, 'GUN', '');
     this.msl = this.row(right, 'MSL', '');
+    this.bmb = this.row(right, 'BOMB', '');
+    this.coinEl = this.row(right, 'COINS', '');
+    this.coinRow = this.coinEl.parentElement!;
+    this.targetEl = el('div', 'hud-target', root);
+    this.toasts = el('div', 'hud-toasts', root);
+    this.help = el('div', 'hud-help', root);
     this.board = el('div', 'hud-board', root);
     this.board.hidden = true;
     this.hint = el('div', 'hud-hint', root, 'Click to take control');
@@ -91,7 +106,7 @@ export class Hud {
 
   show(v: boolean): void {
     this.root.hidden = !v;
-    if (!v) { this.feedEl.replaceChildren(); this.board.hidden = true; this.centerUntil = 0; this.centerEl.textContent = ''; this.centerSub.textContent = ''; }
+    if (!v) { this.feedEl.replaceChildren(); this.toasts.replaceChildren(); this.board.hidden = true; this.centerUntil = 0; this.centerEl.textContent = ''; this.centerSub.textContent = ''; }
   }
 
   resize(): void {
@@ -193,6 +208,42 @@ export class Hud {
     }
   }
 
+  /** Extra corner brackets on the target the pilot has selected. */
+  selected(p: Vector3, dist: number): void {
+    if (!this.project(p)) return;
+    const g = this.g, x = this.sx, y = this.sy, s = Math.max(9, Math.min(34, 5500 / Math.max(dist, 60))) + 9, c = 7;
+    g.strokeStyle = '#ffffff';
+    g.beginPath();
+    for (const [dx, dy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      g.moveTo(x + dx * s, y + dy * (s - c)); g.lineTo(x + dx * s, y + dy * s); g.lineTo(x + dx * (s - c), y + dy * s);
+    }
+    g.stroke();
+  }
+
+  /** Ground target diamond; `frac` is its remaining health, `label` is drawn when given. */
+  groundMarker(p: Vector3, label: string, frac: number, friend: boolean): void {
+    if (!this.project(p) || this.sx < 20 || this.sx > this.w - 20 || this.sy < 20 || this.sy > this.h - 20) return;
+    const g = this.g, x = this.sx, y = this.sy, r = 8, color = friend ? FRIEND : '#ffb347';
+    g.strokeStyle = color;
+    g.beginPath();
+    g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
+    g.stroke();
+    if (label) { g.fillStyle = color; g.fillText(label, x, y - r - 5); }
+    if (frac < 1) { g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(x - 12, y + r + 4, 24, 3); g.fillStyle = color; g.fillRect(x - 12, y + r + 4, 24 * frac, 3); }
+  }
+
+  /** Where a bomb released now would land. */
+  impact(p: Vector3): void {
+    if (!this.project(p)) return;
+    const g = this.g, x = this.sx, y = this.sy;
+    g.strokeStyle = '#ff8a3d';
+    g.beginPath();
+    g.arc(x, y, 11, 0, 7);
+    g.moveTo(x - 17, y); g.lineTo(x - 5, y); g.moveTo(x + 5, y); g.lineTo(x + 17, y);
+    g.moveTo(x, y - 17); g.lineTo(x, y - 5); g.moveTo(x, y + 5); g.lineTo(x, y + 17);
+    g.stroke();
+  }
+
   /** Aim here to hit a moving target with guns. */
   leadPip(p: Vector3): void {
     if (!this.project(p)) return;
@@ -245,6 +296,19 @@ export class Hud {
     g.fillRect(16 + RADAR_R + x - (missile ? 1 : 2.5), 16 + RADAR_R + y - (missile ? 1 : 2.5), missile ? 2 : 5, missile ? 2 : 5);
   }
 
+  /** Ground target on the radar (hollow square). */
+  radarGround(dx: number, dz: number, friend: boolean): void {
+    const k = RADAR_R / RADAR_RANGE;
+    const c = Math.cos(this.radarHeading), s = Math.sin(this.radarHeading);
+    const x = (dx * c - dz * s) * k, y = (dx * s + dz * c) * k;
+    if (Math.hypot(x, y) > RADAR_R - 4) return;
+    const g = this.g;
+    g.strokeStyle = friend ? FRIEND : '#ffb347';
+    g.lineWidth = 1;
+    g.strokeRect(16 + RADAR_R + x - 2, 16 + RADAR_R + y - 2, 4, 4);
+    g.lineWidth = 2;
+  }
+
   end(dt: number): void {
     const g = this.g;
     if (this.hitT > 0) {
@@ -286,6 +350,14 @@ export class Hud {
     setTimeout(() => line.remove(), 6500);
   }
 
+  /** Brief "+50 coins" notice. */
+  coin(n: number, why: string): void {
+    const line = el('div', 'hud-toast', this.toasts, `+${n} coins`);
+    el('span', '', line, `  ${why}`);
+    while (this.toasts.childElementCount > 4) this.toasts.firstElementChild!.remove();
+    setTimeout(() => line.remove(), 3200);
+  }
+
   status(s: HudStatus, dt: number): void {
     if ((this.statusT -= dt) > 0) return;
     this.statusT = 0.1;
@@ -302,7 +374,14 @@ export class Hud {
     this.hpBar.style.width = `${Math.round(frac * 100)}%`;
     this.hpBar.classList.toggle('warn', frac < 0.35);
     this.ammo.textContent = s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo);
-    this.msl.textContent = s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join(' ') || '–';
+    this.msl.textContent = s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY';
+    this.bmb.textContent = s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
+    this.coinRow.hidden = s.coins < 0;
+    this.coinEl.textContent = `+${s.coins}`;
+    this.targetEl.textContent = s.target;
+    this.targetEl.hidden = !s.target;
+    this.help.textContent = s.help;
+    this.help.hidden = !s.help;
     let warn = '';
     if (!s.alive) warn = s.respawnIn > 0 ? `RESPAWN IN ${Math.ceil(s.respawnIn)}` : '';
     else if (s.oobLeft >= 0) warn = `RETURN TO COMBAT AREA  ${Math.ceil(s.oobLeft)}`;
@@ -315,7 +394,7 @@ export class Hud {
   }
 
   /** Scoreboard / results table. `title` is shown above it (for example the match result). */
-  scoreboard(visible: boolean, rows: RosterRow[], match: MatchInfo | null, myId: number, title = ''): void {
+  scoreboard(visible: boolean, rows: RosterRow[], match: MatchInfo | null, myId: number, title = '', footer = ''): void {
     this.board.hidden = !visible;
     if (!visible) return;
     this.board.replaceChildren();
@@ -339,5 +418,6 @@ export class Hud {
         el('td', '', tr, r[9] & RF_DRONE ? 'AI' : String(r[8]));
       }
     }
+    if (footer) el('div', 'hud-board-foot', this.board, footer);
   }
 }

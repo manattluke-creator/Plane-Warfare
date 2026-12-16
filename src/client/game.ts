@@ -9,6 +9,7 @@ import { Input } from './input.ts';
 import type { Link } from './net.ts';
 import { Effects } from './render/effects.ts';
 import { PlaneModel, TEAM_NONE } from './render/models.ts';
+import { TargetsView } from './render/targets.ts';
 import { SKY_HORIZON, SUN_DIR, World } from './render/world.ts';
 import { Session } from './session.ts';
 import { PRESETS, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
@@ -24,6 +25,8 @@ export class Game {
   readonly hud: Hud;
   readonly input: Input;
   readonly sfx = new Sfx();
+  /** Ground targets; always in the scene, their state is driven by the running session. */
+  readonly targets = new TargetsView();
   fx!: Effects;
   world!: World;
   quality!: QualityPreset;
@@ -55,10 +58,11 @@ export class Game {
     this.scene.add(new HemisphereLight(0xe6f1ff, 0x5b6a4c, 1.9));
     const sun = new DirectionalLight(0xfff1d6, 2.4);
     sun.position.copy(SUN_DIR);
-    this.scene.add(sun);
+    this.scene.add(sun, this.targets.group);
     this.hud = new Hud($('hud'), this.camera);
-    this.input = new Input(canvas);
-    this.input.onLockChange = (locked) => { if (!locked) this.pause(); };
+    this.input = new Input(canvas, this.settings.keys);
+    // Mouse flight pauses when the pointer is released; keyboard flight never captures it (Esc pauses instead).
+    this.input.onLockChange = (locked) => { if (!locked && this.input.wantLock) this.pause(); };
     this.applySettings();
     addEventListener('resize', () => this.resize());
     this.resize();
@@ -82,6 +86,8 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
     if (s.quality !== 'auto') this.scale = 1;
+    this.input.wantLock = s.control !== 'keyboard';
+    if (!this.input.wantLock) this.input.unlock();
     this.sfx.setVolume(s.volume);
     this.stats.hidden = !s.showFps;
     this.resize();
@@ -123,7 +129,7 @@ export class Game {
   resume(): void {
     this.paused = false;
     this.input.enabled = true;
-    this.input.lock();
+    if (this.input.wantLock) this.input.lock();
   }
 
   /** Opens the pause menu. Online matches keep running; practice freezes. */
