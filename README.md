@@ -102,6 +102,7 @@ Things to know about the Free plan:
 - It includes 750 instance hours per month, enough for one always-on service.
 - `ALLOWED_ORIGINS` in `render.yaml` limits game connections to pages served from `https://manattluke-creator.github.io`. Change it there if the site moves.
 - Later pushes to `main` redeploy the server automatically.
+- `BOTS=0` switches AI pilots off for the whole server (they are on by default and cost almost no CPU).
 - `PROFILE_SECRET` signs saved progress. The blueprint lets Render generate it. If it is ever changed or removed, existing saves stop being accepted and players start over; without it the health page shows `"persist":false`.
 
 ### Optional: a free database as a second copy of every profile

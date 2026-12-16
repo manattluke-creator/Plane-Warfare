@@ -24,19 +24,24 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
 - Core game: 3 aircraft, Team Deathmatch and Free-for-All, Quick Play, server browser, private rooms, invite links, Practice Mode (offline).
 
-## Test results (Ground Assault update)
-- `npm test`: 41 tests pass (simulation, controls, real WebSocket server).
-- Headless Chrome at 1366×650, one browser: connection states with the server stopped and restarted; Practice Mode starts with the server down; aim box outside/inside/disabled; pointer steering; one bombing pass damaged 10 structures and destroyed 3; engine switch silences the engine at once.
-- Two separate browsers on a local server: invite link join, Quick Play, server browser join, site destruction synchronised to both clients with the bonus paid once to the attacker, aim-assisted gun kill, coins saved after the match.
-- Performance (software-rendered headless Chrome): 60 FPS, 48 to 68 draw calls, 44k to 56k triangles on Low, 145k on High. Build: 185 KB gzipped JavaScript, 0.7 MB total.
+## Test results (final, after Batch 1)
+- `npm test`: **68 tests, 68 pass** (simulation, controls, minimap, effects, missions, skins, AI pilots, and 11 end-to-end tests against the real WebSocket server).
+- Headless Chrome at 1366×650 (Chromebook size), never more than two browsers at once:
+  - Local server, two separate browsers: invite link, Quick Play, server browser, site destruction synchronised with the bonus paid once, aim-assisted gun kill, daily mission progress and claim (repeat claims ignored), skin purchase/equip seen by the other client, AI pilots joining and leaving.
+  - **Live site and live Render server (protocol v6), two separate browsers:** Quick Play alone gets 5 AI pilots and a running match; a second person joining through the server browser replaces one AI; bot kill pays 20 coins; private room with AI off stays in warm-up with no bots, with AI on gets 5 bots split 3 v 3.
+  - Live, one browser: bombing a ground target advanced both ground-target missions (1/8 and 1/30) and paid 30 coins; four AI kills with a Double Kill streak (+10); coins 215 → 345 and mission progress still there after a reload; Practice Mode kills and bombing changed neither coins nor missions.
+- Performance, software-rendered headless Chrome at 1366×650: 60 FPS with six aircraft in combat over the enlarged sites; 44 to 60 draw calls; 34k to 56k triangles on Low, about 145k on High; 2.8 to 3.8 ms of script per frame.
+- Server load (local measurement, one core): a room with one person and five AI costs 0.015 ms per 33 ms tick; 16 such rooms (80 AI) use 0.2% of a core and about 16 MB of heap; about 4.4 KB/s sent per client.
+- Build: 192 KB gzipped JavaScript, 0.7 MB in total (limit 10 MB).
 
-## Remaining (Batch 1, in order)
-1. ~~Minimap~~ done
-2. ~~Kill streaks~~ done
-3. ~~Aircraft damage effects~~ done
-4. ~~Daily missions~~ done
-5. ~~Aircraft skins~~ done
-6. ~~AI aircraft in public matches~~ done
+## Unresolved / worth knowing
+- Paint preview is on the main-menu hangar only; in the pause menu the schemes show as colour swatches.
+- In team games, if the people are split very unevenly, AI pilots all join the smaller side but cannot fully even it out until the next match reshuffles teams.
+- Frame rates above were measured in headless Chrome on a Mac, not on a physical Chromebook.
+- The optional Upstash backup is still not configured (free, but needs the owner to create the database); progress relies on the signed browser save.
+
+## Remaining
+Nothing from Batch 1. All six features are implemented, tested, pushed and live.
 
 ## Notes for whoever continues
 - Render does not auto-deploy on push. Deploy with `render deploys create <service id> --commit <sha> --confirm`, then check `/health` reports the expected protocol version.
