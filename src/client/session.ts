@@ -199,10 +199,10 @@ export class Session {
     let mine = false;
     for (const p of s.planes) {
       let v = this.planes.get(p.id);
-      const accent = this.accentFor(p.id);
-      if (!v || v.aircraft !== p.aircraft || v.accent !== accent) {
+      const accent = this.accentFor(p.id), skin = this.roster.get(p.id)?.[10] ?? 0;
+      if (!v || v.aircraft !== p.aircraft || v.accent !== accent || v.model.skin !== skin) {
         if (v) this.game.scene.remove(v.model.root);
-        const model = new PlaneModel(p.aircraft, accent);
+        const model = new PlaneModel(p.aircraft, accent, skin);
         model.root.visible = false;
         this.game.scene.add(model.root);
         v = {

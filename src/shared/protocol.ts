@@ -5,7 +5,7 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
@@ -44,8 +44,8 @@ export interface MatchInfo {
   /** Winning team (TDM) or player id (FFA); -1 for none/draw. */
   winner: number;
 }
-/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags] */
-export type RosterRow = [number, string, number, number, number, number, number, number, number, number];
+/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin] */
+export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number];
 
 export type GameEvent =
   | { k: 'hit'; a: number; v: number; d: number; x: number; y: number; z: number }
@@ -68,6 +68,7 @@ export type GameEvent =
   | { k: 'streak'; id: number; n: number };
 
 import type { MissionsView } from './missions.ts';
+import type { SkinState } from './skins.ts';
 export interface PlayerStats { kills: number; deaths: number; assists: number; targets: number; wins: number; matches: number; earned: number }
 /** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
 export interface ProfileMessage {
@@ -80,6 +81,8 @@ export interface ProfileMessage {
   persist: boolean;
   /** Today's missions with this player's progress. */
   missions?: MissionsView;
+  /** Paint schemes per aircraft key: [bitmask of owned skins, equipped skin]. */
+  skins?: SkinState;
 }
 
 export type ServerMessage =

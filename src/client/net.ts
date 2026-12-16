@@ -235,6 +235,7 @@ export class LocalLink implements Link {
     this.playerId = this.room.addPlayer(name, aircraft)!.id;
     // Practice flies the aircraft as upgraded online, but the practice room never pays coins.
     this.room.setUpgrades(this.playerId, profile()?.up ?? null);
+    this.room.setSkins(this.playerId, profile()?.skins ?? null);
   }
 
   sendJson(o: Record<string, unknown>): void {

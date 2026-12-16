@@ -41,6 +41,7 @@ export class Game {
   private link: Link | null = null;
   private paused = false;
   private showcase: PlaneModel | null = null;
+  private preview = false; private orbit = 0;
   private showT = 0;
   private stats = $('stats');
   private last = performance.now();
@@ -102,7 +103,8 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, this.quality.pixelRatio) * this.scale);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / Math.max(1, h);
-    if (!this.session) this.camera.setViewOffset(w, h, -w * 0.16, 0, w, h); // keep the showcase clear of the menu column
+    // Keep the showcase clear of the menu column; while a paint scheme is being previewed, clear of the hangar panel too.
+    if (!this.session) this.camera.setViewOffset(w, h, this.preview ? -w * 0.34 : -w * 0.16, this.preview ? h * 0.2 : 0, w, h);
     this.camera.updateProjectionMatrix();
     this.hud.resize();
   }
@@ -110,13 +112,20 @@ export class Game {
   // ---- match lifecycle --------------------------------------------------------------------
 
   /** Shows `aircraft` circling behind the menu. */
-  setShowcase(aircraft: number): void {
+  setShowcase(aircraft: number, skin = 0): void {
     if (this.session) return;
     if (this.showcase) this.scene.remove(this.showcase.root);
-    this.showcase = new PlaneModel(aircraft, TEAM_NONE);
+    this.showcase = new PlaneModel(aircraft, TEAM_NONE, skin);
     this.scene.add(this.showcase.root);
     this.camera.fov = 50;
     this.resize();
+  }
+
+  /** Paint preview: the camera circles the showcase aircraft quickly, framed beside the hangar panel. */
+  setPreview(on: boolean): void {
+    if (this.preview === on) return;
+    this.preview = on;
+    if (!this.session) this.resize();
   }
 
   start(link: Link, welcome: Extract<ServerMessage, { t: 'welcome' }>): void {
@@ -194,8 +203,8 @@ export class Game {
     m.root.position.set(x, y, z);
     m.root.rotation.set(0.03, Math.PI - a, -0.42, 'YXZ');
     m.update(dt, 0.25, 0, Math.sin(this.showT * 0.7) * 0.25, 0.85, 0xf, true);
-    const o = this.showT * 0.16;
-    this.camera.position.set(x + Math.cos(o) * 25, y + 5 + Math.sin(o * 0.7) * 3, z + Math.sin(o) * 25);
+    const o = (this.orbit += dt * (this.preview ? 0.75 : 0.16)), d = this.preview ? 30 : 25;
+    this.camera.position.set(x + Math.cos(o) * d, y + 5 + Math.sin(o * 0.7) * 3, z + Math.sin(o) * d);
     this.camera.lookAt(x, y + 0.5, z);
     this.camera.updateMatrixWorld();
   }

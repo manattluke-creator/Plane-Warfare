@@ -5,6 +5,8 @@ import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
+import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
+import { LIVERY } from '../render/models.ts';
 import { ACTIONS, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type Quality, type Settings } from '../settings.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -64,6 +66,7 @@ export class Menu {
   private setCamera: (v: string) => void = () => { /* set in the constructor */ };
   private capture: ((e: KeyboardEvent) => void) | null = null;
   private conn: Conn = 'connecting';
+  private skinPick = 0; private skinFor = '';
   private missions: MissionsView | null = null; private missionsAt = 0; private asked = false;
   private pilots = -1;
   private retryTimer = 0;
@@ -141,6 +144,8 @@ export class Menu {
       if (this.root.hidden) this.game.pause(); else { this.hide(); this.game.resume(); }
     });
 
+    seg('hangar-tab', 'upgrades', (v) => { $('hangar-upgrades').hidden = v !== 'upgrades'; $('hangar-paint').hidden = v !== 'paint'; this.previewSkin(); });
+    $('skin-go').addEventListener('click', () => void this.paint());
     this.buildAircraft();
     this.buildBinds();
     this.showProfile();
@@ -173,7 +178,7 @@ export class Menu {
     $('nav-pause').hidden = true;
     $('name-field').hidden = false;
     this.openPanel('');
-    this.game.setShowcase(this.s.aircraft);
+    this.previewSkin();
     if (message) this.alert(message);
     this.stayOnline();
   }
@@ -197,7 +202,8 @@ export class Menu {
     for (const b of this.root.querySelectorAll<HTMLElement>('.nav button[data-panel]')) b.classList.toggle('active', b.dataset.panel === name);
     if (name === 'browser') void this.refreshRooms();
     if (name === 'settings') this.setCamera(String(this.s.camera));
-    if (name === 'aircraft') this.showUpgrades();
+    if (name === 'aircraft') { this.showUpgrades(); this.showSkins(); }
+    this.previewSkin();
     this.stopCapture();
   }
 
@@ -479,7 +485,8 @@ export class Menu {
     if (initial) return;
     saveSettings(this.s);
     if (this.game.session) this.game.session.setAircraft(id);
-    else this.game.setShowcase(id);
+    this.showSkins();
+    this.previewSkin();
   }
 
   // ---- coins and upgrades -----------------------------------------------------------------
@@ -488,6 +495,7 @@ export class Menu {
     const coins = profile()?.coins;
     $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);
     this.showUpgrades();
+    this.showSkins();
     if (fromServer) this.showMissions();
   }
 
@@ -545,6 +553,50 @@ export class Menu {
       link.sendJson({ t: 'claim', i });
       this.game.sfx.lockOn();
     } catch { button.disabled = false; }
+  }
+
+  /** Paint schemes for the selected aircraft: click one to see it on the aircraft, then buy or equip it. */
+  private showSkins(): void {
+    const box = $('skins'), p = profile(), a = AIRCRAFT[this.s.aircraft];
+    if (!box || !a) return;
+    const worn = equippedSkin(p?.skins, a.key);
+    if (this.skinFor !== a.key) { this.skinFor = a.key; this.skinPick = worn; }
+    const livery = [`#${LIVERY[a.key][0].toString(16).padStart(6, '0')}`, `#${LIVERY[a.key][1].toString(16).padStart(6, '0')}`];
+    $('paint-note').textContent = !p ? 'Go online once to open your pilot profile.' : `for the ${a.name} · looks only, no effect on performance`;
+    box.replaceChildren();
+    for (const sk of SKINS) {
+      const b = box.appendChild(document.createElement('button')), chips = b.appendChild(document.createElement('span'));
+      b.classList.toggle('on', sk.id === this.skinPick);
+      b.title = sk.note;
+      chips.className = 'chips';
+      for (const c of sk.id === 0 ? livery : sk.colors.map((h) => `#${h.toString(16).padStart(6, '0')}`)) chips.appendChild(document.createElement('i')).style.background = c;
+      b.appendChild(document.createElement('span')).textContent = sk.name;
+      const tag = b.appendChild(document.createElement('small')), own = ownsSkin(p?.skins, a.key, sk.id);
+      tag.textContent = sk.id === worn ? 'Equipped' : own ? 'Owned' : `${sk.price} coins`;
+      tag.className = sk.id === worn ? 'eq' : own ? 'own' : '';
+      b.addEventListener('click', () => { this.skinPick = sk.id; this.showSkins(); this.previewSkin(); });
+    }
+    const sk = SKINS[this.skinPick], own = ownsSkin(p?.skins, a.key, sk.id), go = $<HTMLButtonElement>('skin-go');
+    go.textContent = sk.id === worn ? 'Equipped' : own ? `Equip ${sk.name}` : `Buy ${sk.name} · ${sk.price} coins`;
+    go.disabled = sk.id === worn || !p || (!own && p.coins < sk.price);
+    $('skin-info').textContent = sk.id === worn ? sk.note : !p ? '' : !own && p.coins < sk.price ? `You need ${sk.price - p.coins} more coins.`
+      : this.game.session ? `${sk.note}. Applies the next time you respawn.` : sk.note;
+  }
+
+  /** Shows the selected aircraft in the picked paint scheme behind the menu (main menu only; no preview mid-match). */
+  private previewSkin(): void {
+    const painting = !$('panel-aircraft').hidden && !$('hangar-paint').hidden;
+    this.game.setPreview(painting);
+    this.game.setShowcase(this.s.aircraft, painting ? this.skinPick : equippedSkin(profile()?.skins, AIRCRAFT[this.s.aircraft].key));
+  }
+
+  private async paint(): Promise<void> {
+    const a = AIRCRAFT[this.s.aircraft], sk = SKINS[this.skinPick], p = profile();
+    if (!p) return;
+    if (!ownsSkin(p.skins, a.key, sk.id)
+      && !(await this.ask(`Buy the ${sk.name} paint scheme for the ${a.name}?\nIt changes how the aircraft looks, nothing else.\nCost: ${sk.price} coins (you will have ${p.coins - sk.price} left).`, `Buy for ${sk.price}`))) return;
+    const r = await this.online('Painting…', { t: 'skin', a: a.id, s: sk.id }, 'profile');
+    if (r?.t === 'profile') { this.game.sfx.lockOn(); this.previewSkin(); }
   }
 
   private showUpgrades(): void {

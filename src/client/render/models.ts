@@ -13,12 +13,13 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { aircraftDef, type AircraftDef, type Vec3Tuple as V3 } from '../../shared/aircraft.ts';
 import { clamp } from '../../shared/math.ts';
 
+import { SKINS, skinColour, type Skin } from '../../shared/skins.ts';
 export const TEAM_RED = 0xd8432f;
 export const TEAM_BLUE = 0x2f6fd8;
 export const TEAM_NONE = 0xe2a12c;
 
 const GLASS = 0x18222e, DARK = 0x2b2f36, METAL = 0x6a6f78, WHITE = 0xe6e6e6;
-const LIVERY: Record<string, [number, number]> = {
+export const LIVERY: Record<string, [number, number]> = {
   skylance: [0x8e9bab, 0x6d7a8a],
   razorwing: [0xb8a17a, 0x8d7a5b],
   ironhide: [0x6c744a, 0x535a39],
@@ -26,6 +27,8 @@ const LIVERY: Record<string, [number, number]> = {
   stormcrow: [0x4d6b88, 0x3a536c],
 };
 
+/** Geometry for one aircraft, team colour and paint scheme (built on first use, then shared by every instance). */
+export const planeParts = (aircraft: number, accent: number, skin = 0): { body: BufferGeometry; lo: BufferGeometry } => parts(aircraftDef(aircraft), accent, skin);
 export const planeMaterial = new MeshLambertMaterial({ vertexColors: true });
 const flameMaterial = new MeshBasicMaterial({
   color: 0xffa64a, transparent: true, opacity: 0.8, blending: AdditiveBlending, depthWrite: false, side: DoubleSide,
@@ -280,10 +283,54 @@ interface Parts {
 const cache = new Map<string, Parts>();
 const X_AXIS = new Vector3(1, 0, 0);
 
-function parts(def: AircraftDef, accent: number): Parts {
-  const key = `${def.key}:${accent}`;
+const paints = new Map<number, Color>();
+const paint = (hex: number): Color => { let c = paints.get(hex); if (!c) paints.set(hex, (c = new Color(hex))); return c; };
+const rv = new Vector3(), rn = new Vector3();
+
+/**
+ * A copy of `src` wearing `skin`: it shares the source's vertex positions and normals (so nothing new is
+ * uploaded for them) and carries only its own colour buffer. Faces painted in the aircraft's main or trim
+ * colour take the skin's colour for that spot; team markings, glass, metalwork and weapons are untouched.
+ * `at`/`turn` place a hinged surface back in aircraft space so patterns run across it unbroken.
+ */
+export function repaint(src: BufferGeometry, def: AircraftDef, skin: Skin, at?: Vector3, turn?: Quaternion): BufferGeometry {
+  const [main, second] = (LIVERY[def.key] ?? LIVERY.skylance).map(paint);
+  const pos = src.getAttribute('position'), nor = src.getAttribute('normal'), from = src.getAttribute('color').array as Float32Array;
+  const col = new Float32Array(from);
+  const same = (i: number, c: Color): boolean => Math.abs(from[i] - c.r) < 2e-4 && Math.abs(from[i + 1] - c.g) < 2e-4 && Math.abs(from[i + 2] - c.b) < 2e-4;
+  for (let v = 0; v + 2 < pos.count; v += 3) {
+    const slot = same(v * 3, main) ? 0 : same(v * 3, second) ? 1 : -1;
+    if (slot === -1) continue;
+    rv.set((pos.getX(v) + pos.getX(v + 1) + pos.getX(v + 2)) / 3, (pos.getY(v) + pos.getY(v + 1) + pos.getY(v + 2)) / 3, (pos.getZ(v) + pos.getZ(v + 1) + pos.getZ(v + 2)) / 3);
+    rn.set(nor.getX(v), nor.getY(v), nor.getZ(v));
+    if (at && turn) { rv.applyQuaternion(turn).add(at); rn.applyQuaternion(turn); }
+    const hex = skinColour(skin, slot, rv.x, rv.y, rv.z, rn.y);
+    if (hex < 0) continue;
+    const c = paint(hex);
+    for (let k = 0; k < 3; k++) { col[(v + k) * 3] = c.r; col[(v + k) * 3 + 1] = c.g; col[(v + k) * 3 + 2] = c.b; }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', pos);
+  g.setAttribute('normal', nor);
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  if (!src.boundingSphere) src.computeBoundingSphere();
+  g.boundingSphere = src.boundingSphere;
+  return g;
+}
+
+function parts(def: AircraftDef, accent: number, skin = 0): Parts {
+  const key = `${def.key}:${accent}:${skin}`;
   let p = cache.get(key);
   if (p) return p;
+  if (skin > 0 && SKINS[skin]) {
+    const base = parts(def, accent), sk = SKINS[skin];
+    p = {
+      body: repaint(base.body, def, sk), lo: repaint(base.lo, def, sk), nozzles: base.nozzles, prop: base.prop,
+      surfaces: base.surfaces.map((s) => ({ ...s, geo: repaint(s.geo, def, sk, s.pos, s.quat) })),
+    };
+    cache.set(key, p);
+    return p;
+  }
   const f = airframe(def, accent);
   const body = mergeGeometries(f.body)!;
   // Distant aircraft: everything (surfaces neutral, missiles on) baked into one mesh.
@@ -307,6 +354,7 @@ export class PlaneModel {
   readonly root = new Group();
   readonly def: AircraftDef;
   readonly accent: number;
+  readonly skin: number;
   private hi = new Group();
   private lo: Mesh;
   private surfaces: { mesh: Mesh; mix: V3; max: number }[] = [];
@@ -315,10 +363,11 @@ export class PlaneModel {
   private missiles: Mesh[] = [];
   private spin = 0;
 
-  constructor(aircraft: number, accent: number) {
+  constructor(aircraft: number, accent: number, skin = 0) {
     this.def = aircraftDef(aircraft);
     this.accent = accent;
-    const p = parts(this.def, accent);
+    this.skin = skin;
+    const p = parts(this.def, accent, skin);
     this.hi.add(new Mesh(p.body, planeMaterial));
     for (const s of p.surfaces) {
       const pivot = new Object3D();

@@ -17,6 +17,7 @@ import {
   type RewardReason, type RoomInfo, type RosterRow, type Weapon,
 } from './protocol.ts';
 import * as W from './weapons.ts';
+import { equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
 export const DT = 1 / TICK_RATE;
@@ -50,6 +51,8 @@ interface Missile { id: number; owner: number; team: number; target: number; pos
 export class Player {
   id: number; name: string; drone: boolean;
   team = -1; aircraft = 0; nextAircraft = 0;
+  /** Paint scheme flown this life (cosmetic), and the owner's equipped scheme per aircraft key. */
+  skin = 0; skins: SkinState | null = null;
   connected = true; token = ''; leftAt = 0; ping = 0;
   state = createFlightState();
   input: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
@@ -161,6 +164,12 @@ export class GameRoom {
     if (p) p.nextAircraft = aircraftDef(aircraft).id;
   }
 
+  /** Owned and equipped paint schemes per aircraft key (server-owned, like upgrades); used from the next spawn. */
+  setSkins(id: number, skins: SkinState | null): void {
+    const p = this.players.get(id);
+    if (p) p.skins = skins;
+  }
+
   /** Upgrade levels per aircraft key; they take effect at the player's next spawn. */
   setUpgrades(id: number, upgrades: Record<string, number[]> | null): void {
     const p = this.players.get(id);
@@ -202,7 +211,7 @@ export class GameRoom {
     const rows: RosterRow[] = [];
     for (const p of this.players.values()) {
       rows.push([p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
-        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE)]);
+        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE), p.skin]);
     }
     return rows;
   }
@@ -409,6 +418,7 @@ export class GameRoom {
 
   private spawn(p: Player): void {
     p.aircraft = p.nextAircraft;
+    p.skin = equippedSkin(p.skins, aircraftDef(p.aircraft).key);
     const base = aircraftDef(p.aircraft), levels = p.upgrades?.[base.key] ?? null;
     const def = p.def = upgradedDef(base, levels);
     if (!p.drone && p.connected) this.send(p.id, JSON.stringify({ t: 'loadout', a: p.aircraft, lv: levels ?? [] }));

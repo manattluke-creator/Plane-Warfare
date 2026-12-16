@@ -18,6 +18,7 @@ import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
 import { upgradeCost } from '../src/shared/aircraft.ts';
 import { createHmac } from 'node:crypto';
 import { DAY_MS, dailyMissions, dayOf } from '../src/shared/missions.ts';
+import { SKINS } from '../src/shared/skins.ts';
 
 const PORT = 20000 + Math.floor(Math.random() * 20000);
 const HTTP = `http://127.0.0.1:${PORT}`, WS = `ws://127.0.0.1:${PORT}/ws`;
@@ -451,4 +452,50 @@ test('daily missions over the network: listed with progress, claimed once, repla
   await legacy.connect();
   assert.deepEqual([legacy.profile!.coins, legacy.profile!.up.skylance?.[0], legacy.profile!.missions!.list.length], [777, 2, 3]);
   legacy.close();
+});
+
+test('skins over the network: bought once, equipped freely, saved, and shown to the other players', async () => {
+  const stats = { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 };
+  const a = new Bot('Painter'); a.save = issue({ v: 1, id: 'skin-pilot-1', n: 2, c: 1000, u: {}, s: stats });
+  await a.connect();
+  assert.deepEqual(a.profile!.skins, {}, 'a save from before skins existed starts with the standard finish');
+  // Buy Woodland (1) for the Skylance: paid once and equipped.
+  await a.ask({ t: 'skin', a: 0, s: 1 }, 'profile', 'error');
+  assert.deepEqual([a.profile!.coins, a.profile!.skins!.skylance], [1000 - SKINS[1].price, [0b11, 1]]);
+  // Equip it again, switch back to standard, and back: all free.
+  await a.ask({ t: 'skin', a: 0, s: 1 }, 'profile', 'error');
+  await a.ask({ t: 'skin', a: 0, s: 0 }, 'profile', 'error');
+  assert.deepEqual([a.profile!.coins, a.profile!.skins!.skylance], [1000 - SKINS[1].price, [0b11, 0]]);
+  await a.ask({ t: 'skin', a: 0, s: 1 }, 'profile', 'error');
+  assert.equal(a.profile!.coins, 1000 - SKINS[1].price, 'an owned scheme is never charged again');
+  // Ownership is per aircraft; too expensive is refused; junk is ignored.
+  assert.equal(a.profile!.skins!.razorwing, undefined);
+  await a.ask({ t: 'skin', a: 1, s: 6 }, 'profile', 'error');
+  const left = 1000 - SKINS[1].price - SKINS[6].price;
+  assert.deepEqual([a.profile!.coins, a.profile!.skins!.razorwing], [left, [(1 << 6) | 1, 6]]);
+  const refused = await a.ask({ t: 'skin', a: 2, s: 10 }, 'profile', 'error');
+  assert.ok(refused.t === 'error' && /coins/.test(refused.msg));
+  for (const junk of [{ t: 'skin' }, { t: 'skin', a: 0, s: 99 }, { t: 'skin', a: 99, s: 1 }, { t: 'skin', a: 0, s: -1 }, { t: 'skin', a: 0, s: 'x' }, { t: 'skin', a: 0, s: 1.5 }]) a.send(junk);
+  await sleep(200);
+  assert.deepEqual([a.profile!.coins, a.profile!.skins!.skylance, a.profile!.skins!.ironhide], [left, [0b11, 1], undefined]);
+
+  // In a match, the other player's client is told which scheme each aircraft wears.
+  const room = await a.enter({ t: 'create', mode: 'ffa', name: 'Paint', pub: false });
+  const b = await new Bot('Watcher', 1).connect();
+  await b.enter({ t: 'join', code: room.code });
+  a.fly(); b.fly();
+  await until(() => (b.roster.find((r) => r[0] === a.id)?.[10] ?? -1) === 1 && (a.roster.find((r) => r[0] === b.id)?.[10] ?? -1) === 0, 8000, 'skins in both rosters');
+  const saved = a.save;
+  a.close(); b.close();
+
+  // The scheme is still owned and equipped on the next visit.
+  const again = new Bot('Painter'); again.save = saved;
+  await again.connect();
+  assert.deepEqual([again.profile!.coins, again.profile!.skins!.skylance, again.profile!.skins!.razorwing], [left, [0b11, 1], [(1 << 6) | 1, 6]]);
+  again.close();
+  // A save claiming to wear a scheme it does not own is put back on the standard finish.
+  const cheat = new Bot('Cheat'); cheat.save = issue({ v: 1, id: 'skin-pilot-2', n: 1, c: 0, u: {}, s: stats, k: { skylance: [1, 8], bogus: [255, 3] } });
+  await cheat.connect();
+  assert.deepEqual(cheat.profile!.skins, {});
+  cheat.close();
 });

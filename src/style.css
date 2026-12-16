@@ -144,6 +144,16 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 #modal-text { white-space: pre-line; }
 .panel { max-height: 96vh; overflow-y: auto; }
 
+/* ---- hangar paint schemes ---- */
+.skins { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.4rem; }
+.skins button { border-left-width: 1px; padding: 0.35rem 0.4rem 0.4rem; font-size: 0.72rem; text-align: left; transform: none !important; display: flex; flex-direction: column; gap: 0.25rem; }
+.skins button.on { outline: 2px solid #ffd27a; background: rgb(52 84 110 / 0.95); }
+.skins .chips { display: flex; height: 1.1rem; border: 1px solid rgb(0 0 0 / 0.5); }
+.skins .chips i { flex: 1; }
+.skins small { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 0.66rem; color: #cfdbe4; }
+.skins small.own { color: #5fd38a; font-weight: 700; } .skins small.eq { color: #ffd27a; font-weight: 800; }
+#skin-go { font-size: 0.85rem; padding: 0.45rem 0.9rem; }
+
 /* ---- daily missions card (main menu and pause menu) ---- */
 .missions { flex: none; width: 17.5rem; margin-left: auto; align-self: flex-end; background: rgb(10 20 30 / 0.86); border: 1px solid rgb(255 255 255 / 0.14);
   border-top: 4px solid #5fd38a; padding: 0.7rem 0.85rem 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }

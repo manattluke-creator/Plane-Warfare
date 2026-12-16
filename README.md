@@ -54,6 +54,7 @@ The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 
 - **Daily missions:** three new missions every day at 00:00 UTC (easy, medium and hard, 50 to 240 coins). Progress counts only in online matches. Claim finished missions from the card on the main menu or pause menu; anything finished but unclaimed is paid automatically at the reset.
 - The server decides every reward. Shooting team-mates, hitting your own base, farming an idle or repeatedly killed player, and sitting idle through a match pay little or nothing.
 - Each aircraft has nine upgrade categories with five levels (150, 250, 400, 600, 900 coins). A fully upgraded aircraft is roughly 6% faster, 10% more agile and 20% tougher, so skill still decides fights.
+- **Paint schemes:** the Hangar's Paint schemes tab sells ten looks per aircraft (camouflage, arctic, black, polished metal and bright display colours, 300 to 750 coins). They change appearance only. Owned schemes can be swapped freely and other players see them.
 - No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new pilot unless the optional database below is set up.
 
 ## How it works

@@ -12,6 +12,7 @@ import {
   type GameMode, type PlayerStats, type RewardReason, type ServerMessage,
 } from '../src/shared/protocol.ts';
 import { addProgress, claimMission, cleanMissions, dayOf, freshMissions, missionKind, missionsView, rollMissions, type MissionState } from '../src/shared/missions.ts';
+import { SKINS, cleanSkins, ownsSkin, validSkin, type SkinState } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -34,7 +35,7 @@ interface Client {
 // keep; on the next visit the browser presents it and the signature proves it is unmodified.
 // Nothing is written to this server's (temporary) disk and no database is needed.
 
-interface Profile { id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats; m: MissionState }
+interface Profile { id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats; m: MissionState; k: SkinState }
 
 const START_COINS = 200;
 const PERSIST = !!process.env.PROFILE_SECRET;
@@ -47,7 +48,7 @@ const mac = (body: string): Buffer => createHmac('sha256', SECRET).update(body).
 const whole = (v: unknown, max: number): number => Math.min(max, Math.max(0, Math.floor(Number(v) || 0)));
 
 function signProfile(p: Profile): string {
-  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, n: p.n, c: p.coins, u: p.up, s: p.stats, m: p.m })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, n: p.n, c: p.coins, u: p.up, s: p.stats, m: p.m, k: p.k })).toString('base64url');
   return `${body}.${mac(body).toString('base64url')}`;
 }
 
@@ -70,6 +71,7 @@ function readSave(save: unknown): Profile | null {
         wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned: whole(st.earned, 1e9),
       },
       m: cleanMissions(d.m) ?? freshMissions(today()),
+      k: cleanSkins(d.k, AIRCRAFT.map((a) => a.key)),
     };
   } catch { return null; }
 }
@@ -80,7 +82,7 @@ function loadProfile(save: unknown): Profile {
     const known = profiles.get(p.id);
     if (known && known.n >= p.n) return known;
   } else {
-    p = { id: randomBytes(12).toString('base64url'), n: 0, coins: START_COINS, up: {}, stats: { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 }, m: freshMissions(today()) };
+    p = { id: randomBytes(12).toString('base64url'), n: 0, coins: START_COINS, up: {}, stats: { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 }, m: freshMissions(today()), k: {} };
   }
   if (profiles.size > 20_000) profiles.clear();
   profiles.set(p.id, p);
@@ -123,6 +125,8 @@ async function syncFromStore(c: Client): Promise<void> {
     const kept = readSave(await kv(['GET', `pw:profile:${p.id}`]));
     if (!kept || kept.id !== p.id || kept.n <= p.n || c.profile !== p) return;
     p.n = kept.n; p.coins = kept.coins; p.stats = kept.stats; p.m = kept.m;
+    for (const k of Object.keys(p.k)) delete p.k[k];
+    Object.assign(p.k, kept.k);
     for (const k of Object.keys(p.up)) delete p.up[k]; // same object: a room may already hold it
     Object.assign(p.up, kept.up);
     sendProfile(c);
@@ -134,7 +138,7 @@ function sendProfile(c: Client): void {
   if (!p) return;
   c.dirty = false;
   newDay(p);
-  send(c, { t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: signProfile(p), persist: PERSIST, missions: missionsView(p.m, Date.now()) });
+  send(c, { t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: signProfile(p), persist: PERSIST, missions: missionsView(p.m, Date.now()), skins: p.k });
 }
 
 const STAT: Partial<Record<RewardReason, keyof PlayerStats>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
@@ -180,6 +184,23 @@ function claim(c: Client, i: unknown): void {
     storeSoon(p);
   }
   sendProfile(c);
+}
+
+/** Buys a paint scheme (once) or equips one that is already owned. Cosmetic only. */
+function paint(c: Client, aircraft: unknown, skin: unknown): void {
+  const p = c.profile, def = AIRCRAFT[Number(aircraft)];
+  if (!p || !def || !validSkin(skin)) return;
+  if (!ownsSkin(p.k, def.key, skin)) {
+    const cost = SKINS[skin].price;
+    if (p.coins < cost) { send(c, { t: 'error', msg: 'Not enough coins for that paint scheme.' }); return; }
+    p.coins -= cost;
+    (p.k[def.key] ??= [1, 0])[0] |= 1 << skin;
+  }
+  (p.k[def.key] ??= [1, 0])[1] = skin;
+  p.n++;
+  sendProfile(c);
+  storeSoon(p);
+  void flushStore();
 }
 
 function buy(c: Client, aircraft: unknown, cat: unknown): void {
@@ -234,6 +255,7 @@ function attach(c: Client, room: GameRoom, pid: number, token: string): void {
   c.room = room; c.pid = pid;
   members.get(room)!.set(pid, c);
   room.setUpgrades(pid, c.profile?.up ?? null);
+  room.setSkins(pid, c.profile?.k ?? null);
   emptySince.delete(room);
   send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic });
 }
@@ -324,6 +346,9 @@ function onText(c: Client, text: string): void {
       break;
     case 'claim':
       claim(c, m.i);
+      break;
+    case 'skin':
+      paint(c, m.a, m.s);
       break;
     case 'leave':
       leaveRoom(c, false);
