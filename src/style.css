@@ -186,3 +186,31 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
   .nav > button.primary { padding: 0.55rem 0.9rem; font-size: 1rem; }
   .steer { margin-bottom: 0; }
 }
+
+/* ---- accounts and leaderboards ---- */
+.nav.pair { flex-direction: row; gap: 0.45rem; } .nav.pair > button { flex: 1; min-width: 0; padding-left: 0.6rem; padding-right: 0.35rem; letter-spacing: 0.03em; white-space: nowrap; }
+.rank-line { float: right; font-weight: 600; color: #ffd27a; font-size: 0.85rem; letter-spacing: 0.02em; }
+.field input:disabled { opacity: 0.75; border-style: dashed; }
+.stack { display: flex; flex-direction: column; gap: 0.7rem; }
+.form-error { color: #ff8a7d; font-size: 0.88rem; font-weight: 600; }
+.code-text { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.35rem; letter-spacing: 0.08em; padding: 0.7rem; text-align: center; user-select: all;
+  background: rgb(8 16 24 / 0.8); border: 1px dashed #ffd27a; color: #ffd27a; }
+.notice { padding: 0.7rem; border: 1px solid rgb(255 210 122 / 0.5); background: rgb(255 210 122 / 0.08); font-size: 0.88rem; }
+.row input.plain { text-transform: none; }
+.panel button.danger { border-left-color: #ff5a4d; }
+.panel button:disabled { opacity: 0.5; cursor: default; transform: none; }
+.seg.wrap { flex-wrap: wrap; } .seg.wrap button { flex: 1 0 23%; }
+.lb td:first-child, .lb th:first-child { width: 2.6rem; text-align: right; padding-right: 0.7rem; }
+.lb td:last-child, .lb th:last-child { text-align: right; white-space: pre; }
+.lb tbody tr { cursor: pointer; } .lb tbody tr:hover { background: rgb(255 255 255 / 0.07); }
+.lb-mark { color: #ffd27a; letter-spacing: 0.05em; white-space: nowrap; }
+.lb tr.top td { font-weight: 700; }
+.lb tr.top1 td { color: #ffd76a; background: rgb(255 215 106 / 0.12); } .lb tr.top2 td { color: #d8e2ea; background: rgb(216 226 234 / 0.09); } .lb tr.top3 td { color: #e0a070; background: rgb(224 160 112 / 0.09); }
+.lb tr.me td { outline: 1px solid #5fd38a; outline-offset: -1px; }
+.lb-me { font-size: 0.9rem; padding: 0.5rem 0.7rem; background: rgb(8 16 24 / 0.7); border-left: 4px solid #8a98a3; } .lb-me.ranked { border-left-color: #5fd38a; font-weight: 700; }
+.lb-card { border: 1px solid rgb(255 210 122 / 0.5); padding: 0.8rem; display: flex; flex-direction: column; gap: 0.45rem; background: rgb(8 16 24 / 0.75); }
+.lb-card h3 { font-size: 1.05rem; }
+.xp-bar { height: 6px; background: rgb(255 255 255 / 0.12); } .xp-bar i { display: block; height: 100%; background: #ffd27a; }
+.lb-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.25rem 1rem; font-size: 0.85rem; }
+.lb-stats div { display: flex; justify-content: space-between; gap: 0.6rem; border-bottom: 1px solid rgb(255 255 255 / 0.08); padding: 0.15rem 0; } .lb-stats span { color: #a9b8c4; }
+@media (max-height: 720px) { .nav.pair { gap: 0.3rem; } }

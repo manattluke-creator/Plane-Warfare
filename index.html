@@ -18,7 +18,7 @@
         <label class="field" id="name-field">Callsign
           <input id="name" maxlength="16" autocomplete="off" spellcheck="false" />
         </label>
-        <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins</p>
+        <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins <span id="rank-line" class="rank-line"></span></p>
         <div class="field steer">Steer with
           <div class="seg" id="steer"><button data-v="keyboard">WASD keys</button><button data-v="pointer">Trackpad / mouse</button></div>
         </div>
@@ -31,8 +31,14 @@
           <button data-panel="create">Create Private Server</button>
           <button data-panel="aircraft">Hangar &amp; Upgrades <span id="nav-aircraft" class="muted"></span></button>
           <button data-act="practice">Practice Mode</button>
-          <button data-panel="settings">Settings</button>
-          <button data-panel="controls">Controls</button>
+          <div class="nav pair" id="nav-accounts" hidden>
+            <button data-panel="leaders">Leaderboards</button>
+            <button data-panel="account">Account <span id="nav-account-who"></span></button>
+          </div>
+          <div class="nav pair">
+            <button data-panel="settings">Settings</button>
+            <button data-panel="controls">Controls</button>
+          </div>
         </nav>
         <nav id="nav-pause" class="nav" hidden>
           <button data-act="resume" class="primary">Resume</button>
@@ -84,6 +90,58 @@
             <div id="skins" class="skins"></div>
             <div class="row"><button id="skin-go" class="primary small"></button><span id="skin-info" class="muted"></span></div>
           </div>
+        </section>
+
+        <section class="panel" id="panel-account" hidden>
+          <header><h2>Account</h2><span id="acct-state" class="muted"></span></header>
+          <div id="acct-out" class="stack">
+            <p class="muted">Accounts are optional: you can always play as a guest. An account keeps your coins, upgrades, paint and records on the server, so you can log in on any computer, and it puts you on the leaderboards. It needs only a username and a password. Do not use your real name.</p>
+            <div class="seg" id="acct-tab"><button data-v="login">Log in</button><button data-v="register">Create account</button><button data-v="recover">Forgot password</button></div>
+            <form id="acct-form" class="stack">
+              <label class="field">Username <input id="acct-user" maxlength="16" autocomplete="username" autocapitalize="off" spellcheck="false" /></label>
+              <label class="field" id="acct-code-field" hidden>Recovery code <input id="acct-code" maxlength="24" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" /></label>
+              <label class="field"><span id="acct-pass-label">Password</span> <input id="acct-pass" type="password" maxlength="128" autocomplete="current-password" /></label>
+              <label class="field" id="acct-pass2-field" hidden>The same password again <input id="acct-pass2" type="password" maxlength="128" autocomplete="new-password" /></label>
+              <p id="acct-note" class="muted"></p>
+              <p id="acct-error" class="form-error" hidden></p>
+              <button id="acct-go" class="primary" type="submit">Log in</button>
+            </form>
+          </div>
+          <div id="acct-code-box" class="stack" hidden>
+            <p id="acct-code-lead"></p>
+            <p class="muted">Write this recovery code down and keep it somewhere safe. If you ever forget your password it is the only way back into your account, and it is shown only this once.</p>
+            <p class="code-text" id="acct-code-text"></p>
+            <div class="row"><button id="acct-code-copy" class="small" type="button">Copy</button><button id="acct-code-done" class="primary small" type="button">I have saved it</button></div>
+          </div>
+          <div id="acct-in" class="stack" hidden>
+            <p id="acct-summary"></p>
+            <div id="acct-move" class="stack notice" hidden><p id="acct-move-text"></p><button id="acct-move-go" type="button">Move guest progress into my account</button></div>
+            <h3 class="sub">Manage account</h3>
+            <label class="field">Current password (needed for the three buttons below) <input id="acct-current" type="password" maxlength="128" autocomplete="current-password" /></label>
+            <div class="row"><input id="acct-new" class="plain" type="password" maxlength="128" autocomplete="new-password" placeholder="New password" /><button id="acct-pass-go" type="button">Change password</button></div>
+            <div class="row"><button id="acct-newcode" type="button">New recovery code</button><button id="acct-delete" type="button" class="danger">Delete account</button></div>
+            <p id="acct-in-error" class="form-error" hidden></p>
+            <h3 class="sub">Sign out</h3>
+            <div class="row"><button id="acct-logout" type="button">Log out</button><button id="acct-logout-all" type="button">Log out on every computer</button></div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-leaders" hidden>
+          <header><h2>Leaderboards</h2><span id="lb-resets" class="muted"></span></header>
+          <div class="seg wrap" id="lb-board"></div>
+          <div class="seg" id="lb-span"></div>
+          <p id="lb-note" class="muted"></p>
+          <table class="rooms lb"><thead><tr><th>#</th><th>Pilot</th><th>Rank</th><th id="lb-unit"></th></tr></thead><tbody id="lb-rows"></tbody></table>
+          <p id="lb-empty" class="muted" hidden></p>
+          <div class="row" id="lb-pager" hidden><button id="lb-prev" class="small">Previous</button><span id="lb-page" class="muted"></span><button id="lb-next" class="small">Next</button></div>
+          <p id="lb-me" class="lb-me"></p>
+          <div id="lb-card" class="lb-card" hidden>
+            <header><h3><span id="lb-card-rank" class="lb-mark"></span> <span id="lb-card-name"></span></h3><button id="lb-card-close" class="small">Close</button></header>
+            <p id="lb-card-xp" class="muted"></p>
+            <div class="xp-bar"><i id="lb-card-bar"></i></div>
+            <div id="lb-card-stats" class="lb-stats"></div>
+          </div>
+          <p class="muted">Only online matches count. Practice Mode and warm-ups never do. Boards refresh about once a minute.</p>
         </section>
 
         <section class="panel" id="panel-settings" hidden>

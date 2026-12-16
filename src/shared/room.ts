@@ -42,7 +42,8 @@ export interface RoomOptions {
   /** Top the room up with AI pilots while few people are in it. */
   bots?: boolean;
   /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
-  onReward?: (playerId: number, coins: number, why: RewardReason) => void;
+  /** `n` is 1 for a full kill on a real pilot, and the run length for a streak. */
+  onReward?: (playerId: number, coins: number, why: RewardReason, n?: number) => void;
 }
 export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
 
@@ -736,8 +737,8 @@ export class GameRoom {
     return this.mode !== 'practice' && this.phase === 'playing' && !p.drone;
   }
 
-  private reward(p: Player, coins: number, why: RewardReason): void {
-    this.onReward?.(p.id, coins, why);
+  private reward(p: Player, coins: number, why: RewardReason, n = 0): void {
+    this.onReward?.(p.id, coins, why, n);
     if (coins > 0) this.events.push({ k: 'coin', id: p.id, n: coins, why });
   }
 
@@ -769,7 +770,7 @@ export class GameRoom {
       const repeats = killer.killsOn.get(v.id) ?? 0;
       const cheap = !v.drone && v.activeTicks < W.COIN_IDLE_TICKS, farmed = !v.drone && repeats >= W.COIN_REPEAT_AFTER;
       killer.killsOn.set(v.id, repeats + 1);
-      if (this.pays(killer)) this.reward(killer, v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill');
+      if (this.pays(killer)) this.reward(killer, v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill', !v.bot && !v.drone && !cheap && !farmed ? 1 : 0);
       if (killer.alive && !cheap && !farmed && this.phase !== 'ended') streak = ++killer.streak;
     } else if (w === 'crash' || w === 'boundary') v.score = Math.max(0, v.score - 25);
     if (this.pays(v)) this.reward(v, 0, 'death');
@@ -785,6 +786,7 @@ export class GameRoom {
     if (killer && streak > 0) {
       this.events.push({ k: 'streak', id: killer.id, n: streak });
       const tier = W.streakTier(streak);
+      if (this.pays(killer)) this.onReward?.(killer.id, 0, 'streak', streak); // for the pilot's record; pays nothing
       if (tier && this.pays(killer)) this.reward(killer, tier.coins, 'streak');
     }
     this.events.push({ k: 'boom', x: s.x, y: s.y, z: s.z, s: 1 });

@@ -27,9 +27,10 @@ let server: ChildProcess;
 const bots: Bot[] = [];
 
 before(async () => {
-  server = spawn(process.execPath, ['server/index.ts'], { env: { ...process.env, PORT: String(PORT), PROFILE_SECRET: 'test-only-secret' }, stdio: 'ignore' });
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(`${HTTP}/health`)).ok) return; } catch { /* not listening yet */ }
+  server = spawn(process.execPath, ['server/index.ts'], { env: { ...process.env, PORT: String(PORT), PROFILE_SECRET: 'test-only-secret', DATABASE_URL: 'pglite://memory' }, stdio: 'ignore' });
+  // Every test below runs with accounts switched on, so guests are also proven unaffected by them.
+  for (let i = 0; i < 150; i++) {
+    try { if (((await (await fetch(`${HTTP}/health`)).json()) as { accounts?: boolean }).accounts) return; } catch { /* not listening yet */ }
     await sleep(100);
   }
   throw new Error('server did not start');
@@ -46,6 +47,8 @@ class Bot {
   events: GameEvent[] = []; snaps = 0; bytes = 0; closed = false;
   /** Latest server-owned progression, and the signed save to present next time. */
   profile: ProfileMessage | null = null; save = '';
+  /** Account session token (empty for a guest) and the latest account notice from the server. */
+  tok = ''; notice = '';
   private seq = 0;
   private waiters: { ok: (m: ServerMessage) => void; types: string[] }[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -71,13 +74,14 @@ class Bot {
       else if (m.t === 'roster') this.roster = m.p;
       else if (m.t === 'match') this.match = m;
       else if (m.t === 'ev') this.events.push(...m.e);
-      else if (m.t === 'profile') { this.profile = m; this.save = m.save; }
+      else if (m.t === 'profile') { this.profile = m; if (!m.acct) this.save = m.save; }
+      else if (m.t === 'acct') this.notice = m.state;
       const i = this.waiters.findIndex((w) => w.types.includes(m.t));
       if (i >= 0) this.waiters.splice(i, 1)[0].ok(m);
     };
     await new Promise<void>((ok, fail) => { this.ws.onopen = () => ok(); this.ws.onerror = () => fail(new Error('connect failed')); });
     this.profile = null;
-    const hello = await this.ask({ t: 'hello', name: this.name, aircraft: this.aircraft, save: this.save }, 'hello');
+    const hello = await this.ask({ t: 'hello', name: this.name, aircraft: this.aircraft, save: this.save, tok: this.tok || undefined }, 'hello');
     assert.equal(hello.t === 'hello' && hello.v, PROTOCOL_VERSION);
     await until(() => !!this.profile, 2000, 'profile after hello');
     return this;
@@ -110,6 +114,16 @@ class Bot {
   stop(): void { clearInterval(this.timer); }
   me(): RosterRow | undefined { return this.roster.find((r) => r[0] === this.id); }
   close(): void { this.stop(); this.ws?.close(); }
+}
+
+type ApiReply = { status: number; ok: boolean; error?: string } & Record<string, unknown>;
+/** One request to the account and leaderboard web API, as the game's menu makes them. */
+async function api(path: string, body?: Record<string, unknown>, tok = ''): Promise<ApiReply> {
+  const r = await fetch(`${HTTP}/api/${path}`, {
+    method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+    headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+  });
+  return { status: r.status, ...(await r.json() as { ok: boolean }) };
 }
 
 async function until(cond: () => boolean, ms: number, what: string): Promise<void> {
@@ -167,7 +181,11 @@ test('private room: join by code, match starts, both clients receive synchronise
 });
 
 test('combat over the network: hits, kill, scoreboard and respawn reach both clients', { timeout: 120_000 }, async () => {
-  const hunter = await new Bot('Hunter', 1).connect(), target = await new Bot('Target', 4).connect();
+  // The hunter flies on a registered account, so this fight is also what the leaderboard tests below read back.
+  const ace = new Bot('Hunter', 1);
+  ace.tok = String((await api('register', { username: 'AceHunter', password: 'correct-horse-7' })).token);
+  const hunter = await ace.connect(), target = await new Bot('Target', 4).connect();
+  assert.equal(hunter.profile!.acct?.name, 'AceHunter');
   const w = await hunter.enter({ t: 'create', mode: 'ffa', name: 'Duel', pub: false });
   await target.enter({ t: 'join', code: w.code });
   const st = createFlightState(), ctl: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 1, brake: false };
@@ -498,4 +516,153 @@ test('skins over the network: bought once, equipped freely, saved, and shown to 
   await cheat.connect();
   assert.deepEqual(cheat.profile!.skins, {});
   cheat.close();
+});
+
+// ---- accounts, migration and leaderboards over the network ---------------------------------------
+
+const PW = 'correct-horse-7';
+/** A guest's progress as a save from before missions, paint, XP and PvP counts existed. */
+const veteran = (id: string): string => issue({ v: 1, id, n: 41, c: 1850, u: { skylance: [3, 2, 0, 1, 0, 0, 0, 0, 0] }, s: { kills: 37, deaths: 20, assists: 9, targets: 55, wins: 6, matches: 14, earned: 3900 } });
+
+test('accounts: a guest registers and the verified progress moves in once; forged, repeated and failed attempts change nothing', { timeout: 30_000 }, async () => {
+  const save = veteran('net-guest-1');
+  const g = new Bot('OldHand'); g.save = save; await g.connect();
+  assert.deepEqual([g.profile!.coins, g.profile!.stats.kills, g.profile!.stats.xp, g.profile!.stats.pvp, g.profile!.acct, g.profile!.accounts], [1850, 37, 7800, 37, undefined, true]);
+  const original = g.save;
+
+  // A failed registration (name taken, weak password) leaves the guest exactly as it was.
+  assert.equal((await api('register', { username: 'AceHunter', password: PW, save })).status, 409);
+  assert.equal((await api('register', { username: 'NetVeteran', password: 'short', save })).status, 400);
+  const still = new Bot('OldHand'); still.save = original; await still.connect();
+  assert.equal(still.profile!.coins, 1850); still.close();
+
+  // A forged or altered save proves nothing: the account is made, with a new pilot's progress.
+  const [body, sig] = save.split('.');
+  const rich = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url').toString()), c: 999999 })).toString('base64url');
+  const forged = await api('register', { username: 'Forger', password: PW, save: `${rich}.${sig}` });
+  assert.deepEqual([forged.status, forged.migrated], [200, false]);
+  const f = new Bot('x'); f.tok = String(forged.token); await f.connect();
+  assert.equal(f.profile!.coins, 200); f.close();
+
+  const reg = await api('register', { username: 'NetVeteran', password: PW, save: original });
+  assert.deepEqual([reg.status, reg.migrated, reg.name], [200, true, 'NetVeteran']);
+  assert.match(String(reg.recovery), /^([A-Z2-9]{4}-){3}[A-Z2-9]{4}$/);
+  // The connection that was playing as the guest carries straight on as the account.
+  await until(() => g.profile!.acct?.name === 'NetVeteran', 2000, 'the open connection to become the account');
+  assert.deepEqual([g.profile!.coins, g.profile!.save], [1850, '']);
+  g.close();
+
+  // The old guest save is now void: presenting it again, or registering with it again, yields a new pilot.
+  const ghost = new Bot('Ghost'); ghost.save = original; await ghost.connect();
+  assert.deepEqual([ghost.profile!.coins, ghost.profile!.stats.kills, ghost.profile!.acct], [200, 0, undefined]);
+  ghost.close();
+  const twin = await api('register', { username: 'Twin', password: PW, save: original });
+  assert.deepEqual([twin.status, twin.migrated], [200, false]);
+
+  // Another computer: log in, and the whole profile is there.
+  const login = await api('login', { username: 'netveteran', password: PW });
+  assert.equal(login.status, 200);
+  const d = new Bot('ignored'); d.tok = String(login.token); await d.connect();
+  assert.deepEqual([d.profile!.acct?.name, d.profile!.coins, d.profile!.up.skylance, d.profile!.stats.kills, d.profile!.stats.xp], ['NetVeteran', 1850, [3, 2, 0, 1, 0, 0, 0, 0, 0], 37, 7800]);
+  d.send({ t: 'buy', a: 0, cat: 2 });
+  await until(() => d.profile!.coins === 1850 - upgradeCost(0), 2000, 'an upgrade bought on the account');
+  const e = new Bot('ignored'); e.tok = String(reg.token); await e.connect();
+  assert.equal(e.profile!.coins, 1850 - upgradeCost(0), 'both devices see the same account');
+  const w = await e.enter({ t: 'create', mode: 'ffa', name: 'Named', pub: false });
+  await until(() => e.roster.some((r) => r[0] === w.id), 2000, 'roster');
+  assert.equal(e.me()![1], 'NetVeteran', 'an account flies under its username');
+  d.close(); e.close();
+});
+
+test('accounts: sessions, recovery and limits protect an account from anyone but its owner', { timeout: 30_000 }, async () => {
+  const reg = await api('register', { username: 'Keeper_1', password: PW });
+  const tok = String(reg.token);
+  assert.equal((await api('me', {}, tok)).name, 'Keeper_1');
+  for (const bad of ['', 'x'.repeat(43), `${tok.slice(0, -1)}_`]) assert.equal((await api('me', {}, bad)).status, 401);
+  assert.equal((await api('password', { current: 'not-the-password', password: 'new-password-1' }, tok)).status, 403);
+  assert.equal((await api('delete', { password: 'not-the-password' }, tok)).status, 403);
+  assert.equal((await api('login', { username: 'Keeper_1', password: 'not-the-password' })).status, 401);
+
+  // A made-up session token: told it is not signed in, and plays as a guest.
+  const x = new Bot('Intruder'); x.tok = 'A'.repeat(43); await x.connect();
+  assert.deepEqual([x.notice, x.profile!.acct, x.profile!.coins], ['expired', undefined, 200]);
+  x.close();
+
+  // Forgotten password: the recovery code sets a new one and ends every session.
+  const rec = await api('recover', { username: 'Keeper_1', code: reg.recovery, password: 'new-password-1' });
+  assert.equal(rec.status, 200);
+  assert.equal((await api('me', {}, tok)).status, 401, 'the old session ended');
+  assert.equal((await api('recover', { username: 'Keeper_1', code: reg.recovery, password: 'new-password-2' })).status, 401, 'a code works once');
+  assert.equal((await api('login', { username: 'Keeper_1', password: 'new-password-1' })).status, 200);
+  assert.equal((await api('logout', {}, String(rec.token))).status, 200);
+  assert.equal((await api('me', {}, String(rec.token))).status, 401);
+
+  for (let i = 0; i < 8; i++) assert.equal((await api('login', { username: 'Keeper_1', password: `guess-${i}-guess` })).status, 401);
+  assert.equal((await api('login', { username: 'Keeper_1', password: 'new-password-1' })).status, 429, 'password guessing is cut off');
+
+  // Hostile requests are refused without harm.
+  assert.equal((await fetch(`${HTTP}/api/login`, { method: 'POST', body: '{"username":' })).status, 400);
+  assert.equal((await fetch(`${HTTP}/api/login`, { method: 'POST', body: JSON.stringify({ username: 'a', password: 'x'.repeat(20_000) }) }).catch(() => ({ status: 413 }))).status, 413);
+  assert.equal((await api('nothing-here', {})).status, 404);
+  assert.equal((await api('register', { username: { $ne: 1 }, password: ['x'] })).status, 400);
+});
+
+test('accounts: guest progress from another browser can be folded into an account once', { timeout: 30_000 }, async () => {
+  const reg = await api('register', { username: 'HomeFirst', password: PW }), tok = String(reg.token);
+  const school = veteran('net-guest-2');
+  const me = await api('me', { save: school }, tok);
+  assert.deepEqual([me.moved, me.guest], [false, { coins: 1850, xp: 7800, kills: 37 }]);
+  assert.equal((await api('transfer', { save: `${school}x` }, tok)).status, 400, 'a damaged save is refused');
+  assert.equal((await api('transfer', { save: veteran('net-guest-1') }, tok)).status, 400, 'progress already moved into another account is refused');
+  assert.equal((await api('transfer', { save: school })).status, 401, 'signed-out requests are refused');
+  const done = await api('transfer', { save: school }, tok);
+  assert.deepEqual([done.status, done.coins], [200, 200 + 1850 - 200]);
+  assert.equal((await api('transfer', { save: veteran('net-guest-3') }, tok)).status, 409, 'only once per account');
+  assert.equal((await api('me', { save: veteran('net-guest-3') }, tok)).guest, null);
+  const b = new Bot('x'); b.tok = tok; await b.connect();
+  assert.deepEqual([b.profile!.coins, b.profile!.stats.kills, b.profile!.up.skylance], [1850, 37, [3, 2, 0, 1, 0, 0, 0, 0, 0]]);
+  b.close();
+  // The moved guest save is void, and the one that was refused still works.
+  const gone = new Bot('x'); gone.save = school; await gone.connect();
+  const kept = new Bot('x'); kept.save = veteran('net-guest-3'); await kept.connect();
+  assert.deepEqual([gone.profile!.coins, kept.profile!.coins], [200, 1850]);
+  gone.close(); kept.close();
+});
+
+test('leaderboards: server-recorded results, ranked and filtered, with the pilot\'s own place and public profiles', { timeout: 30_000 }, async () => {
+  type Row = { name: string; v: number; xp: number };
+  type Page = ApiReply & { rows: Row[]; me: (Row & { rank: number }) | null; total: number; pages: number; page: number; resets: number };
+  const ace = String((await api('login', { username: 'AceHunter', password: PW })).token);
+  const all = await api('board?b=kills&t=all', undefined, ace) as Page;
+  assert.equal(all.status, 200);
+  // NetVeteran and HomeFirst brought 37 kills each from their guest saves; AceHunter shot one aircraft down in the combat test above.
+  assert.deepEqual(all.rows.map((r) => [r.name, r.v]), [['HomeFirst', 37], ['NetVeteran', 37], ['AceHunter', 1]]);
+  assert.deepEqual([all.me!.name, all.me!.rank, all.me!.v, all.total, all.pages, all.resets], ['AceHunter', 3, 1, 3, 1, 0]);
+  assert.ok(!all.rows.some((r) => r.name === 'Target' || r.name === 'Forger'), 'guests and pilots with nothing to show are not listed');
+
+  // Only today's and this week's flying counts on the daily and weekly boards.
+  for (const span of ['day', 'week']) {
+    const p = await api(`board?b=kills&t=${span}`, undefined, ace) as Page;
+    assert.deepEqual(p.rows.map((r) => [r.name, r.v]), [['AceHunter', 1]], span);
+    assert.equal(p.me!.rank, 1);
+    assert.ok(p.resets > 0 && p.resets <= 7 * DAY_MS);
+  }
+  const xp = await api('board?b=xp&t=all') as Page;
+  assert.equal(xp.me, null, 'no standing without signing in');
+  assert.deepEqual(xp.rows.slice(0, 2).map((r) => r.v), [7800, 7800]);
+  const aceXp = xp.rows.find((r) => r.name === 'AceHunter')!.v;
+  assert.ok(aceXp >= 2 * COIN_KILL_IDLE, 'the kill earned XP');
+  assert.equal((await api('board?b=xp&t=day') as Page).rows[0].v, aceXp, 'all of it today');
+  // Not enough matches for a ratio ranking yet: listed nowhere on that board, and told so.
+  const kd = await api('board?b=kd&t=day', undefined, ace) as Page;
+  assert.deepEqual([kd.rows.length, kd.me!.rank], [0, 0]);
+  assert.deepEqual(((await api('board?b=kd&t=all')) as Page).rows.map((r) => r.name), ['HomeFirst', 'NetVeteran']);
+
+  const card = await api('pilot?u=acehunter');
+  assert.deepEqual([card.status, card.name, (card.stats as { kills: number }).kills], [200, 'AceHunter', 1]);
+  assert.ok(!('coins' in card) && !JSON.stringify(card).includes('pass'), 'nothing private in a public profile');
+  assert.equal((await api('pilot?u=nobody_here')).status, 404);
+  assert.equal((await api('board?b=coins')).status, 400);
+  assert.equal((await api("board?b=xp&t=day' OR 1=1")).status, 400);
+  assert.equal(((await api('board?b=kills&page=99')) as Page).page, 1, 'page numbers are clamped');
 });

@@ -3,7 +3,9 @@ import { AIRCRAFT, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, cleanLevels, upgrade
 import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
+import { sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
+import { AccountPanels } from './account.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
 import { LIVERY } from '../render/models.ts';
@@ -72,6 +74,7 @@ export class Menu {
   private pilots = -1;
   private retryTimer = 0;
   private cancelled = false;
+  private accounts: AccountPanels;
 
   constructor(game: Game, settings: Settings) {
     this.game = game;
@@ -81,6 +84,7 @@ export class Menu {
     const name = $<HTMLInputElement>('name');
     name.value = this.s.name;
     name.addEventListener('change', () => {
+      if (name.disabled) return;
       this.s.name = name.value.replace(/\s+/g, ' ').trim().slice(0, 16) || this.s.name;
       name.value = this.s.name;
       saveSettings(this.s);
@@ -140,6 +144,10 @@ export class Menu {
     $('modal-cancel').addEventListener('click', () => { $('modal').hidden = true; this.settle(false); });
     $('binds-reset').addEventListener('click', () => { Object.assign(this.s.keys, defaultKeys()); saveSettings(this.s); this.buildBinds(); });
     onProfile(() => this.showProfile(true));
+    this.accounts = new AccountPanels({
+      relink: () => { if (!this.game.session) this.lobby(true).catch(() => { /* reported on the status line */ }); },
+      alert: (text) => this.alert(text), ask: (text, yes) => this.ask(text, yes), callsign: () => this.s.name,
+    });
     setInterval(() => this.tickMissions(), 20_000);
     addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !this.game.session || !$('modal').hidden) return;
@@ -205,6 +213,7 @@ export class Menu {
     if (name === 'browser') void this.refreshRooms();
     if (name === 'settings') this.setCamera(String(this.s.camera));
     if (name === 'aircraft') { this.showUpgrades(); this.showSkins(); }
+    this.accounts?.open(name);
     this.previewSkin();
     this.stopCapture();
   }
@@ -388,7 +397,7 @@ export class Menu {
       }
     }
     // The signed save is how the server recognises a returning player: no account, nothing to type.
-    const hello = await link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft, save: savedToken() }, 'hello');
+    const hello = await link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft, save: savedToken(), tok: sessionToken() || undefined }, 'hello');
     if (hello.t === 'hello' && hello.v !== PROTOCOL_VERSION) throw new VersionError(hello.v > PROTOCOL_VERSION ? 'outdated' : 'updating');
     return link;
   }

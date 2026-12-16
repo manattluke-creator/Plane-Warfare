@@ -71,7 +71,14 @@ export type GameEvent =
 
 import type { MissionsView } from './missions.ts';
 import type { SkinState } from './skins.ts';
-export interface PlayerStats { kills: number; deaths: number; assists: number; targets: number; wins: number; matches: number; earned: number }
+export interface PlayerStats {
+  kills: number; deaths: number; assists: number; targets: number; wins: number; matches: number; earned: number;
+  /** Full kills on real, active pilots (never AI, parked or farmed aircraft). */
+  pvp: number;
+  /** Longest run of kills without dying. */
+  best: number;
+  xp: number;
+}
 /** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
 export interface ProfileMessage {
   coins: number;
@@ -85,6 +92,10 @@ export interface ProfileMessage {
   missions?: MissionsView;
   /** Paint schemes per aircraft key: [bitmask of owned skins, equipped skin]. */
   skins?: SkinState;
+  /** Present when signed in to an account: progress then lives in the server's database, and `save` is empty. */
+  acct?: { name: string };
+  /** True when this server offers accounts and leaderboards. */
+  accounts?: boolean;
 }
 
 export type ServerMessage =
@@ -100,6 +111,8 @@ export type ServerMessage =
   /** Aircraft and upgrade levels the server applied at this player's latest spawn. */
   | { t: 'loadout'; a: number; lv: number[] }
   | ({ t: 'profile' } & ProfileMessage)
+  /** The session presented with `hello` could not be used: it ended, or the account service is not answering. */
+  | { t: 'acct'; state: 'expired' | 'unavailable' }
   | { t: 'error'; msg: string };
 
 export interface InputPacket {

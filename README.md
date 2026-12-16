@@ -56,7 +56,19 @@ The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 
 - The server decides every reward. Shooting team-mates, hitting your own base, farming an idle or repeatedly killed player, and sitting idle through a match pay little or nothing.
 - Each aircraft has nine upgrade categories with five levels (150, 250, 400, 600, 900 coins). A fully upgraded aircraft is roughly 6% faster, 10% more agile and 20% tougher, so skill still decides fights.
 - **Paint schemes:** the Hangar's Paint schemes tab sells ten looks per aircraft (camouflage, arctic, black, polished metal and bright display colours, 300 to 750 coins). They change appearance only. Owned schemes can be swapped freely and other players see them.
-- No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new pilot unless the optional database below is set up.
+- No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new guest pilot.
+- **XP and ranks:** every reward in an online match also earns XP, which sets a military rank from Recruit to Air Chief Marshal (shown beside the coin balance). Pilots who played before ranks existed were credited XP for the coins they had already earned.
+
+## Accounts and leaderboards (optional)
+
+Accounts are switched on once the server has a database (see hosting, below). Until then the two menu buttons stay hidden and everything works as before.
+
+- **Account:** a username and a password, nothing else. No e-mail address or real name is asked for or stored. Guests can keep playing as guests forever.
+- **Moving guest progress in:** creating an account on a browser that has guest progress moves all of it (coins, upgrades, paint, missions, records, XP) into the new account. A guest's progress can be moved exactly once, and an account can take in guest progress exactly once; an account made on a new computer can take in the guest progress of one other browser later, from the Account panel. If anything fails, the guest save is left exactly as it was.
+- **Other computers:** log in and the same pilot is there. Changing the password signs every other computer out.
+- **Forgotten password:** each account gets a recovery code when it is created (shown once). The code sets a new password, signs every computer out and is replaced by a new code. Without the code a password cannot be reset, because the game knows nothing else about the player.
+- **Leaderboards:** XP and rank, eliminations, PvP eliminations (real pilots only), ground targets, wins, kill/death ratio (after 10 matches), best kill streak and coins earned; each for all time, this week (Monday to Sunday, UTC) and today. The top 100 are listed 25 to a page with the top three highlighted; a signed-in pilot always sees their own place. Clicking a pilot shows their public profile. Only registered pilots are listed, and only online matches count.
+- **Safety:** passwords are stored only as salted scrypt hashes; session tokens and recovery codes only as SHA-256 digests. Wrong passwords are limited per account (8 in 15 minutes), recovery codes per account (5 an hour), and requests per network address. The database is reached only by the server, over verified TLS.
 
 ## How it works
 
@@ -105,7 +117,24 @@ Things to know about the Free plan:
 - `BOTS=0` switches AI pilots off for the whole server (they are on by default and cost almost no CPU).
 - `PROFILE_SECRET` signs saved progress. The blueprint lets Render generate it. If it is ever changed or removed, existing saves stop being accepted and players start over; without it the health page shows `"persist":false`.
 
-### Optional: a free database as a second copy of every profile
+### Switching on accounts and leaderboards: a free Neon database
+
+Accounts need a permanent PostgreSQL database. [Neon](https://neon.com)'s Free plan fits: it is permanent rather than a trial, asks for no payment card, never bills overages, and gives 1 GB of storage per project (room for hundreds of thousands of pilots) and 100 compute-hours a month, with the database sleeping whenever nobody is playing. (Supabase's free plan was the alternative; it pauses a project after a week without activity and needs a manual restore, which would break the game over school holidays. Render's free Postgres is deleted after 30 days.)
+
+1. Sign up at https://console.neon.tech (the Free plan; do not add a payment method) and create a project. Any name; choose a region in the western US, close to the game server in Oregon.
+2. On the project dashboard press **Connect** and copy the **connection string**. It starts with `postgresql://` and contains the database password, so treat it like one.
+3. In the Render dashboard open `plane-warfare-server` → **Environment**, add a variable named `DATABASE_URL` with that string as its value, and save. Render restarts the server.
+4. `https://plane-warfare-server.onrender.com/health` then shows `"accounts":true`, and the game's main menu shows **Leaderboards** and **Account**.
+
+The server creates its own tables the first time it connects. Do not put the connection string in this repository or anywhere in the game's web page; it belongs only in Render's environment. Leave `PROFILE_SECRET` alone: guests' saves, and moving them into accounts, depend on it.
+
+If the database is ever unreachable, guests are unaffected, signed-in pilots are told and play as guests until it answers, and nothing already stored is lost. Removing `DATABASE_URL` switches accounts off again without touching guest saves.
+
+**Backups.** Neon keeps a short history for point-in-time restore. For your own copy, run `DATABASE_URL='<connection string>' npm run db:export` on your computer: it writes every account to a private file in `backups/` (ignored by Git). `npm run db:import -- <file>` restores a backup into a database and only adds what is missing, so it cannot overwrite newer progress.
+
+**Schema changes** live in `server/db.ts` as numbered steps that are recorded in the database and run once each; they only ever add.
+
+### Optional: a free database as a second copy of every guest profile
 
 Saved progress already survives server restarts, because the signed save lives in the player's browser and nothing is written to Render's temporary disk. A database adds one thing: the server keeps the newest save for every pilot, so an out-of-date browser save is brought back up to date. The server supports a free [Upstash Redis](https://upstash.com) database (no payment details required):
 

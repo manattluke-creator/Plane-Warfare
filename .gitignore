@@ -159,3 +159,6 @@ vite.config.ts.timestamp-*
 # Build output
 dist
 .vite
+
+# Database backups made by `npm run db:export` (private: usernames and password hashes)
+backups/

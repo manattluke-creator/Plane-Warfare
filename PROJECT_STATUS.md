@@ -20,28 +20,46 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - **Aircraft skins** (done, protocol v5). Hangar has a Paint schemes tab: Standard plus ten purchasable schemes per aircraft (Woodland, Desert, Arctic and Urban camouflage, Ocean Patrol, Night Black, Polished Metal, Tiger Stripes, Airshow Red, Sunburst; 300 to 750 coins). Clicking a scheme shows it on the aircraft circling beside the panel (main menu); owned schemes are equipped free. Ownership and the equipped scheme are kept per aircraft in the signed profile, applied by the server at the next spawn and sent to every client in the roster. Cosmetic only: stats, hit boxes and team markings are unchanged. A skin reuses the aircraft's vertex positions and normals and the one shared material; only a colour buffer differs. Tests: 5 unit tests, 1 real-WebSocket test, two-browser check.
 - **AI aircraft in public matches** (done, protocol v6). Public rooms are topped up to six participants with AI pilots that run on the authoritative server. They leave one by one as people join (twelve people still fit), come back when people leave, and are placed so team games stay even. They are named "Bot ..." and marked AI on the scoreboard. They fly the same flight model through the same controls as players: dogfighting with lead aim that carries a skill-dependent error, burst fire, missiles through the normal server lock (with hesitation and a cooldown), breaking away from incoming missiles, bombing runs on enemy sites, terrain, ceiling and boundary avoidance. No aim assist, no upgrades, gunfire at 60% damage, skill from 0.30 to 0.85 per pilot. Rewards against AI are reduced: kill 20 (50 against a person), assist 10, win bonus 30 when fewer than two people played; AI never earn coins. A match starts with one person plus AI. Room creators choose "Fill empty seats with AI" or "People only" (default on for public, selectable for private). Operator switch: `BOTS=0`. Tests: 6 simulation tests, two-browser check.
 
+### Batch 2, sections 11 to 15: accounts, protected migration, leaderboards, database (protocol still v6)
+Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
+- **Optional accounts** (`server/accounts.ts`): username and password only. Register, log in, log out (here or everywhere), change password, new recovery code, delete account. Passwords are scrypt hashes; sessions (90 days, renewed in use, 10 devices at most) and recovery codes are stored as digests. Limits on password and code guessing per account and on requests per address.
+- **Recovery:** a one-time code shown at registration resets the password, signs every device out and is replaced. No e-mail is collected, so there is no other way back in.
+- **Existing players protected:** guests are untouched. Old signed saves load as before (and are credited XP from coins already earned). Registering moves a guest's verified progress into the account in the same database statement that records the move, so it happens fully or not at all; each guest identity moves once, each account takes guest progress once; the moved save is then void (no duplicate balance) but is kept in the database record and as a browser backup. `PROFILE_SECRET` was not touched.
+- **XP and military ranks** (`src/shared/ranks.ts`): 15 ranks, XP from the same server rewards that pay coins.
+- **Leaderboards** (`src/shared/boards.ts`): eight boards × all time / this week / today, top 100, 25 per page, own place always shown, top three highlighted, public pilot profiles, ratio board needs a minimum number of matches, PvP kills counted apart from AI kills, Practice Mode and warm-ups excluded because only room rewards are recorded. One cached query per board per minute.
+- **Database** (`server/db.ts`): any PostgreSQL through `DATABASE_URL`; Neon's free plan is documented in the README. Verified TLS, additive recorded schema steps, account progress written within 10 s (at once for purchases) and before shutdown, `npm run db:export` / `db:import` for backups. Without `DATABASE_URL` the server behaves exactly as before and the menu hides both buttons.
+- **Menu:** Leaderboards and Account buttons (shown only when the server offers accounts), rank beside the coin balance.
+
 ### Earlier
 - Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
 - Core game: 3 aircraft, Team Deathmatch and Free-for-All, Quick Play, server browser, private rooms, invite links, Practice Mode (offline).
 
-## Test results (final, after Batch 1)
-- `npm test`: **68 tests, 68 pass** (simulation, controls, minimap, effects, missions, skins, AI pilots, and 11 end-to-end tests against the real WebSocket server).
-- Headless Chrome at 1366×650 (Chromebook size), never more than two browsers at once:
-  - Local server, two separate browsers: invite link, Quick Play, server browser, site destruction synchronised with the bonus paid once, aim-assisted gun kill, daily mission progress and claim (repeat claims ignored), skin purchase/equip seen by the other client, AI pilots joining and leaving.
-  - **Live site and live Render server (protocol v6), two separate browsers:** Quick Play alone gets 5 AI pilots and a running match; a second person joining through the server browser replaces one AI; bot kill pays 20 coins; private room with AI off stays in warm-up with no bots, with AI on gets 5 bots split 3 v 3.
-  - Live, one browser: bombing a ground target advanced both ground-target missions (1/8 and 1/30) and paid 30 coins; four AI kills with a Double Kill streak (+10); coins 215 → 345 and mission progress still there after a reload; Practice Mode kills and bombing changed neither coins nor missions.
-- Performance, software-rendered headless Chrome at 1366×650: 60 FPS with six aircraft in combat over the enlarged sites; 44 to 60 draw calls; 34k to 56k triangles on Low, about 145k on High; 2.8 to 3.8 ms of script per frame.
-- Server load (local measurement, one core): a room with one person and five AI costs 0.015 ms per 33 ms tick; 16 such rooms (80 AI) use 0.2% of a core and about 16 MB of heap; about 4.4 KB/s sent per client.
-- Build: 192 KB gzipped JavaScript, 0.7 MB in total (limit 10 MB).
+## Test results (after Batch 2 sections 11 to 15)
+- `npm test`: **90 tests, 90 pass.** New: 16 account/migration/leaderboard tests against a real embedded PostgreSQL (also run once through the production `pg` driver over the PostgreSQL wire protocol: 16 of 16), 4 over the real server's web API and WebSockets, 2 that stop and restart the real server.
+  - Registration, login, logout, recovery, password change, deletion; nothing secret readable in any table; password and recovery-code guessing cut off.
+  - Migration with representative old and current guest saves: every field arrives; a second attempt, four simultaneous attempts, a forged save and a failed registration all leave balances and the guest save correct; the moved save is void afterwards, also after a restart.
+  - Progress across devices and across a clean stop and a kill of the server process.
+  - Leaderboards: order, top 100 of 130, exact rank beyond the list, daily and weekly filters, ratio minimum, paging, public profile contents, a real kill from the network combat test appearing on the all-time, weekly and daily boards.
+  - Guests: the whole earlier suite runs with accounts switched on, and a separate test runs the server with no database.
+- Headless Chrome at 1366×650, local server, two browsers: register with guest progress (1,500 coins kept), recovery code shown once, leaderboards and pilot profile, flying under the account name, log out and in, second browser logging in, moving another browser's guest progress in once, password change signing the other browser out, recovery by code, account deletion. No console errors; the menu still fits the screen.
+- Earlier results (Batch 1, live): Quick Play alone gets 5 AI pilots; bot kill pays 20; missions, streaks and saved coins verified on the live site; 60 FPS at 1366×650 with six aircraft; 16 AI-filled rooms use 0.2% of a core.
+- Build: 198 KB gzipped JavaScript, 0.7 MB in total (limit 10 MB).
 
 ## Unresolved / worth knowing
 - Paint preview is on the main-menu hangar only; in the pause menu the schemes show as colour swatches.
 - In team games, if the people are split very unevenly, AI pilots all join the smaller side but cannot fully even it out until the next match reshuffles teams.
 - Frame rates above were measured in headless Chrome on a Mac, not on a physical Chromebook.
 - The optional Upstash backup is still not configured (free, but needs the owner to create the database); progress relies on the signed browser save.
+- **Accounts are built and deployed but switched off on the live server until the owner creates the free Neon database and adds `DATABASE_URL` in Render** (four steps in the README). Nothing was tested against Neon itself; the code was tested against PostgreSQL through the same driver.
+- Batch 2 sections 1 to 10 were not in the message received and are not started.
+- A guest may still fly under a callsign that matches a registered username; leaderboards list accounts only, so this affects name display in matches, not rankings.
+- Kills recorded before this update are all counted as PvP, because AI pilots had existed for under a day and old saves did not record the difference.
+- If the database is unreachable from the moment the server starts, it cannot know which guest saves were already moved, so such a save (if the player restored it by hand) would play as a guest until the database answers. It still cannot be moved into an account twice.
+- Address-based limits assume Render passes the caller's address in `X-Forwarded-For`; per-account limits do not depend on it.
 
 ## Remaining
-Nothing from Batch 1. All six features are implemented, tested, pushed and live.
+- Owner: create the Neon database and set `DATABASE_URL` (README), then check `/health` shows `"accounts":true`.
+- Batch 2 sections 1 to 10, once provided.
 
 ## Notes for whoever continues
 - Render does not auto-deploy on push. Deploy with `render deploys create <service id> --commit <sha> --confirm`, then check `/health` reports the expected protocol version.

@@ -728,7 +728,7 @@ test('kill streaks: counted per life, announced, each tier paid once, reset by d
   for (const v of [b, c, d, e, f, g, x]) down(h, a, v, all);
   assert.deepEqual(streaks(h, a), [1, 2, 3, 4, 5, 6, 7]);
   assert.equal(a.streak, 7);
-  assert.deepEqual(h.rewards.filter((r) => r.pid === a.id && r.why === 'streak').map((r) => r.n), W.STREAKS.map((t) => t.coins), 'one bonus per tier');
+  assert.deepEqual(h.rewards.filter((r) => r.pid === a.id && r.why === 'streak' && r.n > 0).map((r) => r.n), W.STREAKS.map((t) => t.coins), 'one bonus per tier');
   // A dies: the streak is gone, and a new life can earn the first tier again.
   down(h, b, a, all);
   assert.equal(a.streak, 0); assert.equal(b.streak, 1);

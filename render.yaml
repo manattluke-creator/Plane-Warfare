@@ -23,3 +23,5 @@ services:
         generateValue: true
       # Optional: a free Upstash Redis database as a second copy of every profile (see README).
       # Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN in the Render dashboard, never here.
+      # Optional: a free Neon PostgreSQL database switches on accounts and leaderboards (see README).
+      # Add DATABASE_URL in the Render dashboard, never here: it contains the database password.

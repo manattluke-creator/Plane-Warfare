@@ -4,16 +4,21 @@
  * environment variables only; PROFILE_SECRET (never committed) signs players' saved progress.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { AIRCRAFT, UPGRADE_CATS, UPGRADE_MAX, cleanLevels, upgradeCost } from '../src/shared/aircraft.ts';
 import {
   PROTOCOL_VERSION, sanitizeName,
   type GameMode, type PlayerStats, type RewardReason, type ServerMessage,
 } from '../src/shared/protocol.ts';
-import { addProgress, claimMission, cleanMissions, dayOf, freshMissions, missionKind, missionsView, rollMissions, type MissionState } from '../src/shared/missions.ts';
-import { SKINS, cleanSkins, ownsSkin, validSkin, type SkinState } from '../src/shared/skins.ts';
+import { DAY_MS, addProgress, claimMission, dayOf, missionKind, missionsView, msToReset, rollMissions } from '../src/shared/missions.ts';
+import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
+import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
+import { xpFor } from '../src/shared/ranks.ts';
+import { Accounts, ApiError, type Session } from './accounts.ts';
+import { migrate, openDb, type Sql } from './db.ts';
+import { MAX_COINS, accountFrom, freshProfile, mergeGuest, profileBody, profileFrom, rollPeriods, weekOf, type Profile } from './profile.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const MAX_ROOMS = Number(process.env.MAX_ROOMS ?? 40);
@@ -30,16 +35,16 @@ interface Client {
   room: GameRoom | null; pid: number;
   msgs: number; alive: boolean;
   profile: Profile | null; dirty: boolean;
+  /** Requests are handled one at a time, in order, because signing in to an account waits for the database. */
+  queue: Promise<void>; gone: boolean;
 }
 
 // ---- progression ------------------------------------------------------------------------------
-// Players have no accounts. The server owns each profile and hands the browser a signed copy to
-// keep; on the next visit the browser presents it and the signature proves it is unmodified.
-// Nothing is written to this server's (temporary) disk and no database is needed.
+// Nobody needs an account. The server owns each guest's profile and hands the browser a signed copy
+// to keep; on the next visit the browser presents it and the signature proves it is unmodified.
+// Nothing is written to this server's (temporary) disk. Players who choose to register have the same
+// profile kept in the database instead (see the accounts section below).
 
-interface Profile { id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats; m: MissionState; k: SkinState }
-
-const START_COINS = 200;
 const PERSIST = !!process.env.PROFILE_SECRET;
 const SECRET = process.env.PROFILE_SECRET || randomBytes(32).toString('hex');
 if (!PERSIST) console.warn('PROFILE_SECRET is not set: saved progress will not survive a server restart.');
@@ -47,15 +52,14 @@ if (!PERSIST) console.warn('PROFILE_SECRET is not set: saved progress will not s
 const profiles = new Map<string, Profile>();
 
 const mac = (body: string): Buffer => createHmac('sha256', SECRET).update(body).digest();
-const whole = (v: unknown, max: number): number => Math.min(max, Math.max(0, Math.floor(Number(v) || 0)));
 
 function signProfile(p: Profile): string {
-  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, n: p.n, c: p.coins, u: p.up, s: p.stats, m: p.m, k: p.k })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, ...profileBody(p) })).toString('base64url');
   return `${body}.${mac(body).toString('base64url')}`;
 }
 
 function readSave(save: unknown): Profile | null {
-  if (typeof save !== 'string' || save.length > 1800) return null;
+  if (typeof save !== 'string' || save.length > 2400) return null;
   const [body, sig] = save.split('.');
   if (!body || !sig) return null;
   const given = Buffer.from(sig, 'base64url'), want = mac(body);
@@ -63,29 +67,25 @@ function readSave(save: unknown): Profile | null {
   try {
     const d = JSON.parse(Buffer.from(body, 'base64url').toString()) as Record<string, unknown>;
     if (d.v !== 1 || typeof d.id !== 'string') return null;
-    const u = (d.u ?? {}) as Record<string, unknown>, st = (d.s ?? {}) as Record<string, unknown>;
-    const up: Record<string, number[]> = {};
-    for (const a of AIRCRAFT) if (u[a.key]) up[a.key] = cleanLevels(u[a.key]);
-    return {
-      id: d.id.slice(0, 32), n: whole(d.n, 1e9), coins: whole(d.c, 1e7), up,
-      stats: {
-        kills: whole(st.kills, 1e7), deaths: whole(st.deaths, 1e7), assists: whole(st.assists, 1e7), targets: whole(st.targets, 1e7),
-        wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned: whole(st.earned, 1e9),
-      },
-      m: cleanMissions(d.m) ?? freshMissions(today()),
-      k: cleanSkins(d.k, AIRCRAFT.map((a) => a.key)),
-    };
+    return profileFrom(d.id.slice(0, 32), d, today());
   } catch { return null; }
 }
 
+/**
+ * The guest progress a save proves, as the server knows it now. Null when the save is not genuine,
+ * or when that guest identity has already been moved into an account (its old saves are then void).
+ */
+function guestOf(save: unknown): Profile | null {
+  const p = readSave(save);
+  if (!p || accounts?.claimed.has(p.id)) return null;
+  const known = profiles.get(p.id);
+  return known && known.n >= p.n ? known : p;
+}
+
 function loadProfile(save: unknown): Profile {
-  let p = readSave(save);
-  if (p) {
-    const known = profiles.get(p.id);
-    if (known && known.n >= p.n) return known;
-  } else {
-    p = { id: randomBytes(12).toString('base64url'), n: 0, coins: START_COINS, up: {}, stats: { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 }, m: freshMissions(today()), k: {} };
-  }
+  let p = guestOf(save);
+  if (p && profiles.get(p.id) === p) return p;
+  p ??= freshProfile(randomBytes(12).toString('base64url'), today());
   if (profiles.size > 20_000) profiles.clear();
   profiles.set(p.id, p);
   return p;
@@ -109,12 +109,13 @@ async function kv(cmd: string[]): Promise<unknown> {
   return ((await r.json()) as { result?: unknown }).result;
 }
 
-function storeSoon(p: Profile): void { if (STORE) unsaved.add(p); }
+function storeSoon(p: Profile): void { if (p.acct) unsavedAcct.add(p); else if (STORE) unsaved.add(p); }
 
 async function flushStore(): Promise<void> {
   const batch = [...unsaved];
   unsaved.clear();
   for (const p of batch) {
+    if (p.acct) continue; // became an account meanwhile: the database holds it now
     try { await kv(['SET', `pw:profile:${p.id}`, signProfile(p)]); } catch { unsaved.add(p); /* retried on the next flush */ }
   }
 }
@@ -122,7 +123,7 @@ async function flushStore(): Promise<void> {
 /** Brings a returning player's profile up to the stored copy when that one is newer. */
 async function syncFromStore(c: Client): Promise<void> {
   const p = c.profile;
-  if (!STORE || !p) return;
+  if (!STORE || !p || p.acct) return;
   try {
     const kept = readSave(await kv(['GET', `pw:profile:${p.id}`]));
     if (!kept || kept.id !== p.id || kept.n <= p.n || c.profile !== p) return;
@@ -140,20 +141,45 @@ function sendProfile(c: Client): void {
   if (!p) return;
   c.dirty = false;
   newDay(p);
-  send(c, { t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: signProfile(p), persist: PERSIST, missions: missionsView(p.m, Date.now()), skins: p.k });
+  send(c, {
+    t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: p.acct ? '' : signProfile(p), persist: PERSIST,
+    missions: missionsView(p.m, Date.now()), skins: p.k, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
+  });
 }
 
 const STAT: Partial<Record<RewardReason, keyof PlayerStats>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
 
-function reward(c: Client | undefined, coins: number, why: RewardReason): void {
+/** Adds coins a profile earned (never coins it was merely handed back) to its lifetime and period totals. */
+function earn(p: Profile, coins: number): void {
+  rollPeriods(p, today());
+  p.coins = Math.min(MAX_COINS, p.coins + coins);
+  p.stats.earned = Math.min(1e9, p.stats.earned + coins);
+  if (p.d) p.d.earned += coins;
+  if (p.w) p.w.earned += coins;
+}
+
+/**
+ * Records one thing a room paid a player for. Rooms only pay during real online matches, so this is
+ * the single source of every coin, statistic, XP point and leaderboard figure.
+ */
+function reward(c: Client | undefined, coins: number, why: RewardReason, n = 0): void {
   const p = c?.profile;
   if (!c || !p) return;
   p.n++;
   newDay(p);
-  p.coins = Math.min(1e7, p.coins + coins);
-  p.stats.earned += coins;
-  const stat = STAT[why];
+  earn(p, coins);
+  const xp = xpFor(why, coins, why === 'kill' && n === 1), stat = STAT[why];
+  p.stats.xp = Math.min(1e9, p.stats.xp + xp);
   if (stat) p.stats[stat]++;
+  if (why === 'kill' && n === 1) p.stats.pvp++;
+  if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);
+  for (const t of [p.d, p.w]) {
+    if (!t) continue;
+    t.xp += xp;
+    if (stat && stat !== 'assists') t[stat]++;
+    if (why === 'kill' && n === 1) t.pvp++;
+    if (why === 'streak' && n > t.best) t.best = n;
+  }
   // Daily missions advance only from rewards the room actually paid, so Practice Mode and warm-up never count.
   const kind = missionKind(why, coins);
   if (kind) addProgress(p.m, kind);
@@ -168,7 +194,7 @@ function today(): number { return dayOf(Date.now()); }
 function newDay(p: Profile): boolean {
   if (p.m.d >= today()) return false;
   const owed = rollMissions(p.m, today());
-  if (owed > 0) { p.coins = Math.min(1e7, p.coins + owed); p.stats.earned += owed; }
+  if (owed > 0) earn(p, owed);
   p.n++;
   storeSoon(p);
   return true;
@@ -181,9 +207,9 @@ function claim(c: Client, i: unknown): void {
   const coins = claimMission(p.m, i);
   if (coins > 0) {
     p.n++;
-    p.coins = Math.min(1e7, p.coins + coins);
-    p.stats.earned += coins;
+    earn(p, coins);
     storeSoon(p);
+    void flushAccounts();
   }
   sendProfile(c);
 }
@@ -203,6 +229,7 @@ function paint(c: Client, aircraft: unknown, skin: unknown): void {
   sendProfile(c);
   storeSoon(p);
   void flushStore();
+  void flushAccounts();
 }
 
 function buy(c: Client, aircraft: unknown, cat: unknown): void {
@@ -216,6 +243,255 @@ function buy(c: Client, aircraft: unknown, cat: unknown): void {
   sendProfile(c);
   storeSoon(p);
   void flushStore();
+  void flushAccounts();
+}
+
+// ---- accounts ---------------------------------------------------------------------------------
+// Optional. With DATABASE_URL set (a free PostgreSQL database; see README) players may register a
+// username and password; their progress is then kept in the database and follows them to any
+// computer. Without it, or while the database cannot be reached, guests play exactly as before.
+
+const DB_URL = process.env.DATABASE_URL ?? '';
+let db: Sql | null = null;
+let accounts: Accounts | null = null;
+/** Account profiles in use, by account id: one object per account however many devices are signed in. */
+const live = new Map<string, Profile>();
+const lastUse = new Map<Profile, number>();
+const loadingAcct = new Map<string, Promise<Profile | null>>();
+const unsavedAcct = new Set<Profile>();
+/** Profiles whose stored copy is being replaced by a transfer; ordinary saves wait until it is done. */
+const frozen = new Set<Profile>();
+let writes: Promise<void> = Promise.resolve();
+
+/** Never lets a database address (which contains a password) reach the logs. */
+const scrub = (e: unknown): string => String((e as Error)?.message ?? e).split(DB_URL || '\0').join('[database]').replace(/\/\/[^@\s/]*@/g, '//…@');
+
+async function startAccounts(): Promise<void> {
+  if (!DB_URL || accounts) return;
+  try {
+    db ??= await openDb(DB_URL);
+    await migrate(db);
+    const a = new Accounts(db);
+    await a.init();
+    accounts = a;
+    console.log('Accounts and leaderboards are on.');
+  } catch (e) {
+    console.error(`The account database is not answering (${scrub(e)}). Guests are unaffected; trying again in a minute.`);
+    setTimeout(() => void startAccounts(), 60_000).unref();
+  }
+}
+
+/** Writes changed account profiles to the database. Failures are kept and retried; nothing is dropped. */
+function flushAccounts(): Promise<void> {
+  writes = writes.then(async () => {
+    if (!accounts) return;
+    for (const p of [...unsavedAcct]) {
+      if (frozen.has(p)) continue;
+      unsavedAcct.delete(p);
+      if (!p.acct) continue;
+      try { await accounts.save(p.acct.id, profileBody(p), p.n); } catch { unsavedAcct.add(p); return; }
+    }
+  });
+  return writes;
+}
+
+/** The one in-memory profile of an account, read from the database the first time it is needed. */
+function accountProfile(s: Session): Promise<Profile | null> {
+  const have = live.get(s.id);
+  if (have) { lastUse.set(have, Date.now()); return Promise.resolve(have); }
+  let job = loadingAcct.get(s.id);
+  if (!job) {
+    job = accounts!.load(s.id).then((row) => {
+      if (!row) return null;
+      const p = live.get(s.id) ?? accountFrom(s.id, row, row.profile, today());
+      live.set(s.id, p);
+      lastUse.set(p, Date.now());
+      return p;
+    }).finally(() => loadingAcct.delete(s.id));
+    loadingAcct.set(s.id, job);
+  }
+  return job;
+}
+
+/** Decides whose progress a connection plays for: the account its session token names, else the guest save. */
+async function identify(c: Client, tok: unknown, save: unknown): Promise<void> {
+  if (c.room) { sendProfile(c); return; } // never mid-match
+  if (typeof tok === 'string' && tok) {
+    let state: 'expired' | 'unavailable' = 'unavailable';
+    if (accounts) {
+      try {
+        const s = await accounts.resolve(tok), p = s && await accountProfile(s);
+        if (c.gone) return;
+        if (s && p) { c.profile = p; c.name = s.name; sendProfile(c); return; }
+        state = 'expired';
+      } catch { /* the database is not answering: play as a guest for now, the account is untouched */ }
+    }
+    send(c, { t: 'acct', state });
+  }
+  c.profile = loadProfile(save);
+  sendProfile(c);
+  void syncFromStore(c);
+}
+
+const ipOf = (req: IncomingMessage): string => String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+
+function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const parts: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 8192) { reject(new ApiError(413, 'That request is too large.')); req.destroy(); } else parts.push(chunk);
+    });
+    req.on('error', () => reject(new ApiError(400, 'The request was interrupted.')));
+    req.on('end', () => {
+      try {
+        const v = JSON.parse(Buffer.concat(parts).toString() || '{}') as unknown;
+        if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('not an object');
+        resolve(v as Record<string, unknown>);
+      } catch { reject(new ApiError(400, 'That request could not be read.')); }
+    });
+  });
+}
+
+/** One pilot's own line on a board, from the live profile (fresher than the stored copy). */
+async function standing(a: Accounts, s: Session, rows: BoardRow[], board: BoardPage['board'], span: BoardPage['span']): Promise<BoardPage['me']> {
+  const p = await accountProfile(s);
+  if (!p) return null;
+  rollPeriods(p, today());
+  const t = span === 'all' ? p.stats : span === 'day' ? p.d! : p.w!;
+  const v = board === 'kd' ? t.kills / Math.max(t.deaths, 1) : t[board];
+  const ranked = board === 'kd' ? t.matches >= KD_MIN_MATCHES[span] && t.kills > 0 : v > 0;
+  const at = rows.findIndex((r) => r.name === s.name);
+  let rank = 0;
+  if (ranked) rank = at >= 0 ? at + 1 : Math.max(await a.ahead(s.id, board, span, today(), v) + 1, rows.length >= BOARD_SIZE ? BOARD_SIZE + 1 : 0);
+  return { name: s.name, xp: p.stats.xp, v, kills: t.kills, deaths: t.deaths, matches: t.matches, rank };
+}
+
+/** Puts a newly created or changed account profile in front of every connection that is playing on it. */
+function announce(p: Profile): void {
+  for (const c of clients) if (c.profile === p) { if (p.acct && !c.room) c.name = p.acct.name; sendProfile(c); }
+}
+
+/** The account and leaderboard web API. Every answer is JSON; refusals carry a message fit to show the player. */
+async function api(req: IncomingMessage, path: string, query: URLSearchParams): Promise<Record<string, unknown>> {
+  const a = accounts;
+  if (!a) throw new ApiError(503, DB_URL ? 'Accounts are starting up. Please try again in a minute.' : 'Accounts are not switched on for this server.');
+  const ip = ipOf(req);
+  if (!a.allow(ip)) throw new ApiError(429, 'Too many requests. Please slow down.');
+  const bearer = /^Bearer ([\w-]{20,64})$/.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';
+
+  if (req.method === 'GET') {
+    if (path === 'board') {
+      const board = query.get('b'), span = query.get('t') ?? 'all';
+      if (!isBoard(board) || !isSpan(span)) throw new ApiError(400, 'No such leaderboard.');
+      const rows = await a.board(board, span, today()), pages = Math.max(1, Math.ceil(rows.length / BOARD_PAGE));
+      const page = Math.min(pages, Math.max(1, Math.floor(Number(query.get('page')) || 1)));
+      const s = bearer ? await a.resolve(bearer) : null;
+      const now = Date.now(), resets = span === 'all' ? 0 : span === 'day' ? msToReset(now) : (weekOf(today()) * 7 - 3 + 7) * DAY_MS - now;
+      const out: BoardPage = { board, span, page, pages, total: rows.length, rows: rows.slice((page - 1) * BOARD_PAGE, page * BOARD_PAGE), me: s ? await standing(a, s, rows, board, span) : null, resets };
+      return { ...out };
+    }
+    if (path === 'pilot') {
+      const card = await a.pilot(query.get('u'));
+      if (!card) throw new ApiError(404, 'No pilot with that name was found.');
+      return { ...card };
+    }
+    throw new ApiError(404, 'Not found.');
+  }
+  if (req.method !== 'POST') throw new ApiError(405, 'Not allowed.');
+  const b = await readJson(req);
+  switch (path) {
+    case 'register': {
+      // Guest progress moves into the new account only when there is some: an untouched guest is not worth the one allowed move.
+      const g = guestOf(b.save), move = g && g.n > 0 ? g : null;
+      const out = await a.register(ip, b.username, b.password, move ? { id: move.id, save: String(b.save) } : null, move ? profileBody(move) : null, profileBody(freshProfile('', today())));
+      // A moved guest profile simply carries on as the account's, so any match in progress keeps counting.
+      const p = out.migrated && move ? move : freshProfile(out.id, today());
+      if (out.migrated && move) profiles.delete(move.id);
+      p.id = out.id;
+      p.acct = { id: out.id, name: out.name, created: Date.now(), moved: out.migrated };
+      rollPeriods(p, today());
+      live.set(out.id, p);
+      lastUse.set(p, Date.now());
+      if (out.migrated) { storeSoon(p); announce(p); void flushAccounts(); }
+      return { token: out.token, name: out.name, recovery: out.recovery, migrated: out.migrated };
+    }
+    case 'login': {
+      const out = await a.login(ip, b.username, b.password);
+      return { token: out.token, name: out.name };
+    }
+    case 'recover': {
+      const out = await a.recover(ip, b.username, b.code, b.password);
+      return { token: out.token, name: out.name, recovery: out.recovery };
+    }
+    case 'logout':
+      await a.logout(bearer, b.all === true);
+      return {};
+    case 'password':
+      await a.changePassword(bearer, b.current, b.password);
+      return {};
+    case 'recovery':
+      return { recovery: await a.newRecovery(bearer, b.password) };
+    case 'delete': {
+      const s = await a.remove(bearer, b.password), p = live.get(s.id);
+      live.delete(s.id);
+      if (p) {
+        unsavedAcct.delete(p);
+        for (const c of clients) if (c.profile === p) { c.profile = loadProfile(null); send(c, { t: 'acct', state: 'expired' }); sendProfile(c); }
+      }
+      return {};
+    }
+    case 'me': {
+      const s = await a.need(bearer), p = await accountProfile(s);
+      if (!p?.acct) throw new ApiError(404, 'That account no longer exists.');
+      const g = p.acct.moved ? null : guestOf(b.save);
+      return { name: s.name, joined: p.acct.created, moved: p.acct.moved, guest: g && g.n > 0 ? { coins: g.coins, xp: g.stats.xp, kills: g.stats.kills } : null };
+    }
+    case 'transfer': {
+      const s = await a.need(bearer), p = await accountProfile(s);
+      if (!p?.acct) throw new ApiError(404, 'That account no longer exists.');
+      if (p.acct.moved) throw new ApiError(409, 'This account has already taken in guest progress once.');
+      const g = guestOf(b.save);
+      if (!g) throw new ApiError(400, 'That guest progress cannot be moved: it is not a genuine save, or it has already been moved into an account.');
+      if (g.n === 0) throw new ApiError(400, 'There is no guest progress on this browser to move.');
+      // The combined progress is stored in the very statement that records the move; only then is it applied here.
+      const copy = mergeGuest(accountFrom(s.id, { name: s.name, created: p.acct.created, guest: false }, JSON.parse(JSON.stringify(profileBody(p))) as Record<string, unknown>, today()), g);
+      frozen.add(p);
+      let done = false;
+      try { done = await a.transfer(s.id, { id: g.id, save: String(b.save) }, profileBody(copy), copy.n); } finally { frozen.delete(p); }
+      if (!done) throw new ApiError(409, 'That guest progress has already been moved into an account.');
+      mergeGuest(p, g);
+      p.acct.moved = true;
+      profiles.delete(g.id);
+      for (const c of clients) if (c.profile === g) c.profile = p;
+      storeSoon(p);
+      announce(p);
+      a.refresh();
+      void flushAccounts();
+      return { coins: p.coins };
+    }
+  }
+  throw new ApiError(404, 'Not found.');
+}
+
+function serveApi(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams): void {
+  res.setHeader('Access-Control-Allow-Headers', 'content-type, authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  const origin = req.headers.origin;
+  const done = (status: number, body: Record<string, unknown>): void => {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  // Like game connections, account requests are only accepted from the game's own pages.
+  if (origin && ORIGINS.length > 0 && !ORIGINS.includes(origin)) { done(403, { ok: false, error: 'Not allowed from this page.' }); return; }
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+  api(req, path, query).then((body) => done(200, { ok: true, ...body }), (e: unknown) => {
+    if (e instanceof ApiError) { done(e.status, { ok: false, error: e.message }); return; }
+    console.error(`account request failed: ${scrub(e)}`);
+    done(503, { ok: false, error: 'The account service is not answering right now. Your progress is safe; please try again shortly.' });
+  });
 }
 
 const clients = new Set<Client>();
@@ -243,7 +519,7 @@ function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPu
   const list = new Map<number, Client>();
   const room = new GameRoom({
     code: makeCode(), name, mode, isPublic, bots: BOTS && bots,
-    onReward: (pid, coins, why) => reward(list.get(pid), coins, why),
+    onReward: (pid, coins, why, n) => reward(list.get(pid), coins, why, n),
   }, (pid, msg) => {
     const c = list.get(pid);
     if (c && c.ws.readyState === c.ws.OPEN) c.ws.send(msg);
@@ -312,14 +588,21 @@ function onText(c: Client, text: string): void {
   let m: Record<string, unknown>;
   try { m = JSON.parse(text); } catch { return; }
   if (typeof m !== 'object' || m === null) return;
+  if (m.t === 'ping') {
+    c.room?.setPing(c.pid, Number(m.rtt));
+    send(c, { t: 'pong', c: Number(m.c) || 0 });
+    return;
+  }
+  c.queue = c.queue.then(() => (c.gone ? undefined : handle(c, m))).catch((e: unknown) => console.error(`request failed: ${scrub(e)}`));
+}
+
+async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
   switch (m.t) {
     case 'hello':
-      c.name = sanitizeName(m.name);
+      if (!c.room) c.name = sanitizeName(m.name);
       c.aircraft = AIRCRAFT[Number(m.aircraft)] ? Number(m.aircraft) : 0;
       send(c, { t: 'hello', v: PROTOCOL_VERSION });
-      c.profile = loadProfile(m.save);
-      sendProfile(c);
-      void syncFromStore(c);
+      await identify(c, m.tok, m.save);
       break;
     case 'list':
       send(c, { t: 'rooms', rooms: [...rooms.values()].filter((r) => r.isPublic).map((r) => r.info()) });
@@ -340,8 +623,8 @@ function onText(c: Client, text: string): void {
       break;
     }
     case 'resume':
-      if (!c.profile) c.profile = loadProfile(m.save);
-      resume(c, m.token);
+      if (!c.profile) await identify(c, m.tok, m.save);
+      if (!c.gone) resume(c, m.token);
       break;
     case 'buy':
       buy(c, m.a, m.cat);
@@ -361,10 +644,6 @@ function onText(c: Client, text: string): void {
         c.room?.setAircraft(c.pid, c.aircraft);
       }
       break;
-    case 'ping':
-      c.room?.setPing(c.pid, Number(m.rtt));
-      send(c, { t: 'pong', c: Number(m.c) || 0 });
-      break;
   }
 }
 
@@ -381,11 +660,13 @@ function onMessage(c: Client, data: RawData, isBinary: boolean): void {
 const http = createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-store');
-  if (req.url === '/' || req.url === '/health') {
+  const url = new URL(req.url ?? '/', 'http://server');
+  if (url.pathname.startsWith('/api/')) serveApi(req, res, url.pathname.slice(5), url.searchParams);
+  else if (req.url === '/' || req.url === '/health') {
     let players = 0;
     for (const r of rooms.values()) players += r.humanCount();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, game: 'plane-warfare', v: PROTOCOL_VERSION, rooms: rooms.size, players, persist: PERSIST, store: STORE }));
+    res.end(JSON.stringify({ ok: true, game: 'plane-warfare', v: PROTOCOL_VERSION, rooms: rooms.size, players, persist: PERSIST, store: STORE, accounts: !!accounts }));
   } else {
     res.writeHead(404);
     res.end();
@@ -399,12 +680,12 @@ const wss = new WebSocketServer({
 
 wss.on('connection', (ws) => {
   if (clients.size >= MAX_CLIENTS) { ws.close(1013, 'Server full'); return; }
-  const c: Client = { ws, name: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, profile: null, dirty: false };
+  const c: Client = { ws, name: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, profile: null, dirty: false, queue: Promise.resolve(), gone: false };
   clients.add(c);
   ws.on('message', (data, isBinary) => onMessage(c, data, isBinary));
   ws.on('pong', () => { c.alive = true; });
   ws.on('error', () => ws.terminate());
-  ws.on('close', () => { leaveRoom(c, true); clients.delete(c); void flushStore(); });
+  ws.on('close', () => { c.gone = true; leaveRoom(c, true); clients.delete(c); void flushStore(); void flushAccounts(); });
 });
 
 // Fixed-rate simulation: catch up after a stall, but never spiral.
@@ -424,6 +705,18 @@ setInterval(() => { for (const c of clients) { c.msgs = 0; if (c.dirty) sendProf
 // Players who are connected when the UTC day changes get the new missions without reconnecting.
 setInterval(() => { for (const c of clients) if (c.profile && c.profile.m.d < today()) sendProfile(c); }, 30_000);
 setInterval(() => void flushStore(), 15_000);
+setInterval(() => void flushAccounts(), 10_000);
+// Account profiles nobody is using any more are dropped from memory once they are safely stored.
+setInterval(() => {
+  const inUse = new Set<Profile>(), now = Date.now();
+  for (const c of clients) if (c.profile) inUse.add(c.profile);
+  for (const [id, p] of live) {
+    if (inUse.has(p) || unsavedAcct.has(p) || frozen.has(p) || now - (lastUse.get(p) ?? 0) < 5 * 60_000) continue;
+    live.delete(id);
+    lastUse.delete(p);
+  }
+}, 60_000);
+setInterval(() => { accounts?.tidy().catch(() => { /* housekeeping only */ }); }, 30 * 60_000);
 
 setInterval(() => {
   const now = Date.now();
@@ -445,11 +738,17 @@ setInterval(() => {
 }, 10_000);
 
 http.listen(PORT, () => console.log(`Plane Warfare server listening on :${PORT}`));
+void startAccounts();
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    for (const c of clients) c.ws.close(1001, 'Server restarting');
-    http.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1500).unref();
+    const stop = (): void => {
+      for (const c of clients) c.ws.close(1001, 'Server restarting');
+      http.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 1500).unref();
+    };
+    // Account progress is written out before anyone is disconnected, so a restart loses nothing.
+    void flushAccounts().then(stop, stop);
+    setTimeout(() => process.exit(0), 9000).unref();
   });
 }
