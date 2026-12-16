@@ -5,7 +5,7 @@
  */
 import type { RewardReason } from './protocol.ts';
 
-export type MissionKind = 'kills' | 'assists' | 'bombs' | 'targets' | 'sites' | 'matches' | 'wins';
+export type MissionKind = 'kills' | 'assists' | 'bombs' | 'targets' | 'sites' | 'matches' | 'wins' | 'multi';
 export interface Mission { kind: MissionKind; goal: number; coins: number; tier: 0 | 1 | 2 }
 /** d = UTC day number the progress belongs to, p = progress per mission, c = 1 once its reward is paid. */
 export interface MissionState { d: number; p: number[]; c: number[] }
@@ -22,6 +22,17 @@ const POOLS: readonly (readonly [MissionKind, number, number])[][] = [
   [['kills', 15, 220], ['targets', 30, 220], ['bombs', 16, 220], ['sites', 2, 230], ['wins', 3, 240], ['matches', 5, 200]],
 ];
 
+/**
+ * From this UTC day (18 December 2026) the pools also offer multi-target bombing missions. Earlier days
+ * keep the original pools, so nobody's missions changed under them on the day the update went out.
+ */
+export const POOLS_V2_DAY = 20805;
+const POOLS_V2: readonly (readonly [MissionKind, number, number])[][] = [
+  [...POOLS[0], ['multi', 1, 60]],
+  [...POOLS[1], ['multi', 3, 120]],
+  [...POOLS[2], ['multi', 6, 230]],
+];
+
 export const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
 export const msToReset = (ms: number): number => DAY_MS - (((ms % DAY_MS) + DAY_MS) % DAY_MS);
 
@@ -35,7 +46,7 @@ function mix(a: number, b: number): number {
 export function dailyMissions(day: number): Mission[] {
   const out: Mission[] = [];
   for (let tier = 0; tier < MISSION_COUNT; tier++) {
-    const pool = POOLS[tier];
+    const pool = (day >= POOLS_V2_DAY ? POOLS_V2 : POOLS)[tier];
     let i = mix(day, tier) % pool.length;
     while (out.some((m) => m.kind === pool[i][0])) i = (i + 1) % pool.length;
     out.push({ kind: pool[i][0], goal: pool[i][1], coins: pool[i][2], tier: tier as 0 | 1 | 2 });
@@ -53,6 +64,7 @@ export function missionText(m: Mission): string {
     case 'sites': return `Destroy ${n} whole enemy site${s}`;
     case 'matches': return `Finish ${n} online match${n === 1 ? '' : 'es'}`;
     case 'wins': return `Win ${n} online match${n === 1 ? '' : 'es'}`;
+    case 'multi': return `Earn ${n} multi-target bombing bonus${n === 1 ? '' : 'es'}`;
   }
 }
 
@@ -89,6 +101,7 @@ export function missionKind(why: RewardReason, coins: number): MissionKind | nul
     case 'complex': return 'sites';
     case 'match': return 'matches';
     case 'win': return 'wins';
+    case 'multi': return 'multi';
     default: return null;
   }
 }

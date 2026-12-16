@@ -84,6 +84,8 @@ export class Player {
   missiles = 0; bombs = 0; bombRegen = 0; bombCd = 0; wantTarget = NO_TARGET;
   flares = 0; flareCd = 0;
   /** Airfield resupply: state code shown to the pilot, loading timer, fractional rounds, and when the pilot was last hit or last used a weapon. */
+  /** Ground targets destroyed by this pilot's bombs in the current bombing run, and when the last one fell. */
+  run = 0; runAt = -1e9;
   supply = SUPPLY_NONE; supT = 0; ammoAcc = 0; hurtAt = -1e9; shotAt = -1e9; landed = false;
   /** Ticks with real control input this match. Used to keep idle players from earning or being farmed. */
   activeTicks = 0;
@@ -587,6 +589,7 @@ export class GameRoom {
     p.pylons = def.pylons.map(() => 0);
     p.missiles = def.missiles; p.bombs = def.bombs; p.bombRegen = def.bombReload; p.bombCd = 0;
     p.flares = W.FLARES; p.flareCd = 0;
+    p.run = 0; p.runAt = -1e9;
     p.supply = SUPPLY_NONE; p.supT = 0; p.ammoAcc = 0; p.hurtAt = p.shotAt = -1e9; p.landed = false;
     p.protectUntil = this.time + W.SPAWN_PROTECT_MS;
     p.oob = 0; p.lockId = -1; p.lockTime = 0; p.starve = 0;
@@ -749,6 +752,17 @@ export class GameRoom {
       if (this.pays(p)) {
         this.reward(p, kind.coins, 'target');
         if (w === 'bomb') this.reward(p, W.COIN_BOMB_BONUS, 'bomb');
+      }
+      // Several targets in one bombing run. Only bombs count, each target can only fall once until it is
+      // rebuilt minutes later, and each bonus level is reached once per run, so there is nothing to repeat.
+      if (w === 'bomb') {
+        if (this.time - p.runAt > W.RUN_WINDOW_MS) p.run = 0;
+        p.run++; p.runAt = this.time;
+        const tier = W.destructionTier(p.run);
+        if (tier) {
+          this.events.push({ k: 'multi', id: p.id, n: p.run });
+          if (this.pays(p)) this.reward(p, tier.coins, 'multi');
+        }
       }
     }
     if (ss.alive > 0) return;

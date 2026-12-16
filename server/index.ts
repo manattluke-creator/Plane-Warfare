@@ -147,7 +147,7 @@ function sendProfile(c: Client): void {
   });
 }
 
-const STAT: Partial<Record<RewardReason, keyof PlayerStats>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
+const STAT: Partial<Record<RewardReason, Exclude<keyof PlayerStats, 'multi'>>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
 
 /** Adds coins a profile earned (never coins it was merely handed back) to its lifetime and period totals. */
 function earn(p: Profile, coins: number): void {
@@ -173,6 +173,7 @@ function reward(c: Client | undefined, coins: number, why: RewardReason, n = 0):
   if (stat) p.stats[stat]++;
   if (why === 'kill' && n === 1) p.stats.pvp++;
   if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);
+  if (why === 'multi') p.stats.multi = Math.min(1e7, (p.stats.multi ?? 0) + 1);
   for (const t of [p.d, p.w]) {
     if (!t) continue;
     t.xp += xp;

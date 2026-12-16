@@ -389,7 +389,7 @@ export class Accounts {
     const s = (row?.s ?? {}) as Record<string, unknown>, n = (k: string): number => Math.max(0, Math.floor(Number(s[k]) || 0));
     const card: PilotCard | null = row ? {
       name: String(row.username), joined: Number(row.created),
-      stats: { xp: n('xp'), kills: n('kills'), pvp: n('pvp'), deaths: n('deaths'), assists: n('assists'), targets: n('targets'), wins: n('wins'), matches: n('matches'), best: n('best'), earned: n('earned') },
+      stats: { xp: n('xp'), kills: n('kills'), pvp: n('pvp'), deaths: n('deaths'), assists: n('assists'), targets: n('targets'), wins: n('wins'), matches: n('matches'), best: n('best'), earned: n('earned'), multi: n('multi') },
     } : null;
     if (this.pilots.size > 500) this.pilots.clear();
     this.pilots.set(uname, { at: Date.now(), card });

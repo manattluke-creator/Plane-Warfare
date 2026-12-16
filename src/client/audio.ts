@@ -96,6 +96,11 @@ export class Sfx {
   explosion(dist: number, size: number): void { this.burst('lowpass', 700, 50, 1.3, (0.9 * size) / (1 + dist / 350)); }
   /** A flare leaving the aircraft: a short bright hiss. */
   flare(gain = 0.3): void { this.burst('highpass', 3200, 900, 0.35, gain); }
+  /** Rising notes for a multi-target bonus; a bigger bonus plays more of them. */
+  bonus(n: number): void {
+    const notes = [660, 880, 1100, 1320].slice(0, n >= 5 ? 4 : n >= 3 ? 3 : 2);
+    notes.forEach((f, i) => setTimeout(() => this.tone(f, 0.09, 0.06), i * 95));
+  }
   lockTick(): void { this.tone(880, 0.05, 0.05); }
   lockOn(): void { this.tone(1320, 0.12, 0.06); }
   warning(): void { this.tone(520, 0.09, 0.07); }

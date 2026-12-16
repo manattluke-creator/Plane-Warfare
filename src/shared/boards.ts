@@ -36,5 +36,5 @@ export interface BoardPage {
 }
 export interface PilotCard {
   name: string; joined: number;
-  stats: { xp: number; kills: number; pvp: number; deaths: number; assists: number; targets: number; wins: number; matches: number; best: number; earned: number };
+  stats: { xp: number; kills: number; pvp: number; deaths: number; assists: number; targets: number; wins: number; matches: number; best: number; earned: number; multi: number };
 }

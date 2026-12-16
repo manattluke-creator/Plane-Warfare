@@ -32,6 +32,7 @@ const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0), ZERO = new Vector3
 const va = new Vector3(), vb = new Vector3(), vc = new Vector3(), qa = new Quaternion(), m4 = new Matrix4();
 const COIN_TEXT: Record<RewardReason, string> = {
   kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus', complex: 'Whole site destroyed', streak: 'Kill streak bonus',
+  multi: 'Multi-target bonus',
   win: 'Victory bonus', match: 'Match completed', death: '',
 };
 const range = (d: number): string => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`);
@@ -322,6 +323,16 @@ export class Session {
           if (e.o === this.myId) { hud.center('MISSILE DECOYED', 'It went for the flare', 1600); g.sfx.lockOn(); }
           else if (e.by === this.myId) hud.notice('Missile decoyed', `${this.name(e.o)} released a flare`);
           break;
+        case 'multi': {
+          const tier = W.destructionTier(e.n);
+          if (!tier) break;
+          if (e.id === this.myId) {
+            hud.center(tier.name.toUpperCase(), `${e.n} ground targets in one bombing run${this.match?.mode === 'practice' ? '' : `  ·  +${tier.coins} coins`}`, 2800);
+            g.sfx.bonus(tier.n);
+            this.shake = Math.min(1.2, this.shake + 0.25);
+          } else hud.feed(this.name(e.id), this.isFriend(e.id), `${tier.name}:`, `${e.n} targets in one run`, false);
+          break;
+        }
         case 'streak': {
           const tier = W.streakTier(e.n);
           if (e.id === this.myId) {

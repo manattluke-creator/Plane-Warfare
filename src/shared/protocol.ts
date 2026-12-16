@@ -10,7 +10,7 @@ export const PROTOCOL_VERSION = 7;
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
 export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
-export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'win' | 'match' | 'death';
+export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death';
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -75,7 +75,9 @@ export type GameEvent =
   /** A flare released by aircraft `o`; clients fly it locally with the shared flare constants. */
   | { k: 'flare'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
   /** A missile fired by `by` was drawn away from aircraft `o` by a flare. */
-  | { k: 'decoy'; o: number; by: number };
+  | { k: 'decoy'; o: number; by: number }
+  /** Pilot `id` has destroyed `n` ground targets in one bombing run (sent at each bonus level). */
+  | { k: 'multi'; id: number; n: number };
 
 import type { MissionsView } from './missions.ts';
 import type { SkinState } from './skins.ts';
@@ -86,6 +88,8 @@ export interface PlayerStats {
   /** Longest run of kills without dying. */
   best: number;
   xp: number;
+  /** Multi-target destruction bonuses earned (absent in saves from before they existed). */
+  multi?: number;
 }
 /** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
 export interface ProfileMessage {

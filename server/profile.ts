@@ -39,7 +39,7 @@ function cleanPeriod(v: unknown, k: number): Period {
 }
 
 export function freshStats(): PlayerStats {
-  return { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0, pvp: 0, best: 0, xp: 0 };
+  return { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0, pvp: 0, best: 0, xp: 0, multi: 0 };
 }
 
 export function freshProfile(id: string, day: number): Profile {
@@ -61,6 +61,7 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
       kills, deaths: whole(st.deaths, 1e7), assists: whole(st.assists, 1e7), targets: whole(st.targets, 1e7),
       wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned,
       pvp: old ? kills : Math.min(kills, whole(st.pvp, 1e7)), best: whole(st.best, 1e4), xp: old ? legacyXp(earned) : whole(st.xp, 1e9),
+      multi: whole(st.multi, 1e7),
     },
     m: cleanMissions(d.m) ?? freshMissions(day),
     k: cleanSkins(d.k, AIRCRAFT.map((a) => a.key)),
@@ -111,6 +112,7 @@ export function mergeGuest(a: Profile, g: Profile): Profile {
   s.earned = Math.min(1e9, s.earned + t.earned);
   s.xp = Math.min(1e9, s.xp + t.xp);
   s.best = Math.max(s.best, t.best);
+  s.multi = Math.min(1e7, (s.multi ?? 0) + (t.multi ?? 0));
   a.n++;
   return a;
 }

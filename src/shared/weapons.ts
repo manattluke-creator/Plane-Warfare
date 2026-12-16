@@ -141,3 +141,18 @@ export function stepFlare(f: { x: number; y: number; z: number; vx: number; vy: 
   f.vx *= k; f.vz *= k; f.vy = f.vy * k - FLARE_GRAVITY * dt;
   f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt;
 }
+
+// ---- multi-target destruction ---------------------------------------------------------------------
+/** Ground targets destroyed by one pilot's bombs count as one bombing run while they fall within this of each other. */
+export const RUN_WINDOW_MS = 4000;
+export interface DestructionTier { n: number; name: string; coins: number }
+/** Bonuses for several ground targets in one bombing run. Each is announced and paid once per run. */
+export const DESTRUCTION: readonly DestructionTier[] = [
+  { n: 2, name: 'Double Destruction', coins: 15 },
+  { n: 3, name: 'Triple Destruction', coins: 30 },
+  { n: 5, name: 'Mass Destruction', coins: 60 },
+];
+/** The bonus reached exactly at `n` targets in a run, or null. */
+export function destructionTier(n: number): DestructionTier | null {
+  return DESTRUCTION.find((t) => t.n === n) ?? null;
+}
