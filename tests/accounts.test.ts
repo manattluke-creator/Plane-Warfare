@@ -19,6 +19,8 @@ const refused = (status: number) => (e: unknown): boolean => e instanceof ApiErr
 
 before(async () => {
   // TEST_DATABASE_URL points the same tests at any other PostgreSQL server (through the production driver).
+  // These tests EMPTY the accounts table, so that must only ever be a throwaway database or Neon branch.
+  if (process.env.TEST_DATABASE_URL && process.env.NEON_BRANCH === 'production') throw new Error('Refusing to run destructive tests against the production branch. Use `neon checkout test --create` first.');
   sql = await openDb(process.env.TEST_DATABASE_URL || 'pglite://memory');
   await migrate(sql);
   await migrate(sql); // applying the schema again changes nothing

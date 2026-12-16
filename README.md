@@ -121,14 +121,16 @@ Things to know about the Free plan:
 
 Accounts need a permanent PostgreSQL database. [Neon](https://neon.com)'s Free plan fits: it is permanent rather than a trial, asks for no payment card, never bills overages, and gives 1 GB of storage per project (room for hundreds of thousands of pilots) and 100 compute-hours a month, with the database sleeping whenever nobody is playing. (Supabase's free plan was the alternative; it pauses a project after a week without activity and needs a manual restore, which would break the game over school holidays. Render's free Postgres is deleted after 30 days.)
 
-1. Sign up at https://console.neon.tech (the Free plan; do not add a payment method) and create a project. Any name; choose a region in the western US, close to the game server in Oregon.
-2. On the project dashboard press **Connect** and copy the **connection string**. It starts with `postgresql://` and contains the database password, so treat it like one.
+1. The Neon project exists and this repository is linked to it (`neon init`; the link is in `.neon`, the connection details in `.env.local`, both ignored by Git). To start over elsewhere: sign up at https://console.neon.tech on the Free plan and create a project.
+2. On the project dashboard (https://console.neon.tech/app/projects/ancient-wildflower-71958731) press **Connect** and copy the **connection string**. It starts with `postgresql://` and contains the database password, so treat it like one. The same value is `DATABASE_URL` in `.env.local`.
 3. In the Render dashboard open `plane-warfare-server` → **Environment**, add a variable named `DATABASE_URL` with that string as its value, and save. Render restarts the server.
 4. `https://plane-warfare-server.onrender.com/health` then shows `"accounts":true`, and the game's main menu shows **Leaderboards** and **Account**.
 
 The server creates its own tables the first time it connects. Do not put the connection string in this repository or anywhere in the game's web page; it belongs only in Render's environment. Leave `PROFILE_SECRET` alone: guests' saves, and moving them into accounts, depend on it.
 
 If the database is ever unreachable, guests are unaffected, signed-in pilots are told and play as guests until it answers, and nothing already stored is lost. Removing `DATABASE_URL` switches accounts off again without touching guest saves.
+
+**Local development.** `npm run server` does not read `.env.local`, so a local server has no accounts unless you export `DATABASE_URL` yourself (`DATABASE_URL=pglite://memory` gives a throwaway embedded database). `.env.local` points at the live players' database: for experiments run `neon checkout dev --create` first, which switches `.env.local` to a separate branch that expires after 7 days, and `neon checkout production` to switch back. The account tests can run against Neon with `TEST_DATABASE_URL`, but they empty the accounts table, so only ever on such a branch. `neon.ts` is Neon's branch policy file; the game does not import it.
 
 **Backups.** Neon keeps a short history for point-in-time restore. For your own copy, run `DATABASE_URL='<connection string>' npm run db:export` on your computer: it writes every account to a private file in `backups/` (ignored by Git). `npm run db:import -- <file>` restores a backup into a database and only adds what is missing, so it cannot overwrite newer progress.
 

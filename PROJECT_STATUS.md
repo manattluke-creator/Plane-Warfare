@@ -50,7 +50,7 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - In team games, if the people are split very unevenly, AI pilots all join the smaller side but cannot fully even it out until the next match reshuffles teams.
 - Frame rates above were measured in headless Chrome on a Mac, not on a physical Chromebook.
 - The optional Upstash backup is still not configured (free, but needs the owner to create the database); progress relies on the signed browser save.
-- **Accounts are built and deployed but switched off on the live server until the owner creates the free Neon database and adds `DATABASE_URL` in Render** (four steps in the README). Nothing was tested against Neon itself; the code was tested against PostgreSQL through the same driver.
+- **Accounts are built and deployed but switched off on the live server until `DATABASE_URL` is added in the Render dashboard** (README). The Neon project `ancient-wildflower-71958731` exists and the repository is linked to it; its production branch already has the (empty) tables. The 16 account tests passed against Neon itself on a temporary branch, and the real server ran against it. Render's command-line tool cannot set environment variables, so this one step is done in the dashboard.
 - Batch 2 sections 1 to 10 were not in the message received and are not started.
 - A guest may still fly under a callsign that matches a registered username; leaderboards list accounts only, so this affects name display in matches, not rankings.
 - Kills recorded before this update are all counted as PvP, because AI pilots had existed for under a day and old saves did not record the difference.
@@ -58,7 +58,7 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - Address-based limits assume Render passes the caller's address in `X-Forwarded-For`; per-account limits do not depend on it.
 
 ## Remaining
-- Owner: create the Neon database and set `DATABASE_URL` (README), then check `/health` shows `"accounts":true`.
+- Owner: add `DATABASE_URL` in the Render dashboard (README), then check `/health` shows `"accounts":true`.
 - Batch 2 sections 1 to 10, once provided.
 
 ## Notes for whoever continues
