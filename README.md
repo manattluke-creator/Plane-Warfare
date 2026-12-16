@@ -61,7 +61,7 @@ The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 
 
 ## Accounts and leaderboards (optional)
 
-Accounts are switched on once the server has a database (see hosting, below). Until then the two menu buttons stay hidden and everything works as before.
+Accounts are on whenever the server has a database (see hosting, below); the live server has one. Without it the two menu buttons stay hidden and everything works as before.
 
 - **Account:** a username and a password, nothing else. No e-mail address or real name is asked for or stored. Guests can keep playing as guests forever.
 - **Moving guest progress in:** creating an account on a browser that has guest progress moves all of it (coins, upgrades, paint, missions, records, XP) into the new account. A guest's progress can be moved exactly once, and an account can take in guest progress exactly once; an account made on a new computer can take in the guest progress of one other browser later, from the Account panel. If anything fails, the guest save is left exactly as it was.

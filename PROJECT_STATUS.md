@@ -42,6 +42,12 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
   - Leaderboards: order, top 100 of 130, exact rank beyond the list, daily and weekly filters, ratio minimum, paging, public profile contents, a real kill from the network combat test appearing on the all-time, weekly and daily boards.
   - Guests: the whole earlier suite runs with accounts switched on, and a separate test runs the server with no database.
 - Headless Chrome at 1366×650, local server, two browsers: register with guest progress (1,500 coins kept), recovery code shown once, leaderboards and pilot profile, flying under the account name, log out and in, second browser logging in, moving another browser's guest progress in once, password change signing the other browser out, recovery by code, account deletion. No console errors; the menu still fits the screen.
+- **Live server and live Neon database (2026-12-16), throwaway test pilots only, removed afterwards:**
+  - A new guest bought an upgrade, registered, and the account held the same 50 coins and upgrade; a failed registration first left the guest untouched; the old guest save then gave a new pilot, and a second account made with it started from scratch.
+  - Login from a second connection saw the same pilot; a wrong password was refused; a request from another website was refused (403).
+  - The row was read back from Neon (coins, upgrade, scrypt hash, digests only); the link to Neon is TLS 1.3 with the certificate verified, and Neon refuses unencrypted connections.
+  - After restarting the Render service, the same session and a fresh login both returned the same progress, and the moved guest save was still void.
+  - In a real browser on the live site: register, reload still signed in, leaderboards, log out, log in, delete account, with no console errors. An existing guest pilot from earlier testing still had its 345 coins and saw both new buttons.
 - Earlier results (Batch 1, live): Quick Play alone gets 5 AI pilots; bot kill pays 20; missions, streaks and saved coins verified on the live site; 60 FPS at 1366×650 with six aircraft; 16 AI-filled rooms use 0.2% of a core.
 - Build: 198 KB gzipped JavaScript, 0.7 MB in total (limit 10 MB).
 
@@ -50,7 +56,7 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - In team games, if the people are split very unevenly, AI pilots all join the smaller side but cannot fully even it out until the next match reshuffles teams.
 - Frame rates above were measured in headless Chrome on a Mac, not on a physical Chromebook.
 - The optional Upstash backup is still not configured (free, but needs the owner to create the database); progress relies on the signed browser save.
-- **Accounts are built and deployed but switched off on the live server until `DATABASE_URL` is added in the Render dashboard** (README). The Neon project `ancient-wildflower-71958731` exists and the repository is linked to it; its production branch already has the (empty) tables. The 16 account tests passed against Neon itself on a temporary branch, and the real server ran against it. Render's command-line tool cannot set environment variables, so this one step is done in the dashboard.
+- **Accounts and leaderboards are live** (2026-12-16): `DATABASE_URL` is set on Render and `/health` reports `"accounts":true`. The database is the Neon project `ancient-wildflower-71958731`, production branch.
 - Batch 2 sections 1 to 10 were not in the message received and are not started.
 - A guest may still fly under a callsign that matches a registered username; leaderboards list accounts only, so this affects name display in matches, not rankings.
 - Kills recorded before this update are all counted as PvP, because AI pilots had existed for under a day and old saves did not record the difference.
@@ -58,7 +64,6 @@ Sections 1 to 10 of Batch 2 were never received; only 11 to 15 were given.
 - Address-based limits assume Render passes the caller's address in `X-Forwarded-For`; per-account limits do not depend on it.
 
 ## Remaining
-- Owner: add `DATABASE_URL` in the Render dashboard (README), then check `/health` shows `"accounts":true`.
 - Batch 2 sections 1 to 10, once provided.
 
 ## Notes for whoever continues
