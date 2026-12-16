@@ -16,6 +16,8 @@ import {
 import { MAX_PLAYERS } from '../src/shared/room.ts';
 import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
 import { upgradeCost } from '../src/shared/aircraft.ts';
+import { createHmac } from 'node:crypto';
+import { DAY_MS, dailyMissions, dayOf } from '../src/shared/missions.ts';
 
 const PORT = 20000 + Math.floor(Math.random() * 20000);
 const HTTP = `http://127.0.0.1:${PORT}`, WS = `ws://127.0.0.1:${PORT}/ws`;
@@ -389,4 +391,64 @@ test('optional profile store: the newest save is kept in the database and surviv
     assert.equal(unauthorised, 0);
     assert.ok(calls >= 3);
   } finally { second.kill(); db.close(); }
+});
+
+/** A save signed with the test server's secret, as the server itself would have issued it. */
+function issue(body: Record<string, unknown>): string {
+  const b = Buffer.from(JSON.stringify(body)).toString('base64url');
+  return `${b}.${createHmac('sha256', 'test-only-secret').update(b).digest('base64url')}`;
+}
+
+test('daily missions over the network: listed with progress, claimed once, replay-proof, rolled over by the server clock', async () => {
+  const day = dayOf(Date.now()), list = dailyMissions(day);
+  const fresh = await new Bot('Fresh').connect();
+  const v = fresh.profile!.missions!;
+  assert.deepEqual(v.list.map((m) => [m.kind, m.goal, m.coins, m.p, m.c]), list.map((m) => [m.kind, m.goal, m.coins, 0, 0]));
+  assert.ok(v.left > 0 && v.left <= DAY_MS);
+  await fresh.ask({ t: 'claim', i: 0 }, 'profile');
+  assert.equal(fresh.profile!.coins, 200, 'an unfinished mission pays nothing');
+  for (const junk of [{ t: 'claim' }, { t: 'claim', i: -1 }, { t: 'claim', i: 99 }, { t: 'claim', i: 'x' }, { t: 'claim', i: 1.5 }]) fresh.send(junk);
+  await sleep(200);
+  assert.equal(fresh.profile!.coins, 200);
+  fresh.close();
+
+  // A pilot who has finished the first two missions of today.
+  const stats = { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 };
+  const done = issue({ v: 1, id: 'mission-pilot-1', n: 5, c: 300, u: {}, s: stats, m: { d: day, p: [list[0].goal, list[1].goal, 0], c: [0, 0, 0] } });
+  const a = new Bot('Claimer'); a.save = done;
+  await a.connect();
+  assert.deepEqual(a.profile!.missions!.list.map((m) => m.p), [list[0].goal, list[1].goal, 0]);
+  await a.ask({ t: 'claim', i: 0 }, 'profile');
+  assert.equal(a.profile!.coins, 300 + list[0].coins);
+  await a.ask({ t: 'claim', i: 0 }, 'profile');
+  a.send({ t: 'claim', i: 0 }); a.send({ t: 'claim', i: 0 }); a.send({ t: 'claim', i: 2 });
+  await sleep(250);
+  assert.equal(a.profile!.coins, 300 + list[0].coins, 'repeat claims and unfinished missions pay nothing');
+  assert.deepEqual(a.profile!.missions!.list.map((m) => m.c), [1, 0, 0]);
+  const after = a.save;
+  a.close();
+  // Presenting the save from before the claim does not bring the reward back.
+  const r = new Bot('Replay'); r.save = done;
+  await r.connect();
+  assert.equal(r.profile!.coins, 300 + list[0].coins);
+  await r.ask({ t: 'claim', i: 0 }, 'profile');
+  assert.equal(r.profile!.coins, 300 + list[0].coins);
+  await r.ask({ t: 'claim', i: 1 }, 'profile');
+  assert.equal(r.profile!.coins, 300 + list[0].coins + list[1].coins, 'the second finished mission is still claimable, once');
+  r.close();
+  assert.ok(after.length < 1800, 'the save still fits');
+
+  // Yesterday's progress: finished missions are paid automatically, then today's start from zero.
+  const old = dailyMissions(day - 1);
+  const y = new Bot('Yesterday'); y.save = issue({ v: 1, id: 'mission-pilot-2', n: 3, c: 100, u: {}, s: stats, m: { d: day - 1, p: [old[0].goal, 0, old[2].goal], c: [1, 0, 0] } });
+  await y.connect();
+  assert.equal(y.profile!.coins, 100 + old[2].coins, 'unclaimed finished mission paid at the reset; the claimed one is not paid again');
+  assert.deepEqual(y.profile!.missions!.list.map((m) => [m.kind, m.p, m.c]), list.map((m) => [m.kind, 0, 0]));
+  y.close();
+
+  // A save from before missions existed is still accepted, with its coins intact.
+  const legacy = new Bot('Legacy'); legacy.save = issue({ v: 1, id: 'legacy-pilot-1', n: 9, c: 777, u: { skylance: [2, 0, 0, 0, 0, 0, 0, 0, 0] }, s: stats });
+  await legacy.connect();
+  assert.deepEqual([legacy.profile!.coins, legacy.profile!.up.skylance?.[0], legacy.profile!.missions!.list.length], [777, 2, 3]);
+  legacy.close();
 });

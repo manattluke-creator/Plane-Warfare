@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION, sanitizeName,
   type GameMode, type PlayerStats, type RewardReason, type ServerMessage,
 } from '../src/shared/protocol.ts';
+import { addProgress, claimMission, cleanMissions, dayOf, freshMissions, missionKind, missionsView, rollMissions, type MissionState } from '../src/shared/missions.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -33,7 +34,7 @@ interface Client {
 // keep; on the next visit the browser presents it and the signature proves it is unmodified.
 // Nothing is written to this server's (temporary) disk and no database is needed.
 
-interface Profile { id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats }
+interface Profile { id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats; m: MissionState }
 
 const START_COINS = 200;
 const PERSIST = !!process.env.PROFILE_SECRET;
@@ -46,7 +47,7 @@ const mac = (body: string): Buffer => createHmac('sha256', SECRET).update(body).
 const whole = (v: unknown, max: number): number => Math.min(max, Math.max(0, Math.floor(Number(v) || 0)));
 
 function signProfile(p: Profile): string {
-  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, n: p.n, c: p.coins, u: p.up, s: p.stats })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ v: 1, id: p.id, n: p.n, c: p.coins, u: p.up, s: p.stats, m: p.m })).toString('base64url');
   return `${body}.${mac(body).toString('base64url')}`;
 }
 
@@ -68,6 +69,7 @@ function readSave(save: unknown): Profile | null {
         kills: whole(st.kills, 1e7), deaths: whole(st.deaths, 1e7), assists: whole(st.assists, 1e7), targets: whole(st.targets, 1e7),
         wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned: whole(st.earned, 1e9),
       },
+      m: cleanMissions(d.m) ?? freshMissions(today()),
     };
   } catch { return null; }
 }
@@ -78,7 +80,7 @@ function loadProfile(save: unknown): Profile {
     const known = profiles.get(p.id);
     if (known && known.n >= p.n) return known;
   } else {
-    p = { id: randomBytes(12).toString('base64url'), n: 0, coins: START_COINS, up: {}, stats: { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 } };
+    p = { id: randomBytes(12).toString('base64url'), n: 0, coins: START_COINS, up: {}, stats: { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0 }, m: freshMissions(today()) };
   }
   if (profiles.size > 20_000) profiles.clear();
   profiles.set(p.id, p);
@@ -120,7 +122,7 @@ async function syncFromStore(c: Client): Promise<void> {
   try {
     const kept = readSave(await kv(['GET', `pw:profile:${p.id}`]));
     if (!kept || kept.id !== p.id || kept.n <= p.n || c.profile !== p) return;
-    p.n = kept.n; p.coins = kept.coins; p.stats = kept.stats;
+    p.n = kept.n; p.coins = kept.coins; p.stats = kept.stats; p.m = kept.m;
     for (const k of Object.keys(p.up)) delete p.up[k]; // same object: a room may already hold it
     Object.assign(p.up, kept.up);
     sendProfile(c);
@@ -131,7 +133,8 @@ function sendProfile(c: Client): void {
   const p = c.profile;
   if (!p) return;
   c.dirty = false;
-  send(c, { t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: signProfile(p), persist: PERSIST });
+  newDay(p);
+  send(c, { t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: signProfile(p), persist: PERSIST, missions: missionsView(p.m, Date.now()) });
 }
 
 const STAT: Partial<Record<RewardReason, keyof PlayerStats>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
@@ -140,12 +143,43 @@ function reward(c: Client | undefined, coins: number, why: RewardReason): void {
   const p = c?.profile;
   if (!c || !p) return;
   p.n++;
+  newDay(p);
   p.coins = Math.min(1e7, p.coins + coins);
   p.stats.earned += coins;
   const stat = STAT[why];
   if (stat) p.stats[stat]++;
+  // Daily missions advance only from rewards the room actually paid, so Practice Mode and warm-up never count.
+  const kind = missionKind(why, coins);
+  if (kind) addProgress(p.m, kind);
   c.dirty = true;
   storeSoon(p);
+}
+
+/** The UTC day by this server's clock: the only clock daily missions ever use. */
+function today(): number { return dayOf(Date.now()); }
+
+/** Starts a new day of missions for a profile whose progress is from an earlier one; pays what was finished but unclaimed. */
+function newDay(p: Profile): boolean {
+  if (p.m.d >= today()) return false;
+  const owed = rollMissions(p.m, today());
+  if (owed > 0) { p.coins = Math.min(1e7, p.coins + owed); p.stats.earned += owed; }
+  p.n++;
+  storeSoon(p);
+  return true;
+}
+
+function claim(c: Client, i: unknown): void {
+  const p = c.profile;
+  if (!p) return;
+  newDay(p);
+  const coins = claimMission(p.m, i);
+  if (coins > 0) {
+    p.n++;
+    p.coins = Math.min(1e7, p.coins + coins);
+    p.stats.earned += coins;
+    storeSoon(p);
+  }
+  sendProfile(c);
 }
 
 function buy(c: Client, aircraft: unknown, cat: unknown): void {
@@ -288,6 +322,9 @@ function onText(c: Client, text: string): void {
     case 'buy':
       buy(c, m.a, m.cat);
       break;
+    case 'claim':
+      claim(c, m.i);
+      break;
     case 'leave':
       leaveRoom(c, false);
       break;
@@ -357,6 +394,8 @@ setInterval(() => {
 }, 5);
 
 setInterval(() => { for (const c of clients) { c.msgs = 0; if (c.dirty) sendProfile(c); } }, 1000);
+// Players who are connected when the UTC day changes get the new missions without reconnecting.
+setInterval(() => { for (const c of clients) if (c.profile && c.profile.m.d < today()) sendProfile(c); }, 30_000);
 setInterval(() => void flushStore(), 15_000);
 
 setInterval(() => {

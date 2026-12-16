@@ -4,6 +4,7 @@ import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../share
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
+import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { ACTIONS, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type Quality, type Settings } from '../settings.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -63,6 +64,7 @@ export class Menu {
   private setCamera: (v: string) => void = () => { /* set in the constructor */ };
   private capture: ((e: KeyboardEvent) => void) | null = null;
   private conn: Conn = 'connecting';
+  private missions: MissionsView | null = null; private missionsAt = 0; private asked = false;
   private pilots = -1;
   private retryTimer = 0;
   private cancelled = false;
@@ -132,7 +134,8 @@ export class Menu {
     });
     $('modal-cancel').addEventListener('click', () => { $('modal').hidden = true; this.settle(false); });
     $('binds-reset').addEventListener('click', () => { Object.assign(this.s.keys, defaultKeys()); saveSettings(this.s); this.buildBinds(); });
-    onProfile(() => this.showProfile());
+    onProfile(() => this.showProfile(true));
+    setInterval(() => this.tickMissions(), 20_000);
     addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !this.game.session || !$('modal').hidden) return;
       if (this.root.hidden) this.game.pause(); else { this.hide(); this.game.resume(); }
@@ -481,10 +484,67 @@ export class Menu {
 
   // ---- coins and upgrades -----------------------------------------------------------------
 
-  private showProfile(): void {
+  private showProfile(fromServer = false): void {
     const coins = profile()?.coins;
     $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);
     this.showUpgrades();
+    if (fromServer) this.showMissions();
+  }
+
+  /** Daily missions card. Only ever shows what the server sent during this visit; the countdown runs on a local timer, not the device clock. */
+  private showMissions(): void {
+    const view = profile()?.missions, box = $('missions-list');
+    if (!view) return;
+    const before = this.missions;
+    this.missions = view;
+    this.missionsAt = performance.now();
+    box.replaceChildren();
+    view.list.forEach((m, i) => {
+      const done = m.p >= m.goal, row = document.createElement('div');
+      row.className = `mission${done ? ' done' : ''}${m.c ? ' paid' : ''}`;
+      const text = document.createElement('div'), tier = document.createElement('span');
+      tier.className = `tier t${m.tier}`; tier.textContent = TIER_NAMES[m.tier];
+      text.append(tier, document.createElement('br'), missionText(m));
+      const pay = document.createElement('div');
+      pay.className = 'pay';
+      if (done && !m.c) {
+        const b = document.createElement('button');
+        b.textContent = `Claim ${m.coins}`;
+        b.addEventListener('click', () => void this.claim(i, b));
+        pay.append(b);
+      } else pay.textContent = m.c ? 'Claimed ✓' : `${m.coins} coins`;
+      const bar = document.createElement('div'), fill = document.createElement('i'), count = document.createElement('div');
+      bar.className = 'bar'; fill.style.width = `${Math.round((100 * m.p) / m.goal)}%`; bar.append(fill);
+      count.className = 'count'; count.textContent = done ? (m.c ? 'Complete' : 'Complete: claim your reward') : `${m.p} / ${m.goal}`;
+      row.append(text, pay, bar, count);
+      box.append(row);
+      // Finished while flying: say so on the HUD (the reward waits in the menu).
+      const was = before?.list[i];
+      if (done && !m.c && was && was.kind === m.kind && was.goal === m.goal && was.p < was.goal && this.game.session) {
+        this.game.hud.notice('Daily mission complete', `${missionText(m)} · claim ${m.coins} coins in the menu`);
+        this.game.sfx.lockOn();
+      }
+    });
+    this.tickMissions();
+  }
+
+  private tickMissions(): void {
+    const out = $('missions-left');
+    if (!this.missions) { out.textContent = this.conn === 'online' ? '' : 'needs the server'; return; }
+    const left = this.missions.left - (performance.now() - this.missionsAt);
+    if (left <= 0) { out.textContent = 'new missions ready'; if (this.link?.open && !this.asked) { this.asked = true; this.link.sendJson({ t: 'claim', i: -1 }); } return; }
+    this.asked = false;
+    const h = Math.floor(left / 3_600_000), min = Math.floor((left % 3_600_000) / 60_000);
+    out.textContent = `resets in ${h > 0 ? `${h}h ` : ''}${min}m`;
+  }
+
+  private async claim(i: number, button: HTMLButtonElement): Promise<void> {
+    button.disabled = true;
+    try {
+      const link = await this.lobby(true);
+      link.sendJson({ t: 'claim', i });
+      this.game.sfx.lockOn();
+    } catch { button.disabled = false; }
   }
 
   private showUpgrades(): void {

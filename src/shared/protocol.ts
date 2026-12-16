@@ -67,6 +67,7 @@ export type GameEvent =
   /** A pilot's run of kills without dying reached n. */
   | { k: 'streak'; id: number; n: number };
 
+import type { MissionsView } from './missions.ts';
 export interface PlayerStats { kills: number; deaths: number; assists: number; targets: number; wins: number; matches: number; earned: number }
 /** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
 export interface ProfileMessage {
@@ -77,6 +78,8 @@ export interface ProfileMessage {
   save: string;
   /** False when the server cannot keep progress across restarts. */
   persist: boolean;
+  /** Today's missions with this player's progress. */
+  missions?: MissionsView;
 }
 
 export type ServerMessage =

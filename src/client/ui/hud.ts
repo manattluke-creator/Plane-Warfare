@@ -377,6 +377,14 @@ export class Hud {
     setTimeout(() => line.remove(), 3200);
   }
 
+  /** Brief headline notice in the same place as the coin notices. */
+  notice(title: string, detail: string): void {
+    const line = el('div', 'hud-toast', this.toasts, title);
+    el('span', '', line, `  ${detail}`);
+    while (this.toasts.childElementCount > 4) this.toasts.firstElementChild!.remove();
+    setTimeout(() => line.remove(), 3200);
+  }
+
   status(s: HudStatus, dt: number): void {
     if ((this.statusT -= dt) > 0) return;
     this.statusT = 0.1;

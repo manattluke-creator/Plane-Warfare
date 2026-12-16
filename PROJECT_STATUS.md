@@ -16,6 +16,7 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - **Minimap** (done). Heading-up disc with terrain, runways, sites by type (camp triangle, town square, industry diamond, airbase circle, outpost dot; blue friendly, red enemy, amber neutral, grey when destroyed), aircraft arrowheads, missiles and a north marker. `M` cycles three zoom levels (1.5, 3.2, 6.5 km); Settings can hide it. Terrain is painted once into a 176 px bitmap. Tests: 4 unit tests; browser check at 1366×650 shows no measurable frame cost.
 - **Kill streaks** (done, protocol v4). The server counts kills in a row per life. Double Kill (2, +10 coins), Triple Kill (3, +20), Rampage (5, +35), Ace (7, +60); each tier is announced and paid once per life. Idle victims and a victim killed more than three times in a match do not count; death and the end of a match reset it; Practice Mode shows streaks but pays nothing. HUD shows the current streak from 2 upward. Tests: 2 simulation tests.
 - **Aircraft damage effects** (done, client only). Under 75% hull a thin pale wisp, under 50% grey smoke, under 25% thick dark smoke with flame and sparks, plus a CRITICAL DAMAGE warning, flashing hull bar and a quiet alarm for the pilot. Destroyed aircraft throw burning fragments from a fixed pool of 12. Puff rates scale with the graphics setting; sounds follow the sound-effects volume. Tests: 3 unit tests.
+- **Daily missions** (done). Three missions per UTC day (easy, medium, hard) chosen from the day number, the same for everyone: eliminations, assists, bombing, ground targets, whole sites, matches finished, wins. Rewards 50 to 240 coins. Progress is stored in the signed profile and advances only from rewards the server paid in live online matches (never Practice Mode, warm-up, idle or farmed victims). Rewards are claimed in the menu; the server pays each once, ignores repeat or forged claims, and pays finished-but-unclaimed missions automatically at the reset. The reset uses only the server's clock (00:00 UTC). The card is on the main menu and the pause menu; finishing a mission in flight shows a notice. Saves from before missions existed still load. Tests: 5 unit tests, 1 real-WebSocket test, two-browser check.
 
 ### Earlier
 - Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
@@ -31,7 +32,7 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 1. ~~Minimap~~ done
 2. ~~Kill streaks~~ done
 3. ~~Aircraft damage effects~~ done
-4. Daily missions
+4. ~~Daily missions~~ done
 5. Aircraft skins
 6. AI aircraft in public matches
 

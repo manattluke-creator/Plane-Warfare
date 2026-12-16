@@ -51,6 +51,7 @@ The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 
 ## Coins, upgrades and saved progress
 
 - Coins are earned only in live online matches: enemy aircraft 50, assist 20, ground targets 10 to 70 (plus 15 for bombing them), a whole enemy site 80 to 172 shared between those who destroyed it, kill streaks 10 to 60 (Double Kill, Triple Kill, Rampage, Ace), finishing a match 40, winning 60. Practice Mode, warm-up and the results screen pay nothing.
+- **Daily missions:** three new missions every day at 00:00 UTC (easy, medium and hard, 50 to 240 coins). Progress counts only in online matches. Claim finished missions from the card on the main menu or pause menu; anything finished but unclaimed is paid automatically at the reset.
 - The server decides every reward. Shooting team-mates, hitting your own base, farming an idle or repeatedly killed player, and sitting idle through a match pay little or nothing.
 - Each aircraft has nine upgrade categories with five levels (150, 250, 400, 600, 900 coins). A fully upgraded aircraft is roughly 6% faster, 10% more agile and 20% tougher, so skill still decides fights.
 - No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new pilot unless the optional database below is set up.

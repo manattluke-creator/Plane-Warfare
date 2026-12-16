@@ -144,6 +144,27 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 #modal-text { white-space: pre-line; }
 .panel { max-height: 96vh; overflow-y: auto; }
 
+/* ---- daily missions card (main menu and pause menu) ---- */
+.missions { flex: none; width: 17.5rem; margin-left: auto; align-self: flex-end; background: rgb(10 20 30 / 0.86); border: 1px solid rgb(255 255 255 / 0.14);
+  border-top: 4px solid #5fd38a; padding: 0.7rem 0.85rem 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.missions header { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+.missions h3 { font-size: 0.95rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.missions p { font-size: 0.68rem; }
+#missions-list { display: flex; flex-direction: column; gap: 0.5rem; }
+.mission { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 0.5rem; align-items: center; font-size: 0.8rem; }
+.mission .tier { font-size: 0.62rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #5fd38a; }
+.mission .tier.t1 { color: #ffd27a; } .mission .tier.t2 { color: #ff8a65; }
+.mission .pay { font-weight: 700; color: #ffd27a; text-align: right; white-space: nowrap; }
+.mission .bar { grid-column: 1 / -1; height: 5px; background: rgb(255 255 255 / 0.14); }
+.mission .bar i { display: block; height: 100%; background: #5fd38a; }
+.mission .count { font-size: 0.7rem; color: #cfdbe4; }
+.mission button { padding: 0.2rem 0.6rem; font-size: 0.72rem; font-weight: 800; border: 0; background: #5fd38a; color: #0b1a12; cursor: pointer; text-transform: uppercase; letter-spacing: 0.05em; }
+.mission button:hover { background: #7fe6a4; }
+.mission.done .count { color: #5fd38a; font-weight: 700; }
+.mission.paid { opacity: 0.6; }
+@media (max-width: 1180px) { #menu:has(.panel:not([hidden])) .missions { display: none; } }
+@media (max-width: 760px) { .missions { display: none; } }
+
 /* Short screens (Chromebooks at 1366×768 lose ~120 px to browser chrome): tighten the menu column so it never scrolls. */
 @media (max-height: 720px) {
   #menu { padding: 2vh 4vw; }
