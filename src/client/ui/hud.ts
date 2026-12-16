@@ -26,6 +26,8 @@ export interface HudStatus {
   scoreLine: string; timer: string; note: string;
   /** Missiles left this life; bombs ready, capacity, and progress (0..1 remaining) of the bomb being re-armed. */
   missiles: number; bombs: number; bombMax: number; bombRegen: number;
+  /** Flares left, release cooldown remaining (0..1) and the key that releases one. */
+  flares: number; flareCd: number; flareKey: string;
   /** One-line description of the selected target, or ''. */
   target: string;
   /** Key reminder shown along the bottom, or ''. */
@@ -61,7 +63,7 @@ export class Hud {
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
-  private bmb: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
+  private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private toasts: HTMLElement;
   readonly map: Minimap;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
@@ -90,6 +92,7 @@ export class Hud {
     this.ammo = this.row(right, 'GUN', '');
     this.msl = this.row(right, 'MSL', '');
     this.bmb = this.row(right, 'BOMB', '');
+    this.flr = this.row(right, 'FLARE', '');
     this.coinEl = this.row(right, 'COINS', '');
     this.coinRow = this.coinEl.parentElement!;
     this.streakEl = this.row(right, 'STREAK', '');
@@ -404,6 +407,8 @@ export class Hud {
     this.ammo.textContent = s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo);
     this.msl.textContent = s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY';
     this.bmb.textContent = s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
+    this.flr.textContent = s.flares > 0 ? `${'✦'.repeat(Math.min(s.flares, 8))}${s.flareCd > 0 ? ` ${Math.round((1 - s.flareCd) * 100)}%` : ` [${s.flareKey}]`}` : 'EMPTY';
+    this.flr.parentElement!.classList.toggle('hud-ready', s.missileWarn && s.flares > 0 && s.flareCd <= 0);
     this.coinRow.hidden = s.coins < 0;
     this.coinEl.textContent = `+${s.coins}`;
     this.streakRow.hidden = s.streak < 2;
@@ -415,7 +420,7 @@ export class Hud {
     let warn = '';
     if (!s.alive) warn = s.respawnIn > 0 ? `RESPAWN IN ${Math.ceil(s.respawnIn)}` : '';
     else if (s.oobLeft >= 0) warn = `RETURN TO COMBAT AREA  ${Math.ceil(s.oobLeft)}`;
-    else if (s.missileWarn) warn = 'MISSILE INCOMING';
+    else if (s.missileWarn) warn = s.flares > 0 && s.flareCd <= 0 ? `MISSILE INCOMING · ${s.flareKey} FLARE` : 'MISSILE INCOMING';
     else if (s.pullUp) warn = 'PULL UP';
     else if (s.stall) warn = 'STALL';
     else if (s.damage >= 3) warn = 'CRITICAL DAMAGE';

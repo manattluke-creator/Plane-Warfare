@@ -5,12 +5,15 @@
 import {
   AdditiveBlending, BoxGeometry, Color, CylinderGeometry, Group, IcosahedronGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Quaternion, Vector3,
 } from 'three';
-import { BOMB_GRAVITY } from '../../shared/weapons.ts';
+import { BOMB_GRAVITY, FLARE_LIFE, stepFlare } from '../../shared/weapons.ts';
 import { terrainHeight } from '../../shared/map.ts';
 
 const MAX_BOMBS = 48;
 /** Burning fragments thrown out when an aircraft is destroyed. */
 export const MAX_WRECKS = 12;
+/** Flares burning at once; more than this are simply not drawn. */
+export const MAX_FLARES = 16;
+const flareStep = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
 const WRECK_GRAVITY = 26;
 const BACK = new Vector3(0, 0, 1);
 const STRIDE = 16; // x y z vx vy vz life maxLife size0 size1 r0 g0 b0 r1 g1 b1
@@ -81,6 +84,7 @@ const FIRE_A = new Color(1, 0.82, 0.35), FIRE_B = new Color(0.75, 0.16, 0.02);
 const FLASH = new Color(1, 0.95, 0.75), SPARK = new Color(1, 0.8, 0.3);
 const SMOKE_DARK = new Color(0.1, 0.1, 0.11), SMOKE_MID = new Color(0.32, 0.32, 0.34), SMOKE_LIGHT = new Color(0.78, 0.8, 0.83);
 const DEBRIS = new Color(0.12, 0.12, 0.13);
+const FLARE = new Color(1, 0.62, 0.3);
 const rand = (a: number): number => (Math.random() - 0.5) * 2 * a;
 
 const TRACERS = 360;
@@ -101,6 +105,8 @@ export class Effects {
   private bombN = 0;
   private wrecks = new Float32Array(MAX_WRECKS * 8); // x y z vx vy vz life emitTimer
   private wreckN = 0;
+  private flares = new Float32Array(MAX_FLARES * 8); // x y z vx vy vz life emitTimer
+  private flareN = 0;
   private m4 = new Matrix4(); private q4 = new Quaternion(); private one = new Vector3(1, 1, 1);
 
   /** `budget` scales particle counts with the graphics setting. */
@@ -201,6 +207,39 @@ export class Effects {
     }
   }
 
+  /** A flare released at `p`: flown here with the same step the server uses, drawn with the shared particle pools. */
+  flare(p: Vector3, vel: Vector3): void {
+    if (this.flareN >= MAX_FLARES) return;
+    this.flares.set([p.x, p.y, p.z, vel.x, vel.y, vel.z, FLARE_LIFE, 0], this.flareN++ * 8);
+    this.glow.spawn(p, 0, 0, 0, 0.12, 5, 2, FLASH, FLARE);
+  }
+
+  /** Flares burning (for tests and the performance read-out). */
+  get flareCount(): number { return this.flareN; }
+
+  private updateFlares(dt: number): void {
+    const f = this.flares, v = this.v, s = flareStep, every = 0.05 / Math.min(1.3, Math.max(0.55, this.budget));
+    for (let k = 0; k < this.flareN; k++) {
+      const i = k * 8;
+      s.x = f[i]; s.y = f[i + 1]; s.z = f[i + 2]; s.vx = f[i + 3]; s.vy = f[i + 4]; s.vz = f[i + 5];
+      stepFlare(s, dt);
+      f[i] = s.x; f[i + 1] = s.y; f[i + 2] = s.z; f[i + 3] = s.vx; f[i + 4] = s.vy; f[i + 5] = s.vz;
+      if ((f[i + 6] -= dt) <= 0 || s.y <= Math.max(0, terrainHeight(s.x, s.z))) {
+        this.flareN--;
+        f.copyWithin(i, this.flareN * 8, (this.flareN + 1) * 8);
+        k--;
+        continue;
+      }
+      v.set(s.x, s.y, s.z);
+      // One bright point every frame (it lives a single frame or two), and a thin pale trail behind it.
+      this.glow.spawn(v, 0, 0, 0, 0.05, 3.4, 2.6, FLASH, FLARE);
+      if ((f[i + 7] -= dt) <= 0) {
+        f[i + 7] = every;
+        this.smoke.spawn(v, rand(1.2), 1 + rand(1.2), rand(1.2), 0.9 + Math.random() * 0.5, 0.7, 3, SMOKE_LIGHT, SMOKE_LIGHT);
+      }
+    }
+  }
+
   missileTrail(p: Vector3): void {
     this.smoke.spawn(p, rand(1.5), rand(1.5), rand(1.5), 1.1 + Math.random() * 0.5, 0.8, 3.6, SMOKE_LIGHT, SMOKE_LIGHT);
     this.glow.spawn(p, 0, 0, 0, 0.09, 1.5, 0.5, FLASH, FIRE_A);
@@ -241,6 +280,7 @@ export class Effects {
   update(dt: number): void {
     this.updateBombs(dt);
     this.updateWrecks(dt);
+    this.updateFlares(dt);
     this.glow.update(dt);
     this.smoke.update(dt);
     const t = this.tr, m = this.tracers.instanceMatrix.array, v = this.v;

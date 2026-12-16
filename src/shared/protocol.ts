@@ -5,7 +5,7 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
@@ -22,6 +22,10 @@ export const BTN_RELOAD = 8;
 export const BTN_BOMB = 16;
 /** Set while the pilot has aim assist switched on; the server decides whether a shot qualifies. */
 export const BTN_ASSIST = 32;
+export const BTN_FLARE = 64;
+
+/** Airfield resupply states sent to the pilot. */
+export const SUPPLY_NONE = 0, SUPPLY_ACTIVE = 1, SUPPLY_FAST = 2, SUPPLY_HIGH = 3, SUPPLY_COMBAT = 4, SUPPLY_FULL = 5;
 
 export const PF_FIRING = 1;
 export const PF_PROTECTED = 2;
@@ -67,7 +71,11 @@ export type GameEvent =
   | { k: 'flak'; x: number; y: number; z: number }
   | { k: 'coin'; id: number; n: number; why: RewardReason }
   /** A pilot's run of kills without dying reached n. */
-  | { k: 'streak'; id: number; n: number };
+  | { k: 'streak'; id: number; n: number }
+  /** A flare released by aircraft `o`; clients fly it locally with the shared flare constants. */
+  | { k: 'flare'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
+  /** A missile fired by `by` was drawn away from aircraft `o` by a flare. */
+  | { k: 'decoy'; o: number; by: number };
 
 import type { MissionsView } from './missions.ts';
 import type { SkinState } from './skins.ts';
@@ -192,12 +200,17 @@ export interface OwnState {
   missiles: number; bombs: number;
   /** Fraction of the next bomb's re-arm time remaining (0 = full). */
   bombRegen: number;
+  /** Flares left, and the fraction of the release cooldown remaining (0 = ready). */
+  flares: number; flareCd: number;
+  /** Airfield resupply state (one of the SUPPLY_ codes). */
+  supply: number;
 }
 export interface OwnSnap {
   /** pos(3) quat(4) vel(3) ang(3) throttle(1) */
   f: Float32Array;
   hp: number; ammo: number; reload: number; pylons: number[];
   missiles: number; bombs: number; bombRegen: number;
+  flares: number; flareCd: number; supply: number;
 }
 export interface Snapshot {
   time: number; tick: number; ack: number;
@@ -208,7 +221,7 @@ export interface Snapshot {
 export interface SnapshotBody { bytes: Uint8Array; planes: number; missiles: number }
 
 const HEADER_BYTES = 16;
-const OWN_BYTES = 69;
+const OWN_BYTES = 72;
 const PLANE_BYTES = 34;
 const MISSILE_BYTES = 22;
 
@@ -263,7 +276,8 @@ export function encodeSnapshot(time: number, tick: number, ack: number, own: Own
     v.setUint8(o + 5, Math.min(own.pylons.length, 4));
     for (let i = 0; i < 4; i++) v.setUint8(o + 6 + i, u8f(own.pylons[i] ?? 0));
     v.setUint8(o + 10, clamp(own.missiles, 0, 255)); v.setUint8(o + 11, clamp(own.bombs, 0, 255)); v.setUint8(o + 12, u8f(own.bombRegen));
-    o += 13;
+    v.setUint8(o + 13, clamp(own.flares, 0, 255)); v.setUint8(o + 14, u8f(own.flareCd)); v.setUint8(o + 15, clamp(own.supply, 0, 255));
+    o += 16;
   }
   out.set(body.bytes, o);
   return out;
@@ -290,8 +304,9 @@ export function decodeSnapshot(data: ArrayBuffer | Uint8Array): Snapshot | null 
     snap.own = {
       f, hp: v.getUint16(o, true), ammo: v.getUint16(o + 2, true), reload: v.getUint8(o + 4) / 255, pylons,
       missiles: v.getUint8(o + 10), bombs: v.getUint8(o + 11), bombRegen: v.getUint8(o + 12) / 255,
+      flares: v.getUint8(o + 13), flareCd: v.getUint8(o + 14) / 255, supply: v.getUint8(o + 15),
     };
-    o += 13;
+    o += 16;
   }
   for (let i = 0; i < np; i++) {
     snap.planes.push({

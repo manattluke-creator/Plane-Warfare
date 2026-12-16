@@ -113,3 +113,31 @@ export function leadTime(rx: number, ry: number, rz: number, vx: number, vy: num
   const t = (-b - Math.sqrt(disc)) / (2 * a);
   return t > 0 ? t : -1;
 }
+
+// ---- flares -------------------------------------------------------------------------------------
+/** Flares carried per sortie (restocked at a friendly airfield), and seconds between releases. */
+export const FLARES = 4;
+export const FLARE_CD = 3;
+/** Seconds a flare burns; it can only hold a missile while it does. */
+export const FLARE_LIFE = 2.8;
+export const FLARE_GRAVITY = 26;
+/** Fraction of its speed a flare keeps each second (it is light and slows quickly). */
+export const FLARE_DRAG = 0.35;
+/** A missile that reaches its flare within this distance goes off there. */
+export const FLARE_PROX = 16;
+/**
+ * Chance that a homing missile `dist` metres away is drawn off by a flare released now.
+ * Too late (the missile is about to hit) rarely works; too early gives the seeker time to tell the
+ * two apart. In between a flare works three times in four, so a missile is neither certain nor wasted.
+ */
+export function flareChance(dist: number): number {
+  return dist < 90 ? 0.1 : dist < 250 ? 0.45 : dist < 900 ? 0.75 : 0.5;
+}
+/** A missile launched at an aircraft with a flare already burning gets this fraction of the usual chance. */
+export const FLARE_PRE = 0.5;
+/** One flare step, shared by the server and the client's drawing of it. */
+export function stepFlare(f: { x: number; y: number; z: number; vx: number; vy: number; vz: number }, dt: number): void {
+  const k = Math.pow(FLARE_DRAG, dt);
+  f.vx *= k; f.vz *= k; f.vy = f.vy * k - FLARE_GRAVITY * dt;
+  f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt;
+}

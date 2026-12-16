@@ -19,6 +19,7 @@ export const ACTIONS = [
   ['fire', 'Machine guns', 'Space'],
   ['missile', 'Homing missile', 'KeyF'],
   ['bomb', 'Drop bomb', 'KeyB'],
+  ['flare', 'Release flare', 'KeyG'],
   ['target', 'Next target', 'KeyT'],
   ['level', 'Level the aircraft', 'KeyX'],
   ['camera', 'Change camera', 'KeyC'],

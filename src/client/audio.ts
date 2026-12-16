@@ -94,6 +94,8 @@ export class Sfx {
   missile(gain = 0.35): void { this.burst('bandpass', 1400, 250, 0.9, gain); }
   /** `dist` in metres; far explosions are quieter. */
   explosion(dist: number, size: number): void { this.burst('lowpass', 700, 50, 1.3, (0.9 * size) / (1 + dist / 350)); }
+  /** A flare leaving the aircraft: a short bright hiss. */
+  flare(gain = 0.3): void { this.burst('highpass', 3200, 900, 0.35, gain); }
   lockTick(): void { this.tone(880, 0.05, 0.05); }
   lockOn(): void { this.tone(1320, 0.12, 0.06); }
   warning(): void { this.tone(520, 0.09, 0.07); }

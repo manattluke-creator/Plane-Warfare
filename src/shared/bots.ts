@@ -10,7 +10,7 @@
 import { Vector3 } from 'three';
 import { steerToward } from './flight.ts';
 import { GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type GroundTarget } from './map.ts';
-import { BTN_BOMB, BTN_FIRE, BTN_MISSILE, NO_TARGET } from './protocol.ts';
+import { BTN_BOMB, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET } from './protocol.ts';
 import type { Player } from './room.ts';
 import * as W from './weapons.ts';
 
@@ -31,7 +31,7 @@ export interface BotState {
   errX: number; errY: number; errAt: number;
   burstUntil: number; restUntil: number; missileAt: number; lockSince: number;
   /** Missile already reacted to (or ignored), and the dodge direction in use. */
-  seenMissile: number; ex: number; ey: number; ez: number;
+  seenMissile: number; flareSeen: number; ex: number; ey: number; ez: number;
   wx: number; wy: number; wz: number; waypointUntil: number;
   clear: number; clearAt: number;
 }
@@ -41,7 +41,7 @@ export function newBot(rng: () => number): BotState {
     skill: 0.3 + rng() * 0.55, bomber: rng() < 0.4,
     mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1,
     errX: 0, errY: 0, errAt: 0, burstUntil: 0, restUntil: 0, missileAt: 4000 + rng() * 6000, lockSince: 0,
-    seenMissile: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
+    seenMissile: -1, flareSeen: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
   };
 }
 
@@ -149,6 +149,17 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
   fwd.copy(FWD).applyQuaternion(s.quat);
   let fire = false, bomb = false, pressed = 0, throttle = 0.85;
   p.wantTarget = NO_TARGET;
+
+  // Countermeasures: one decision per incoming missile, taken when it is close enough for a flare to work.
+  // Better pilots remember more often; a novice frequently forgets altogether.
+  if (p.flares > 0 && p.flareCd <= 0) {
+    for (const m of w.missiles) {
+      if (m.target !== p.id || m.id === b.flareSeen || m.pos.distanceToSquared(pos) > 700 * 700) continue;
+      b.flareSeen = m.id;
+      if (rng() < 0.2 + 0.65 * b.skill) pressed |= BTN_FLARE;
+      break;
+    }
+  }
 
   if (b.mode === ATTACK) {
     const t = w.players.get(b.targetId);

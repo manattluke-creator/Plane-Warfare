@@ -11,7 +11,7 @@ import { nextZoom, validZoom } from './ui/minimap.ts';
 import { GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
+  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
 import { DT } from '../shared/room.ts';
@@ -71,7 +71,7 @@ export class Session {
   private ctl: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
   private aimYaw = 0; private aimPitch = 0; private aim = new Vector3(0, 0, -1);
   private stickX = 0; private stickY = 0; private throttle = 0.8;
-  private wantMissile = false; private wantReload = false;
+  private wantMissile = false; private wantReload = false; private wantFlare = false;
   // Keyboard flight: eased key axes and what the assist is holding.
   private kPitch = 0; private kTurn = 0; private kRoll = 0; private holdPitch = 0; private leveling = false;
   private cmd: KeyCommand = { pitch: 0, turn: 0, roll: 0, levelWings: true, holdPitch: 0 };
@@ -124,7 +124,7 @@ export class Session {
     return {
       id: this.myId, alive: this.alive, phase: this.match?.phase, mode: this.match?.mode, code: this.code,
       pos: this.pos.toArray().map(Math.round), hp: this.own?.hp ?? 0, ammo: this.own?.ammo ?? 0,
-      missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, earned: this.earned, maxHp: this.def.hp,
+      missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, flares: this.own?.flares ?? 0, supply: this.own?.supply ?? 0, earned: this.earned, maxHp: this.def.hp,
       targetsAlive: this.targetHp.filter((h) => h > 0).length, sel: this.targetSel, lock: this.lockId, lockReady: this.lockReady,
       throttle: Number(this.throttle.toFixed(2)), speed: Math.round(this.pred.vel.length()),
       kills: me?.[4] ?? 0, deaths: me?.[5] ?? 0, roster: this.rows.length, pending: this.pending.length,
@@ -298,6 +298,16 @@ export class Session {
         case 'launch':
           g.sfx.missile(e.id === this.myId ? 0.35 : 0.3 / (1 + va.set(e.x, e.y, e.z).distanceTo(ear) / 300));
           break;
+        case 'flare': {
+          const d = va.set(e.x, e.y, e.z).distanceTo(ear);
+          if (d < 3500) g.fx.flare(va, vb.set(e.vx, e.vy, e.vz));
+          g.sfx.flare(e.o === this.myId ? 0.3 : 0.25 / (1 + d / 200));
+          break;
+        }
+        case 'decoy':
+          if (e.o === this.myId) { hud.center('MISSILE DECOYED', 'It went for the flare', 1600); g.sfx.lockOn(); }
+          else if (e.by === this.myId) hud.notice('Missile decoyed', `${this.name(e.o)} released a flare`);
+          break;
         case 'streak': {
           const tier = W.streakTier(e.n);
           if (e.id === this.myId) {
@@ -402,6 +412,10 @@ export class Session {
     this.throttle = clamp(this.throttle + inp.axis('throttleUp', 'throttleDown') * 0.7 * dt - inp.wheel * 0.08, 0, 1);
     if (inp.mouseHit(2) || inp.actHit('missile')) this.wantMissile = true;
     if (inp.actHit('reload')) this.wantReload = true;
+    if (inp.actHit('flare')) {
+      if (this.alive && (this.own?.flares ?? 0) <= 0) g.hud.center('', 'No flares left · resupply at a friendly airfield', 1400);
+      else this.wantFlare = true;
+    }
     if (inp.actHit('target')) this.cycleTarget();
     if (inp.actHit('level')) { this.leveling = true; this.holdPitch = 0; }
 
@@ -465,10 +479,11 @@ export class Session {
       if (inp.act('bomb')) pkt.buttons |= BTN_BOMB;
       if (this.wantMissile) pkt.buttons |= BTN_MISSILE;
       if (this.wantReload) pkt.buttons |= BTN_RELOAD;
+      if (this.wantFlare) pkt.buttons |= BTN_FLARE;
       // The server tracks the lock itself; this tells it which enemy the pilot means.
       if (this.lockId >= 0) pkt.target = this.lockId;
     }
-    this.wantMissile = this.wantReload = false;
+    this.wantMissile = this.wantReload = this.wantFlare = false;
     quantizeInput(pkt);
     this.link.sendBin(encodeInput(pkt));
     const fi: FlightInput = { pitch: pkt.pitch, yaw: pkt.yaw, roll: pkt.roll, throttle: pkt.throttle, brake: (pkt.buttons & BTN_BRAKE) !== 0 };
@@ -794,7 +809,7 @@ export class Session {
     const fly = s.control === 'keyboard'
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
       : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
-    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
+    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.flare)} flare · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
   }
 
   private updateStatus(dt: number): void {
@@ -835,6 +850,7 @@ export class Session {
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
+      flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(g.settings.keys.flare),
       target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,
     }, dt);
     g.hud.setHint(g.input.enabled && g.input.wantLock && !g.input.locked ? 'Click to take control of your aircraft' : '');
