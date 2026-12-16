@@ -80,7 +80,7 @@ export const AIRCRAFT: AircraftDef[] = [
       damage: 7, rpm: 1150, ammo: 520, reload: 4,
       mounts: [[-0.55, 0.15, -6.4], [0.55, 0.15, -6.4], [-0.6, -0.45, -6.1], [0.6, -0.45, -6.1]],
     },
-    pylons: [[-3.4, -0.1, 1.0], [3.4, -0.1, 1.0], [-5.4, 0.0, 1.2], [5.4, 0.0, 1.2]], missileReload: 11,
+    pylons: [[-3.4, 0.2, 1.0], [3.4, 0.2, 1.0], [-5.4, 0.3, 1.2], [5.4, 0.3, 1.2]], missileReload: 11,
     cockpit: [0, 1.7, -4.2],
     rating: { speed: 5, agility: 4, armor: 10, firepower: 9 },
   },

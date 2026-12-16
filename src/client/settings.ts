@@ -1,0 +1,74 @@
+import type { WebGLRenderer } from 'three';
+import { AIRCRAFT } from '../shared/aircraft.ts';
+
+export type Quality = 'auto' | 'low' | 'medium' | 'high';
+export type QualityLevel = Exclude<Quality, 'auto'>;
+export type ControlMode = 'mouseAim' | 'direct';
+
+export interface Settings {
+  name: string;
+  aircraft: number;
+  quality: Quality;
+  control: ControlMode;
+  sensitivity: number;
+  invertY: boolean;
+  fov: number;
+  volume: number;
+  showFps: boolean;
+  cockpit: boolean;
+  quickMode: 'any' | 'tdm' | 'ffa';
+}
+
+const KEY = 'planeWarfare.settings.v1';
+const DEFAULTS: Settings = {
+  name: '', aircraft: 0, quality: 'auto', control: 'mouseAim', sensitivity: 1, invertY: false,
+  fov: 70, volume: 0.6, showFps: true, cockpit: false, quickMode: 'any',
+};
+
+export function loadSettings(): Settings {
+  let saved: Partial<Settings> = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}; } catch { /* corrupted or blocked storage */ }
+  const s = { ...DEFAULTS, ...saved };
+  if (!AIRCRAFT[s.aircraft]) s.aircraft = 0;
+  if (!s.name) s.name = `Pilot ${Math.floor(100 + Math.random() * 900)}`;
+  return s;
+}
+
+export function saveSettings(s: Settings): void {
+  try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* storage unavailable */ }
+}
+
+export interface QualityPreset {
+  level: QualityLevel;
+  /** Render resolution as a multiple of CSS pixels (before the device-pixel-ratio cap). */
+  pixelRatio: number;
+  viewDist: number;
+  /** Terrain grid cell size in metres; larger = fewer triangles. */
+  cell: number;
+  trees: number;
+  houses: number;
+  clouds: number;
+  /** Multiplier on particle counts. */
+  particles: number;
+  /** Aircraft beyond this distance collapse into one draw call. */
+  lodDist: number;
+}
+
+export const PRESETS: Record<QualityLevel, QualityPreset> = {
+  low: { level: 'low', pixelRatio: 0.75, viewDist: 5000, cell: 52, trees: 260, houses: 110, clouds: 14, particles: 0.5, lodDist: 500 },
+  medium: { level: 'medium', pixelRatio: 1, viewDist: 7000, cell: 36, trees: 700, houses: 240, clouds: 28, particles: 1, lodDist: 900 },
+  high: { level: 'high', pixelRatio: 1.5, viewDist: 9500, cell: 26, trees: 1400, houses: 400, clouds: 44, particles: 1.6, lodDist: 1500 },
+};
+
+/** Chooses a preset from what the browser reveals about the hardware; unknown hardware gets Low. */
+export function detectQuality(renderer: WebGLRenderer): QualityLevel {
+  const gl = renderer.getContext();
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 0;
+  const cores = navigator.hardwareConcurrency ?? 0;
+  if (!gpu || /CrOS/.test(navigator.userAgent) || (mem > 0 && mem <= 4) || (cores > 0 && cores <= 4)) return 'low';
+  if (/swiftshader|llvmpipe|software|mali|adreno|powervr|intel|mesa/i.test(gpu)) return 'low';
+  if (/nvidia|geforce|rtx|radeon rx|apple m\d/i.test(gpu) && cores >= 8) return 'high';
+  return 'medium';
+}

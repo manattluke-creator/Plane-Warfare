@@ -3,17 +3,117 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Plane Warfare: a lightweight 3D PvP aerial combat game that runs in the browser." />
+    <meta name="description" content="Plane Warfare: a lightweight 3D multiplayer aerial combat game that runs in the browser." />
     <title>Plane Warfare</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <canvas id="scene" aria-hidden="true"></canvas>
-    <main class="overlay">
-      <h1>Plane Warfare</h1>
-      <p class="tagline">Low-poly PvP dogfights, right in your browser.</p>
-      <p class="status">In development: gameplay coming soon.</p>
-    </main>
+    <canvas id="scene"></canvas>
+    <div id="hud" hidden></div>
+
+    <div id="menu">
+      <div class="menu-col">
+        <h1 class="logo"><span>PLANE</span><span>WARFARE</span></h1>
+        <p class="tagline">Multiplayer dogfights, right in your browser</p>
+        <label class="field" id="name-field">Callsign
+          <input id="name" maxlength="16" autocomplete="off" spellcheck="false" />
+        </label>
+        <nav id="nav-main" class="nav">
+          <button data-act="quick" class="primary">Quick Play</button>
+          <div class="seg" id="quick-mode">
+            <button data-v="any">Any mode</button><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button>
+          </div>
+          <button data-panel="browser">Server Browser</button>
+          <button data-panel="create">Create Private Server</button>
+          <button data-panel="aircraft">Aircraft <span id="nav-aircraft" class="muted"></span></button>
+          <button data-act="practice">Practice Mode</button>
+          <button data-panel="settings">Settings</button>
+          <button data-panel="controls">Controls</button>
+        </nav>
+        <nav id="nav-pause" class="nav" hidden>
+          <button data-act="resume" class="primary">Resume</button>
+          <button data-panel="aircraft">Change Aircraft</button>
+          <button data-panel="settings">Settings</button>
+          <button data-panel="controls">Controls</button>
+          <button data-act="invite" id="btn-invite">Copy Invite Link</button>
+          <button data-act="leave" class="danger">Leave Match</button>
+        </nav>
+        <p id="server-status" class="status-line"></p>
+      </div>
+
+      <div class="menu-panels">
+        <section class="panel" id="panel-browser" hidden>
+          <header><h2>Server Browser</h2><button id="rooms-refresh" class="small">Refresh</button></header>
+          <table class="rooms"><thead><tr><th>Room</th><th>Mode</th><th>Players</th><th>Status</th><th></th></tr></thead><tbody id="rooms"></tbody></table>
+          <p id="rooms-empty" class="muted">No public rooms yet. Press Quick Play to start one.</p>
+          <div class="row"><input id="code" maxlength="5" placeholder="ROOM CODE" autocomplete="off" spellcheck="false" /><button id="code-join">Join with Code</button></div>
+        </section>
+
+        <section class="panel" id="panel-create" hidden>
+          <header><h2>Create Server</h2></header>
+          <label class="field">Room name <input id="room-name" maxlength="24" autocomplete="off" spellcheck="false" /></label>
+          <div class="field">Game mode
+            <div class="seg" id="create-mode"><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button></div>
+          </div>
+          <div class="field">Visibility
+            <div class="seg" id="create-vis"><button data-v="private">Private (code only)</button><button data-v="public">Public (listed)</button></div>
+          </div>
+          <p class="muted">Up to 12 pilots. You get a 5-letter room code and an invite link to share.</p>
+          <button id="create-go" class="primary">Create and Join</button>
+        </section>
+
+        <section class="panel" id="panel-aircraft" hidden>
+          <header><h2>Aircraft</h2></header>
+          <div id="aircraft-list" class="cards"></div>
+          <div id="aircraft-info"></div>
+        </section>
+
+        <section class="panel" id="panel-settings" hidden>
+          <header><h2>Settings</h2></header>
+          <div class="field">Graphics quality
+            <div class="seg" id="set-quality"><button data-v="auto">Auto</button><button data-v="low">Low</button><button data-v="medium">Medium</button><button data-v="high">High</button></div>
+            <span id="quality-note" class="muted"></span>
+          </div>
+          <div class="field">Flight controls
+            <div class="seg" id="set-control"><button data-v="mouseAim">Mouse aim (easy)</button><button data-v="direct">Direct stick</button></div>
+          </div>
+          <label class="field">Mouse sensitivity <input id="set-sens" type="range" min="0.3" max="3" step="0.05" /><span id="set-sens-v" class="muted"></span></label>
+          <label class="field">Field of view <input id="set-fov" type="range" min="55" max="95" step="1" /><span id="set-fov-v" class="muted"></span></label>
+          <label class="field">Volume <input id="set-vol" type="range" min="0" max="1" step="0.05" /><span id="set-vol-v" class="muted"></span></label>
+          <label class="check"><input id="set-invert" type="checkbox" /> Invert pitch</label>
+          <label class="check"><input id="set-cockpit" type="checkbox" /> First-person cockpit camera</label>
+          <label class="check"><input id="set-fps" type="checkbox" /> Show performance counter</label>
+        </section>
+
+        <section class="panel" id="panel-controls" hidden>
+          <header><h2>Controls</h2></header>
+          <table class="keys">
+            <tr><td>Mouse</td><td>Steer (mouse aim) or pitch and roll (direct stick)</td></tr>
+            <tr><td>Left click / Space</td><td>Machine guns</td></tr>
+            <tr><td>Right click / F</td><td>Fire missile (hold a target in the ring until LOCK)</td></tr>
+            <tr><td>W / S</td><td>Throttle up / down</td></tr>
+            <tr><td>X</td><td>Air brake</td></tr>
+            <tr><td>A / D</td><td>Rudder (yaw)</td></tr>
+            <tr><td>Q / E</td><td>Roll left / right</td></tr>
+            <tr><td>Arrow keys</td><td>Pitch and roll</td></tr>
+            <tr><td>R</td><td>Reload guns</td></tr>
+            <tr><td>C</td><td>Chase / cockpit camera</td></tr>
+            <tr><td>Tab</td><td>Scoreboard</td></tr>
+            <tr><td>Esc</td><td>Pause menu</td></tr>
+          </table>
+          <p class="muted">Tips: turning hard bleeds speed, so dive to get it back. Break hard across a missile's path to shake it. Stay inside the red curtains: they mark the edge of the combat area.</p>
+        </section>
+      </div>
+    </div>
+
+    <div id="modal" hidden>
+      <div class="modal-box">
+        <div class="spinner" id="modal-spin"></div>
+        <p id="modal-text"></p>
+        <button id="modal-ok">OK</button>
+      </div>
+    </div>
+
     <div id="stats" class="stats" aria-live="off"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

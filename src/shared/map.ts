@@ -75,7 +75,7 @@ export function terrainHeight(x: number, z: number): number {
     if (v > h) h = v;
   }
   for (const a of AIRFIELDS) {
-    const d = Math.max(Math.abs(x - a.x) - a.width * 2.5, Math.abs(z - a.z) - a.length * 0.6);
+    const d = Math.max(Math.abs(x - a.x) - 250, Math.abs(z - a.z) - a.length * 0.6);
     if (d < 120) h = lerp(h, a.elev, 1 - smoothstep(0, 120, d));
   }
   return h;

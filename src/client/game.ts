@@ -1,0 +1,234 @@
+/**
+ * Owns the renderer, the scene and the frame loop. Outside a match it flies the selected aircraft
+ * behind the menu; during one it hands each frame to the Session.
+ */
+import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, WebGLRenderer } from 'three';
+import type { ServerMessage } from '../shared/protocol.ts';
+import { Sfx } from './audio.ts';
+import { Input } from './input.ts';
+import type { Link } from './net.ts';
+import { Effects } from './render/effects.ts';
+import { PlaneModel, TEAM_NONE } from './render/models.ts';
+import { SKY_HORIZON, SUN_DIR, World } from './render/world.ts';
+import { Session } from './session.ts';
+import { PRESETS, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
+import { Hud } from './ui/hud.ts';
+
+const $ = (id: string): HTMLElement => document.getElementById(id)!;
+
+export class Game {
+  readonly settings: Settings;
+  readonly renderer: WebGLRenderer;
+  readonly scene = new Scene();
+  readonly camera = new PerspectiveCamera(70, 1, 1, 10000);
+  readonly hud: Hud;
+  readonly input: Input;
+  readonly sfx = new Sfx();
+  fx!: Effects;
+  world!: World;
+  quality!: QualityPreset;
+  session: Session | null = null;
+  onSessionEnd: ((reason?: string) => void) | null = null;
+  onPause: (() => void) | null = null;
+
+  /** Latest measurements, also read by automated tests. */
+  readonly perf = { fps: 0, draws: 0, tris: 0, scale: 1, frameMs: 0, worstMs: 0 };
+  private detected: QualityLevel;
+  private fog = new Fog(SKY_HORIZON, 1000, 5000);
+  private link: Link | null = null;
+  private paused = false;
+  private showcase: PlaneModel | null = null;
+  private showT = 0;
+  private stats = $('stats');
+  private last = performance.now();
+  private frames = 0; private statT = 0; private worst = 0;
+  // Auto quality: resolution scale that follows the measured frame rate.
+  private scale = 1; private slow = 0; private fast = 0; private probe = 0; private probeFps = 0; private holdUntil = 0;
+
+  constructor(settings: Settings) {
+    this.settings = settings;
+    const canvas = $('scene') as HTMLCanvasElement;
+    this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+    this.detected = detectQuality(this.renderer);
+    this.scene.background = new Color(SKY_HORIZON);
+    this.scene.fog = this.fog;
+    this.scene.add(new HemisphereLight(0xe6f1ff, 0x5b6a4c, 1.9));
+    const sun = new DirectionalLight(0xfff1d6, 2.4);
+    sun.position.copy(SUN_DIR);
+    this.scene.add(sun);
+    this.hud = new Hud($('hud'), this.camera);
+    this.input = new Input(canvas);
+    this.input.onLockChange = (locked) => { if (!locked) this.pause(); };
+    this.applySettings();
+    addEventListener('resize', () => this.resize());
+    this.resize();
+    requestAnimationFrame(this.frame);
+  }
+
+  /** Re-reads the settings; rebuilds the scenery only when the quality level actually changed. */
+  applySettings(): void {
+    const s = this.settings;
+    const level = s.quality === 'auto' ? this.detected : s.quality;
+    if (this.quality?.level !== level) {
+      this.quality = PRESETS[level];
+      if (this.world) { this.scene.remove(this.world.group); this.world.dispose(); }
+      if (this.fx) { this.scene.remove(this.fx.group); this.fx.dispose(); }
+      this.world = new World(this.quality);
+      this.fx = new Effects(this.quality.particles);
+      this.scene.add(this.world.group, this.fx.group);
+      this.fog.near = this.quality.viewDist * 0.3;
+      this.fog.far = this.quality.viewDist * 0.92;
+      this.camera.far = this.quality.viewDist * 1.05;
+      this.camera.updateProjectionMatrix();
+    }
+    if (s.quality !== 'auto') this.scale = 1;
+    this.sfx.setVolume(s.volume);
+    this.stats.hidden = !s.showFps;
+    this.resize();
+  }
+
+  private resize(): void {
+    const w = innerWidth, h = innerHeight;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, this.quality.pixelRatio) * this.scale);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / Math.max(1, h);
+    if (!this.session) this.camera.setViewOffset(w, h, -w * 0.16, 0, w, h); // keep the showcase clear of the menu column
+    this.camera.updateProjectionMatrix();
+    this.hud.resize();
+  }
+
+  // ---- match lifecycle --------------------------------------------------------------------
+
+  /** Shows `aircraft` circling behind the menu. */
+  setShowcase(aircraft: number): void {
+    if (this.session) return;
+    if (this.showcase) this.scene.remove(this.showcase.root);
+    this.showcase = new PlaneModel(aircraft, TEAM_NONE);
+    this.scene.add(this.showcase.root);
+    this.camera.fov = 50;
+    this.resize();
+  }
+
+  start(link: Link, welcome: Extract<ServerMessage, { t: 'welcome' }>): void {
+    this.session?.dispose();
+    if (this.showcase) { this.scene.remove(this.showcase.root); this.showcase = null; }
+    this.link = link;
+    this.session = new Session(this, link, welcome);
+    this.camera.clearViewOffset();
+    this.camera.fov = this.settings.fov;
+    this.camera.updateProjectionMatrix();
+    this.resume();
+  }
+
+  resume(): void {
+    this.paused = false;
+    this.input.enabled = true;
+    this.input.lock();
+  }
+
+  /** Opens the pause menu. Online matches keep running; practice freezes. */
+  pause(): void {
+    if (!this.session || this.paused) return;
+    this.paused = true;
+    this.input.enabled = false;
+    this.input.clear();
+    this.input.unlock();
+    if (!this.link?.online) this.sfx.setEngine(false, 0, 0);
+    this.onPause?.();
+  }
+
+  leave(): void { this.finish(); }
+
+  /** Ends the current match and returns to the main menu, optionally explaining why. */
+  finish(reason?: string): void {
+    if (!this.session) return;
+    this.session.dispose();
+    this.session = null;
+    this.link = null;
+    this.paused = false;
+    this.input.enabled = false;
+    this.input.clear();
+    this.input.unlock();
+    this.onSessionEnd?.(reason);
+  }
+
+  // ---- frame ------------------------------------------------------------------------------
+
+  private frame = (now: number): void => {
+    requestAnimationFrame(this.frame);
+    const raw = (now - this.last) / 1000;
+    this.last = now;
+    if (raw <= 0) return;
+    const dt = Math.min(raw, 0.1);
+    this.worst = Math.max(this.worst, raw * 1000);
+
+    if (this.session) {
+      // A paused practice flight stands still; an online match cannot, the server keeps flying it.
+      if (!this.paused || this.link?.online) this.session.update(dt);
+    } else this.flyShowcase(dt);
+    this.fx.update(dt);
+    this.world.update(this.camera.position, this.session?.focus() ?? null);
+    this.renderer.render(this.scene, this.camera);
+    this.input.endFrame();
+    this.measure(raw);
+  };
+
+  private flyShowcase(dt: number): void {
+    const m = this.showcase;
+    if (!m) return;
+    this.showT += dt;
+    const a = this.showT * 0.11, r = 900;
+    const x = -2300 + Math.cos(a) * r, y = 560 + Math.sin(this.showT * 0.3) * 12, z = -300 + Math.sin(a) * r;
+    m.root.position.set(x, y, z);
+    m.root.rotation.set(0.03, Math.PI - a, -0.42, 'YXZ');
+    m.update(dt, 0.25, 0, Math.sin(this.showT * 0.7) * 0.25, 0.85, 0xf, true);
+    const o = this.showT * 0.16;
+    this.camera.position.set(x + Math.cos(o) * 25, y + 5 + Math.sin(o * 0.7) * 3, z + Math.sin(o) * 25);
+    this.camera.lookAt(x, y + 0.5, z);
+    this.camera.updateMatrixWorld();
+  }
+
+  /** Performance counters, and on Auto quality the resolution scale that keeps the frame rate up. */
+  private measure(raw: number): void {
+    this.frames++;
+    this.statT += raw;
+    if (this.statT < 0.5) return;
+    const info = this.renderer.info.render, p = this.perf;
+    p.fps = Math.round(this.frames / this.statT);
+    p.frameMs = Number(((this.statT / this.frames) * 1000).toFixed(1));
+    p.worstMs = Math.round(this.worst);
+    p.draws = info.calls; p.tris = info.triangles; p.scale = this.scale;
+    if (this.settings.showFps) {
+      const ping = this.session && this.link?.online ? ` · ${Math.round(this.link.rtt)} ms` : '';
+      this.stats.textContent = `${p.fps} FPS · ${p.draws} draws · ${(p.tris / 1000).toFixed(1)}k tris · ${this.quality.level}${ping}`;
+    }
+    if (this.settings.quality === 'auto' && !document.hidden) this.autoScale(p.fps);
+    this.frames = 0; this.statT = 0; this.worst = 0;
+  }
+
+  /**
+   * Lowers the render resolution when the frame rate sags and restores it when there is headroom.
+   * A step down that buys no frames (a 30 Hz display, a battery saver, a CPU-bound device) is undone,
+   * so the picture is never made blurrier for nothing.
+   */
+  private autoScale(fps: number): void {
+    const now = performance.now();
+    if (this.probe > 0) {
+      if (--this.probe > 0) return;
+      if (fps < this.probeFps * 1.1) { this.setScale(this.scale + 0.15); this.holdUntil = now + 60_000; }
+      return;
+    }
+    this.slow = fps < 40 ? this.slow + 1 : 0;
+    this.fast = fps > 56 ? this.fast + 1 : 0;
+    if (this.slow >= 3 && this.scale > 0.61 && now > this.holdUntil) {
+      this.probeFps = fps; this.probe = 4;
+      this.setScale(this.scale - 0.15);
+    } else if (this.fast >= 12 && this.scale < 1) this.setScale(this.scale + 0.1);
+  }
+
+  private setScale(v: number): void {
+    this.scale = Math.min(1, Math.max(0.55, Math.round(v * 100) / 100));
+    this.slow = this.fast = 0;
+    this.resize();
+  }
+}

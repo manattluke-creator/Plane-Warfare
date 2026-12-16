@@ -1,0 +1,178 @@
+/**
+ * All transient visuals come from fixed-size pools drawn with instancing: one draw call for
+ * tracers, one for glowing particles, one for smoke/debris. Nothing is allocated during play.
+ */
+import {
+  AdditiveBlending, BoxGeometry, Color, Group, IcosahedronGeometry, InstancedMesh, MeshBasicMaterial, Vector3,
+} from 'three';
+
+const STRIDE = 16; // x y z vx vy vz life maxLife size0 size1 r0 g0 b0 r1 g1 b1
+
+class ParticlePool {
+  readonly mesh: InstancedMesh;
+  private data: Float32Array;
+  private n = 0;
+  private max: number;
+  private gravity: number;
+  private drag: number;
+
+  constructor(max: number, additive: boolean, gravity: number, drag: number) {
+    this.max = max; this.gravity = gravity; this.drag = drag;
+    this.data = new Float32Array(max * STRIDE);
+    const mat = additive
+      ? new MeshBasicMaterial({ transparent: true, blending: AdditiveBlending, depthWrite: false, fog: false })
+      : new MeshBasicMaterial();
+    this.mesh = new InstancedMesh(new IcosahedronGeometry(1, 0), mat, max);
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0;
+    this.mesh.setColorAt(0, new Color(1, 1, 1)); // allocates the per-instance colour buffer
+  }
+
+  spawn(p: Vector3, vx: number, vy: number, vz: number, life: number, s0: number, s1: number, c0: Color, c1: Color): void {
+    // When full, overwrite a random live particle rather than growing.
+    const i = (this.n < this.max ? this.n++ : Math.floor(Math.random() * this.max)) * STRIDE;
+    const d = this.data;
+    d[i] = p.x; d[i + 1] = p.y; d[i + 2] = p.z; d[i + 3] = vx; d[i + 4] = vy; d[i + 5] = vz;
+    d[i + 6] = life; d[i + 7] = life; d[i + 8] = s0; d[i + 9] = s1;
+    d[i + 10] = c0.r; d[i + 11] = c0.g; d[i + 12] = c0.b; d[i + 13] = c1.r; d[i + 14] = c1.g; d[i + 15] = c1.b;
+  }
+
+  update(dt: number): void {
+    const d = this.data, m = this.mesh.instanceMatrix.array, col = this.mesh.instanceColor!.array;
+    const keep = Math.exp(-this.drag * dt);
+    for (let k = 0; k < this.n; k++) {
+      let i = k * STRIDE;
+      if ((d[i + 6] -= dt) <= 0) {
+        // Swap the last live particle into this slot and re-process it.
+        this.n--;
+        if (k === this.n) break;
+        d.copyWithin(i, this.n * STRIDE, (this.n + 1) * STRIDE);
+        k--;
+        continue;
+      }
+      d[i + 3] *= keep; d[i + 4] = d[i + 4] * keep - this.gravity * dt; d[i + 5] *= keep;
+      d[i] += d[i + 3] * dt; d[i + 1] += d[i + 4] * dt; d[i + 2] += d[i + 5] * dt;
+      const t = 1 - d[i + 6] / d[i + 7];
+      // Grow from size0 to size1, then shrink to nothing in the last 30% so particles fade without transparency.
+      const s = (d[i + 8] + (d[i + 9] - d[i + 8]) * t) * Math.min(1, (1 - t) / 0.3);
+      const o = k * 16;
+      m[o] = s; m[o + 1] = 0; m[o + 2] = 0; m[o + 3] = 0;
+      m[o + 4] = 0; m[o + 5] = s; m[o + 6] = 0; m[o + 7] = 0;
+      m[o + 8] = 0; m[o + 9] = 0; m[o + 10] = s; m[o + 11] = 0;
+      m[o + 12] = d[i]; m[o + 13] = d[i + 1]; m[o + 14] = d[i + 2]; m[o + 15] = 1;
+      i += 10;
+      const c = k * 3;
+      col[c] = d[i] + (d[i + 3] - d[i]) * t; col[c + 1] = d[i + 1] + (d[i + 4] - d[i + 1]) * t; col[c + 2] = d[i + 2] + (d[i + 5] - d[i + 2]) * t;
+    }
+    this.mesh.count = this.n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.instanceColor!.needsUpdate = true;
+  }
+}
+
+const FIRE_A = new Color(1, 0.82, 0.35), FIRE_B = new Color(0.75, 0.16, 0.02);
+const FLASH = new Color(1, 0.95, 0.75), SPARK = new Color(1, 0.8, 0.3);
+const SMOKE_DARK = new Color(0.1, 0.1, 0.11), SMOKE_MID = new Color(0.32, 0.32, 0.34), SMOKE_LIGHT = new Color(0.78, 0.8, 0.83);
+const DEBRIS = new Color(0.12, 0.12, 0.13);
+const rand = (a: number): number => (Math.random() - 0.5) * 2 * a;
+
+const TRACERS = 360;
+const TRACER_LEN = 14;
+
+export class Effects {
+  readonly group = new Group();
+  private glow: ParticlePool;
+  private smoke: ParticlePool;
+  private tracers: InstancedMesh;
+  private tr = new Float32Array(TRACERS * 7); // x y z vx vy vz life
+  private trN = 0;
+  private budget: number;
+  private v = new Vector3();
+
+  /** `budget` scales particle counts with the graphics setting. */
+  constructor(budget: number) {
+    this.budget = budget;
+    this.glow = new ParticlePool(Math.round(260 * budget), true, 0, 1.5);
+    this.smoke = new ParticlePool(Math.round(420 * budget), false, 2.5, 0.8);
+    this.tracers = new InstancedMesh(
+      new BoxGeometry(0.16, 0.16, 1),
+      new MeshBasicMaterial({ color: 0xffd27a, transparent: true, blending: AdditiveBlending, depthWrite: false, fog: false }),
+      TRACERS,
+    );
+    this.tracers.frustumCulled = false;
+    this.tracers.count = 0;
+    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers);
+  }
+
+  /** A bullet streak; purely cosmetic (hits are decided by the server). */
+  tracer(p: Vector3, vel: Vector3, life: number): void {
+    const i = (this.trN < TRACERS ? this.trN++ : Math.floor(Math.random() * TRACERS)) * 7;
+    const t = this.tr;
+    t[i] = p.x; t[i + 1] = p.y; t[i + 2] = p.z; t[i + 3] = vel.x; t[i + 4] = vel.y; t[i + 5] = vel.z; t[i + 6] = life;
+  }
+
+  muzzle(p: Vector3, vel: Vector3): void {
+    this.glow.spawn(p, vel.x, vel.y, vel.z, 0.06, 0.9, 0.3, FLASH, FIRE_A);
+  }
+
+  spark(p: Vector3): void {
+    for (let i = 0; i < Math.ceil(3 * this.budget); i++) this.glow.spawn(p, rand(30), rand(30), rand(30), 0.25, 0.7, 0.1, SPARK, FIRE_B);
+  }
+
+  explosion(p: Vector3, size: number): void {
+    const n = this.budget;
+    this.glow.spawn(p, 0, 0, 0, 0.18, 10 * size, 22 * size, FLASH, FIRE_A);
+    for (let i = 0; i < Math.ceil(10 * n); i++) this.glow.spawn(p, rand(26 * size), rand(26 * size), rand(26 * size), 0.5 + Math.random() * 0.5, 3 * size, 8 * size, FIRE_A, FIRE_B);
+    for (let i = 0; i < Math.ceil(8 * n); i++) this.smoke.spawn(p, rand(12 * size), 4 + rand(8), rand(12 * size), 1.8 + Math.random() * 1.6, 4 * size, 13 * size, SMOKE_DARK, SMOKE_MID);
+    for (let i = 0; i < Math.ceil(7 * n * size); i++) this.smoke.spawn(p, rand(45), rand(45) + 10, rand(45), 1.2 + Math.random(), 0.7, 0.5, DEBRIS, DEBRIS);
+  }
+
+  /** Trailing smoke from a damaged aircraft; `fire` adds flames when it is badly hit. */
+  damageSmoke(p: Vector3, fire: boolean): void {
+    this.smoke.spawn(p, rand(2), 1 + rand(1), rand(2), 1.4 + Math.random() * 0.8, 1.2, 5, fire ? SMOKE_DARK : SMOKE_MID, SMOKE_LIGHT);
+    if (fire) this.glow.spawn(p, rand(2), rand(2), rand(2), 0.3, 1.6, 0.4, FIRE_A, FIRE_B);
+  }
+
+  missileTrail(p: Vector3): void {
+    this.smoke.spawn(p, rand(1.5), rand(1.5), rand(1.5), 1.1 + Math.random() * 0.5, 0.8, 3.6, SMOKE_LIGHT, SMOKE_LIGHT);
+    this.glow.spawn(p, 0, 0, 0, 0.09, 1.5, 0.5, FLASH, FIRE_A);
+  }
+
+  update(dt: number): void {
+    this.glow.update(dt);
+    this.smoke.update(dt);
+    const t = this.tr, m = this.tracers.instanceMatrix.array, v = this.v;
+    for (let k = 0; k < this.trN; k++) {
+      const i = k * 7;
+      if ((t[i + 6] -= dt) <= 0) {
+        this.trN--;
+        if (k === this.trN) break;
+        t.copyWithin(i, this.trN * 7, (this.trN + 1) * 7);
+        k--;
+        continue;
+      }
+      t[i] += t[i + 3] * dt; t[i + 1] += t[i + 4] * dt; t[i + 2] += t[i + 5] * dt;
+      // Orientation basis with z along the velocity.
+      v.set(t[i + 3], t[i + 4], t[i + 5]).normalize();
+      let rx = v.z, ry = 0, rz = -v.x; // right = up × forward
+      const rl = Math.hypot(rx, rz) || 1;
+      rx /= rl; rz /= rl;
+      const ux = v.y * rz - v.z * ry, uy = v.z * rx - v.x * rz, uz = v.x * ry - v.y * rx;
+      const o = k * 16;
+      m[o] = rx; m[o + 1] = ry; m[o + 2] = rz; m[o + 3] = 0;
+      m[o + 4] = ux; m[o + 5] = uy; m[o + 6] = uz; m[o + 7] = 0;
+      m[o + 8] = v.x * TRACER_LEN; m[o + 9] = v.y * TRACER_LEN; m[o + 10] = v.z * TRACER_LEN; m[o + 11] = 0;
+      m[o + 12] = t[i]; m[o + 13] = t[i + 1]; m[o + 14] = t[i + 2]; m[o + 15] = 1;
+    }
+    this.tracers.count = this.trN;
+    this.tracers.instanceMatrix.needsUpdate = true;
+  }
+
+  dispose(): void {
+    for (const mesh of [this.glow.mesh, this.smoke.mesh, this.tracers]) {
+      mesh.geometry.dispose();
+      (mesh.material as MeshBasicMaterial).dispose();
+      mesh.dispose();
+    }
+  }
+}

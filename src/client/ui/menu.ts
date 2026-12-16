@@ -1,0 +1,326 @@
+/** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
+import { AIRCRAFT } from '../../shared/aircraft.ts';
+import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
+import type { Game } from '../game.ts';
+import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
+import { saveSettings, type ControlMode, type Quality, type Settings } from '../settings.ts';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+/** Wires a row of buttons into a single-choice control; returns a setter. */
+function seg(id: string, value: string, onChange: (v: string) => void): (v: string) => void {
+  const root = $(id);
+  const set = (v: string): void => { for (const b of root.querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === v); };
+  root.addEventListener('click', (e) => {
+    const v = (e.target as HTMLElement).closest('button')?.dataset.v;
+    if (v) { set(v); onChange(v); }
+  });
+  set(value);
+  return set;
+}
+
+const MODE_NAMES: Record<string, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', practice: 'Practice' };
+
+export class Menu {
+  private game: Game;
+  private s: Settings;
+  private root = $('menu');
+  private link: WsLink | null = null;
+  private op = 0;
+  private createMode = 'tdm';
+  private createVis = 'private';
+  private busyNow = false;
+
+  constructor(game: Game, settings: Settings) {
+    this.game = game;
+    this.s = settings;
+    const save = (): void => { saveSettings(this.s); this.game.applySettings(); };
+
+    const name = $<HTMLInputElement>('name');
+    name.value = this.s.name;
+    name.addEventListener('change', () => {
+      this.s.name = name.value.replace(/\s+/g, ' ').trim().slice(0, 16) || this.s.name;
+      name.value = this.s.name;
+      saveSettings(this.s);
+    });
+
+    seg('quick-mode', this.s.quickMode, (v) => { this.s.quickMode = v as Settings['quickMode']; saveSettings(this.s); });
+    seg('create-mode', this.createMode, (v) => { this.createMode = v; });
+    seg('create-vis', this.createVis, (v) => { this.createVis = v; });
+    seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
+    seg('set-control', this.s.control, (v) => { this.s.control = v as ControlMode; save(); });
+    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume', fmt: (v: number) => string): void => {
+      const input = $<HTMLInputElement>(id), out = $(`${id}-v`);
+      input.value = String(this.s[key]);
+      out.textContent = fmt(this.s[key]);
+      input.addEventListener('input', () => { this.s[key] = Number(input.value); out.textContent = fmt(this.s[key]); save(); });
+    };
+    range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
+    range('set-fov', 'fov', (v) => `${v}°`);
+    range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
+    const check = (id: string, key: 'invertY' | 'cockpit' | 'showFps'): void => {
+      const input = $<HTMLInputElement>(id);
+      input.checked = this.s[key];
+      input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
+    };
+    check('set-invert', 'invertY');
+    check('set-cockpit', 'cockpit');
+    check('set-fps', 'showFps');
+
+    this.root.addEventListener('click', (e) => {
+      this.game.sfx.unlock();
+      const b = (e.target as HTMLElement).closest('button');
+      if (!b || !b.parentElement?.classList.contains('nav')) return;
+      if (b.dataset.panel) this.openPanel(b.dataset.panel);
+      else if (b.dataset.act) void this.act(b.dataset.act);
+    });
+    $('rooms-refresh').addEventListener('click', () => void this.refreshRooms());
+    $('code-join').addEventListener('click', () => void this.joinCode($<HTMLInputElement>('code').value));
+    $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') void this.joinCode($<HTMLInputElement>('code').value); });
+    $('create-go').addEventListener('click', () => {
+      const roomName = $<HTMLInputElement>('room-name').value.trim() || `${this.s.name}'s room`;
+      void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public' });
+    });
+    $('modal-ok').addEventListener('click', () => {
+      if (this.busyNow) { this.op++; this.link?.close(); this.link = null; }
+      $('modal').hidden = true;
+    });
+    addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !this.game.session || !$('modal').hidden) return;
+      if (this.root.hidden) this.game.pause(); else { this.hide(); this.game.resume(); }
+    });
+
+    this.buildAircraft();
+    this.qualityNote();
+    void this.checkServer();
+    this.game.onSessionEnd = (reason) => this.showMain(reason);
+    this.game.onPause = () => this.showPause();
+
+    const room = new URLSearchParams(location.search).get('room');
+    if (room) {
+      $<HTMLInputElement>('code').value = room.toUpperCase().slice(0, 5);
+      this.openPanel('browser');
+      void this.joinCode(room);
+    }
+  }
+
+  // ---- visibility -------------------------------------------------------------------------
+
+  showMain(message?: string): void {
+    if (this.link && !this.link.open) { this.link.close(); this.link = null; }
+    this.root.hidden = false;
+    this.root.classList.remove('paused');
+    $('nav-main').hidden = false;
+    $('nav-pause').hidden = true;
+    $('name-field').hidden = false;
+    this.openPanel('');
+    this.game.setShowcase(this.s.aircraft);
+    if (message) this.alert(message);
+    void this.checkServer();
+  }
+
+  showPause(): void {
+    this.root.hidden = false;
+    this.root.classList.add('paused');
+    $('nav-main').hidden = true;
+    $('nav-pause').hidden = false;
+    $('name-field').hidden = true;
+    $('btn-invite').hidden = !this.game.session?.inviteCode();
+    this.openPanel('');
+  }
+
+  hide(): void {
+    this.root.hidden = true;
+  }
+
+  private openPanel(name: string): void {
+    for (const p of this.root.querySelectorAll<HTMLElement>('.panel')) p.hidden = p.id !== `panel-${name}`;
+    for (const b of this.root.querySelectorAll<HTMLElement>('.nav button[data-panel]')) b.classList.toggle('active', b.dataset.panel === name);
+    if (name === 'browser') void this.refreshRooms();
+  }
+
+  private busy(text: string): void {
+    this.busyNow = true;
+    $('modal-text').textContent = text;
+    $('modal-spin').hidden = false;
+    $('modal-ok').textContent = 'Cancel';
+    $('modal').hidden = false;
+  }
+
+  private alert(text: string): void {
+    this.busyNow = false;
+    $('modal-text').textContent = text;
+    $('modal-spin').hidden = true;
+    $('modal-ok').textContent = 'OK';
+    $('modal').hidden = false;
+  }
+
+  // ---- actions ----------------------------------------------------------------------------
+
+  private async act(name: string): Promise<void> {
+    switch (name) {
+      case 'quick':
+        await this.enter('Finding a match…', { t: 'quick', mode: this.s.quickMode });
+        break;
+      case 'practice': {
+        const link = new LocalLink(this.s.name, this.s.aircraft);
+        this.hide();
+        this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false });
+        break;
+      }
+      case 'resume':
+        this.hide();
+        this.game.resume();
+        break;
+      case 'leave':
+        this.game.leave();
+        break;
+      case 'invite': {
+        const code = this.game.session?.inviteCode();
+        if (!code) break;
+        const url = new URL(location.href);
+        url.search = '';
+        url.searchParams.set('room', code);
+        const server = new URLSearchParams(location.search).get('server');
+        if (server) url.searchParams.set('server', server);
+        try {
+          await navigator.clipboard.writeText(url.href);
+          this.alert(`Invite link copied. Room code: ${code}`);
+        } catch {
+          this.alert(`Room code: ${code}\n${url.href}`);
+        }
+        break;
+      }
+    }
+  }
+
+  /** Opens (or reuses) the lobby connection and introduces this player to the server. */
+  private async lobby(): Promise<WsLink> {
+    const url = serverUrl();
+    if (!url) throw new Error('Online play has not been set up yet. Practice Mode works offline.');
+    if (!this.link || !this.link.open) {
+      const link = new WsLink(url);
+      this.link = link;
+      try {
+        await link.connect((m) => { if (this.link === link) this.busy(m); });
+      } catch {
+        link.close();
+        if (this.link === link) this.link = null;
+        throw new Error('Could not reach the multiplayer server. Check your connection and try again. Practice Mode works offline.');
+      }
+    }
+    const hello = await this.link.request({ t: 'hello', name: this.s.name, aircraft: this.s.aircraft }, 'hello');
+    if (hello.t === 'hello' && hello.v !== PROTOCOL_VERSION) throw new Error('This page is out of date. Please reload it.');
+    return this.link;
+  }
+
+  /** Runs a lobby request behind a "please wait" dialog; resolves null if it failed or was cancelled. */
+  private async online(label: string, msg: Record<string, unknown>, reply: string): Promise<ServerMessage | null> {
+    const op = ++this.op;
+    this.busy(label);
+    try {
+      const link = await this.lobby();
+      const r = await link.request(msg, reply);
+      if (op !== this.op) return null;
+      $('modal').hidden = true;
+      return r;
+    } catch (e) {
+      if (op === this.op) this.alert(e instanceof Error ? e.message : 'Something went wrong.');
+      return null;
+    }
+  }
+
+  private async enter(label: string, msg: Record<string, unknown>): Promise<void> {
+    const w = await this.online(label, msg, 'welcome');
+    if (w?.t !== 'welcome' || !this.link) return;
+    this.hide();
+    this.game.start(this.link, w);
+  }
+
+  private async joinCode(raw: string): Promise<void> {
+    const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    if (code.length !== 5) { this.alert('Room codes are 5 letters or numbers.'); return; }
+    await this.enter(`Joining room ${code}…`, { t: 'join', code });
+  }
+
+  private async refreshRooms(): Promise<void> {
+    const r = await this.online('Loading rooms…', { t: 'list' }, 'rooms');
+    if (r?.t !== 'rooms') return;
+    const body = $('rooms');
+    body.replaceChildren();
+    $('rooms-empty').hidden = r.rooms.length > 0;
+    for (const room of r.rooms.sort((a, b) => b.players - a.players)) body.appendChild(this.roomRow(room));
+  }
+
+  private roomRow(room: RoomInfo): HTMLTableRowElement {
+    const tr = document.createElement('tr');
+    const cell = (text: string): void => { tr.appendChild(document.createElement('td')).textContent = text; };
+    cell(room.name);
+    cell(MODE_NAMES[room.mode] ?? room.mode);
+    cell(`${room.players} / ${room.max}`);
+    const left = Math.ceil(room.timeLeft / 1000);
+    cell(room.phase === 'playing' ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left` : room.phase === 'ended' ? 'Results' : 'Waiting');
+    const btn = document.createElement('button');
+    btn.className = 'small';
+    btn.textContent = room.players >= room.max ? 'Full' : 'Join';
+    btn.disabled = room.players >= room.max;
+    btn.addEventListener('click', () => void this.enter(`Joining ${room.name}…`, { t: 'join', code: room.code }));
+    tr.appendChild(document.createElement('td')).appendChild(btn);
+    return tr;
+  }
+
+  private async checkServer(): Promise<void> {
+    const line = $('server-status');
+    const url = serverUrl();
+    const set = (cls: string, text: string): void => { line.className = `status-line ${cls}`; line.textContent = text; };
+    if (!url) { set('bad', 'Multiplayer is not set up yet. Practice Mode works offline.'); return; }
+    if (!line.classList.contains('ok')) set('wait', 'Contacting the multiplayer server…');
+    const h = await probeServer(url);
+    if (h?.ok) set('ok', `Multiplayer online · ${h.players} pilot${h.players === 1 ? '' : 's'} flying`);
+    else set('bad', 'Multiplayer server unreachable. Practice Mode works offline.');
+  }
+
+  // ---- hangar and settings ----------------------------------------------------------------
+
+  private buildAircraft(): void {
+    const list = $('aircraft-list');
+    for (const a of AIRCRAFT) {
+      const b = document.createElement('button');
+      b.dataset.id = String(a.id);
+      b.textContent = a.name;
+      b.appendChild(document.createElement('small')).textContent = a.role;
+      b.addEventListener('click', () => this.pickAircraft(a.id));
+      list.appendChild(b);
+    }
+    this.pickAircraft(this.s.aircraft, true);
+  }
+
+  private pickAircraft(id: number, initial = false): void {
+    const a = AIRCRAFT[id];
+    this.s.aircraft = id;
+    for (const b of $('aircraft-list').querySelectorAll('button')) b.classList.toggle('on', b.dataset.id === String(id));
+    $('nav-aircraft').textContent = a.name;
+    const info = $('aircraft-info');
+    info.replaceChildren();
+    info.appendChild(document.createElement('h3')).textContent = `${a.name} · ${a.role}`;
+    info.appendChild(document.createElement('p')).textContent =
+      a.blurb + (this.game.session ? ' Your choice applies the next time you respawn.' : '');
+    const stats: [string, number][] = [
+      ['Speed', a.rating.speed], ['Agility', a.rating.agility], ['Armour', a.rating.armor], ['Firepower', a.rating.firepower],
+    ];
+    for (const [label, v] of stats) {
+      const row = info.appendChild(document.createElement('div'));
+      row.className = 'stat';
+      row.appendChild(document.createElement('span')).textContent = label;
+      row.appendChild(document.createElement('i')).appendChild(document.createElement('b')).style.width = `${v * 10}%`;
+    }
+    if (initial) return;
+    saveSettings(this.s);
+    if (this.game.session) this.game.session.setAircraft(id);
+    else this.game.setShowcase(id);
+  }
+
+  private qualityNote(): void {
+    $('quality-note').textContent = this.s.quality === 'auto' ? `Auto picked ${this.game.quality.level.toUpperCase()} for this device and adjusts resolution to hold the frame rate.` : '';
+  }
+}
