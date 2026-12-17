@@ -37,6 +37,10 @@ button.small { padding: 0.3rem 0.7rem; font-size: 0.78rem; }
 .seg button { flex: 1; text-align: center; padding: 0.4rem 0.3rem; font-size: 0.72rem; border: 1px solid rgb(255 255 255 / 0.16);
   background: rgb(18 32 44 / 0.82); cursor: pointer; font-weight: 600; letter-spacing: 0.02em; text-transform: none; transform: none !important; }
 .seg button.on { background: #ffd27a; color: #1a242d; border-color: #ffd27a; }
+#quick-mode { flex-wrap: wrap; } #quick-mode button { flex: 1 1 40%; }
+.seg.maps button { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; } .seg.maps i, td i.chip { display: block; width: 100%; max-width: 5.5rem; height: 1.7rem; border: 1px solid rgb(0 0 0 / 0.4); }
+td i.chip { display: inline-block; width: 2.2rem; height: 1.1rem; vertical-align: middle; margin-right: 0.4rem; }
+.practice-map { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: #a9b8c4; margin: -0.1rem 0 0.1rem; } .practice-map select { flex: 1; max-width: 62%; font: inherit; text-transform: none; letter-spacing: 0; padding: 0.2rem 0.3rem; background: #16222d; color: #e8eef2; border: 1px solid rgb(255 255 255 / 0.2); }
 .field { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #cfdbe4; }
 .field input:not([type=range]), .row input { padding: 0.55rem 0.7rem; background: rgb(8 16 24 / 0.8); border: 1px solid rgb(255 255 255 / 0.25); font-size: 1rem;
   font-weight: 600; letter-spacing: 0.04em; user-select: text; -webkit-user-select: text; outline: none; }
@@ -83,7 +87,21 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 #hud { position: fixed; inset: 0; z-index: 2; pointer-events: none; font-family: ui-monospace, Menlo, Consolas, monospace; color: #a8ffb8; text-shadow: 0 1px 2px rgb(0 0 0 / 0.8); }
 .hud-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .hud-top { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); text-align: center; }
-.hud-score { font-size: 1.05rem; font-weight: 700; color: #fff; } .hud-timer { font-size: 0.95rem; } .hud-note { font-size: 0.8rem; color: #ffd27a; }
+.hud-score { font-size: 1.05rem; font-weight: 700; color: #fff; }
+.hud-gw { display: flex; gap: 6px; justify-content: center; margin: 3px 0 2px; } .hud-gw[hidden] { display: none; }
+.hud-gw-bar { position: relative; width: 168px; height: 18px; font-size: 0; line-height: 0; background: rgb(0 0 0 / 0.5); border: 1px solid rgb(255 255 255 / 0.28); overflow: hidden; }
+.hud-gw-bar i { position: absolute; top: 0; bottom: 0; transition: width 0.4s; } .hud-gw-bar.t0 i { right: 0; background: #b8392f; } .hud-gw-bar.t1 i { left: 0; background: #2f6fb8; }
+.hud-gw-bar b { position: relative; display: block; text-align: center; font-size: 0.66rem; line-height: 18px; color: #fff; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; }
+.hud-vote { position: absolute; right: 14px; top: 150px; width: 13.5rem; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; background: rgb(8 16 24 / 0.82); padding: 8px 10px; border: 1px solid rgb(255 255 255 / 0.2); max-width: min(46rem, 96vw); } .hud-vote[hidden] { display: none; }
+@media (max-width: 1100px) { .hud-vote { right: auto; left: 50%; top: auto; bottom: 44px; transform: translateX(-50%); width: auto; flex-direction: row; flex-wrap: wrap; justify-content: center; } }
+.hud-vote-title { flex-basis: 100%; text-align: center; color: #ffd27a; font-size: 0.8rem; font-weight: 700; }
+.hud-vote-map { display: grid; grid-template-columns: 2.6rem auto; grid-template-rows: auto auto; column-gap: 0.5rem; align-items: center; text-align: left; padding: 0.3rem 0.6rem 0.3rem 0.3rem; font: inherit; font-size: 0.78rem; color: #e8eef2; background: rgb(255 255 255 / 0.07); border: 1px solid rgb(255 255 255 / 0.25); cursor: pointer; }
+.hud-vote-map.on { border-color: #ffd27a; background: rgb(255 210 122 / 0.18); } .hud-vote-map i { grid-row: 1 / 3; width: 2.6rem; height: 1.8rem; } .hud-vote-map b { font-size: 0.7rem; color: #ffd27a; font-weight: 400; }
+/* Map previews: a strip of each map's own colours (sky, high ground, land, water or plain). */
+.m0 > i, i.m0 { background: linear-gradient(180deg, #8fc0e8 0 30%, #857c70 30% 42%, #639a42 42% 68%, #1c5a86 68%); }
+.m1 > i, i.m1 { background: linear-gradient(180deg, #a8c8e4 0 30%, #9c6a4a 30% 48%, #bc8b5c 48% 60%, #d9bd82 60%); }
+.m2 > i, i.m2 { background: linear-gradient(180deg, #9fbfdc 0 28%, #6c727b 28% 40%, #ffffff 40% 62%, #9fcfe6 62% 74%, #e6ecf0 74%); }
+.m3 > i, i.m3 { background: linear-gradient(180deg, #7fc4ee 0 30%, #2f8a3c 30% 44%, #f0dfa6 44% 54%, #35c4c9 54% 72%, #15609a 72%); } .hud-timer { font-size: 0.95rem; } .hud-note { font-size: 0.8rem; color: #ffd27a; }
 .hud-feed { position: absolute; top: 10px; right: 12px; text-align: right; font-size: 0.82rem; display: flex; flex-direction: column; gap: 3px; }
 .hud-feed-line { background: rgb(0 0 0 / 0.4); padding: 2px 8px; align-self: flex-end; color: #fff; }
 .friend { color: #5ac8ff; } .enemy { color: #ff7a6e; } .verb { color: #d9e2e8; }

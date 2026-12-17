@@ -9,10 +9,10 @@ import {
   Quaternion, SphereGeometry, Vector3, type BufferGeometry,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { GROUND_TARGETS, SITES, type TargetType } from '../../shared/map.ts';
+import { GROUND_TARGETS, SITES, type GroundTarget, type TargetType } from '../../shared/map.ts';
 import { planeMaterial, prep } from './models.ts';
 
-const CONCRETE = 0x8f9189, OLIVE = 0x5f6b45, DARK = 0x3c4238, STEEL = 0x9aa1a8, WHITE = 0xdedcd2, CRATE = 0x8a6b43, CANVAS = 0x76804f, ROOF = 0x6b4a3a;
+const NAVY = 0x7f8a94, CONCRETE = 0x8f9189, OLIVE = 0x5f6b45, DARK = 0x3c4238, STEEL = 0x9aa1a8, WHITE = 0xdedcd2, CRATE = 0x8a6b43, CANVAS = 0x76804f, ROOF = 0x6b4a3a;
 const H = Math.PI / 2;
 /** Triangular prism lying along z with its ridge up: roofs and tents. */
 const prism = (w: number, h: number, len: number, color: number, y: number, x = 0, z = 0): BufferGeometry =>
@@ -95,9 +95,33 @@ const GEOMETRY: Record<TargetType, BufferGeometry> = {
     prism(11, 5, 13, CANVAS, 0),
     prep(new BoxGeometry(2, 2.4, 0.4), DARK, [0, 1.2, -6.6]),
   ])!,
+  // Vessels lie along z with the bow at -z; the waterline is at y = 0.
+  ship: mergeGeometries([
+    prep(new BoxGeometry(11, 5, 50), NAVY, [0, 1.6, 0]),
+    prep(new ConeGeometry(5.5, 12, 4), NAVY, [0, 1.6, -31], [-H, Math.PI / 4, 0], [1, 1, 0.64]),
+    prep(new BoxGeometry(11.6, 0.5, 50.6), 0x6c2f2a, [0, -0.6, 0]),
+    prep(new BoxGeometry(8, 5, 14), 0xa9b0b6, [0, 6.6, 3]),
+    prep(new BoxGeometry(5.5, 3.5, 7), 0xb9c0c6, [0, 10.8, 1]),
+    prep(new CylinderGeometry(1.5, 1.9, 6, 8), 0x4a4f55, [0, 11.5, 9]),
+    prep(new CylinderGeometry(0.3, 0.3, 11, 5), STEEL, [0, 17.5, 0]),
+    prep(new BoxGeometry(5, 0.4, 0.4), STEEL, [0, 20, 0]),
+    prep(new CylinderGeometry(2.6, 3, 2.2, 8), 0x8d949a, [0, 5.2, -13]),
+    prep(new CylinderGeometry(0.4, 0.4, 9, 5), DARK, [0, 6, -18], [H, 0, 0]),
+    prep(new CylinderGeometry(2.6, 3, 2.2, 8), 0x8d949a, [0, 5.2, 18]),
+    prep(new CylinderGeometry(0.4, 0.4, 9, 5), DARK, [0, 6, 23], [H, 0, 0]),
+  ])!,
+  boat: mergeGeometries([
+    prep(new BoxGeometry(5.5, 2.6, 19), NAVY, [0, 0.9, 0]),
+    prep(new ConeGeometry(2.75, 6, 4), NAVY, [0, 0.9, -12.4], [-H, Math.PI / 4, 0], [1, 1, 0.66]),
+    prep(new BoxGeometry(4, 2.6, 6), 0xb4bbc1, [0, 3.5, 1]),
+    prep(new CylinderGeometry(0.2, 0.2, 5, 5), STEEL, [0, 7, 1]),
+    prep(new BoxGeometry(1.6, 1.4, 1.6), DARK, [0, 2.9, -5.5]),
+    prep(new CylinderGeometry(0.2, 0.2, 4, 5), DARK, [0, 3.4, -8], [H, 0, 0]),
+  ])!,
 };
 
 const SHED = mergeGeometries([prep(new BoxGeometry(10, 5, 9), 0xffffff, [0, 2.5, 0]), prism(11.5, 3.2, 10, 0x9a6a55, 5)])!;
+const KEEP = new Set<BufferGeometry>([...Object.values(GEOMETRY), SHED]);
 const TINT = [new Color(1.25, 0.82, 0.78), new Color(0.8, 0.9, 1.3), new Color(1, 1, 1)];
 const WRECK = new Color(0.16, 0.15, 0.14);
 const UP = new Vector3(0, 1, 0);
@@ -106,6 +130,7 @@ const UP = new Vector3(0, 1, 0);
 function groundGeometry(): BufferGeometry {
   const parts: BufferGeometry[] = [];
   for (const s of SITES) {
+    if (s.kind === 'fleet') continue; // ships need no roads
     const strip = (len: number, turn: number, off = 0): void => {
       parts.push(prep(new PlaneGeometry(9, len), 0x55534c, [s.x + off * Math.cos(s.rot), s.y + 0.3, s.z + off * Math.sin(s.rot)], [-H, 0, -(s.rot + turn)]));
     };
@@ -129,6 +154,8 @@ export class TargetsView {
   private state: number[] = GROUND_TARGETS.map(() => 2);
   private shown: boolean[] = SITES.map(() => true);
   private dirty = new Set<InstancedMesh>();
+  /** Ground War: every site belongs to one side or the other, and is tinted for it. */
+  private sides = false;
   private m = new Matrix4(); private q = new Quaternion(); private p = new Vector3(); private s = new Vector3(); private c = new Color();
 
   constructor() {
@@ -162,7 +189,7 @@ export class TargetsView {
     this.m.compose(this.p.set(g.x, g.y - 0.3, g.z), this.q.setFromAxisAngle(UP, g.rot), this.s.set(scale, st === 0 ? 0.25 * scale : scale, scale));
     mesh.setMatrixAt(i, this.m);
     if (st === 0) this.c.copy(WRECK);
-    else { this.c.copy(TINT[g.team === 0 ? 0 : g.team === 1 ? 1 : 2]); if (st === 1) this.c.multiplyScalar(0.5); }
+    else { const own = this.owner(g); this.c.copy(TINT[own === 0 ? 0 : own === 1 ? 1 : 2]); if (st === 1) this.c.multiplyScalar(0.5); }
     mesh.setColorAt(i, this.c);
     this.dirty.add(mesh);
   }
@@ -173,6 +200,27 @@ export class TargetsView {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
     this.dirty.clear();
+  }
+
+  private owner(g: GroundTarget): number { return this.sides ? g.side : g.team; }
+
+  /** Switches between Team Deathmatch ownership (home bases only) and Ground War ownership (everything has a side). */
+  setSides(on: boolean): void {
+    if (this.sides === on) return;
+    this.sides = on;
+    for (const g of GROUND_TARGETS) this.apply(g.id);
+    this.flush();
+  }
+
+  /** Frees everything; the view belongs to one map and is rebuilt for the next. */
+  dispose(): void {
+    this.group.traverse((o) => {
+      const mesh = o as Mesh;
+      if (!mesh.isMesh) return;
+      if (!KEEP.has(mesh.geometry)) mesh.geometry.dispose();
+      if (mesh.material !== planeMaterial) (mesh.material as MeshLambertMaterial).dispose();
+      if (mesh instanceof InstancedMesh) mesh.dispose();
+    });
   }
 
   isAlive(id: number): boolean { return this.state[id] > 0; }

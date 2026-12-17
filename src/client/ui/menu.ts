@@ -1,7 +1,8 @@
 /** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
 import { AIRCRAFT, CLASSES, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, classInfo, cleanLevels, flaresOf, ownsAircraft, upgradeCost, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
-import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
+import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
+import { MAP_INFO, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
@@ -37,7 +38,10 @@ class VersionError extends Error {
   }
 }
 
-const MODE_NAMES: Record<string, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', practice: 'Practice' };
+const MODE_NOTES: Record<string, string> = {
+  tdm: 'Two teams; the first to 30 kills wins.', ffa: 'Everyone for themselves; the first to 15 kills wins.',
+  gw: 'Two teams, 15 minutes. Destroy the enemy\'s bases and headquarters while protecting your own. Nothing is rebuilt.',
+};
 
 /** The number each upgrade category changes, as shown in the hangar (current → next level). */
 const UPGRADE_STAT: Record<UpgradeCat, (d: AircraftDef) => string> = {
@@ -60,6 +64,7 @@ export class Menu {
   private connecting = false;
   private op = 0;
   private createMode = 'tdm';
+  private createMap = 0;
   private createVis = 'private';
   private createBots = 'on';
   private busyNow = false;
@@ -99,8 +104,25 @@ export class Menu {
     });
 
     seg('quick-mode', this.s.quickMode, (v) => { this.s.quickMode = v as Settings['quickMode']; saveSettings(this.s); });
-    seg('create-mode', this.createMode, (v) => { this.createMode = v; });
-    seg('create-vis', this.createVis, (v) => { this.createVis = v; });
+    seg('create-mode', this.createMode, (v) => { this.createMode = v; $('create-mode-note').textContent = MODE_NOTES[v] ?? ''; });
+    $('create-mode-note').textContent = MODE_NOTES[this.createMode];
+    const maps = $('create-map'), pm = $<HTMLSelectElement>('practice-map');
+    for (const m of MAP_INFO) {
+      const b = maps.appendChild(document.createElement('button'));
+      b.dataset.v = String(m.id);
+      b.className = `m${m.id}`;
+      b.appendChild(document.createElement('i'));
+      b.append(m.name);
+      const o = pm.appendChild(document.createElement('option'));
+      o.value = String(m.id);
+      o.textContent = m.name;
+    }
+    const mapNote = (): void => { $('create-map-note').textContent = `${MAP_INFO[this.createMap].blurb}${this.createVis === 'public' ? ' Public rooms move to another map after each match, by vote.' : ''}`; };
+    seg('create-map', '0', (v) => { this.createMap = validMap(Number(v)); mapNote(); });
+    mapNote();
+    pm.value = String(this.s.practiceMap);
+    pm.addEventListener('change', () => { this.s.practiceMap = validMap(Number(pm.value)); saveSettings(this.s); });
+    seg('create-vis', this.createVis, (v) => { this.createVis = v; mapNote(); });
     seg('create-bots', this.createBots, (v) => { this.createBots = v; });
     seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
     // Steering is offered twice (main menu and settings); both controls show the same choice.
@@ -142,7 +164,7 @@ export class Menu {
     $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') void this.joinCode($<HTMLInputElement>('code').value); });
     $('create-go').addEventListener('click', () => {
       const roomName = $<HTMLInputElement>('room-name').value.trim() || `${this.pilotName()}'s room`;
-      void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public', bots: this.createBots === 'on' });
+      void this.enter('Creating your room…', { t: 'create', mode: this.createMode, name: roomName, pub: this.createVis === 'public', bots: this.createBots === 'on', map: this.createMap });
     });
     $('modal-ok').addEventListener('click', () => {
       if (this.busyNow) { this.op++; if (this.link !== this.playing) { this.cancelled = true; this.link?.close(); this.link = null; } }
@@ -488,7 +510,10 @@ export class Menu {
     const tr = document.createElement('tr');
     const cell = (text: string): void => { tr.appendChild(document.createElement('td')).textContent = text; };
     cell(room.name);
-    cell(MODE_NAMES[room.mode] ?? room.mode);
+    cell(MODE_NAME[room.mode] ?? room.mode);
+    const map = MAP_INFO[validMap(room.map)], td = tr.appendChild(document.createElement('td'));
+    td.appendChild(document.createElement('i')).className = `chip m${map.id}`;
+    td.append(map.name);
     cell(`${room.players} / ${room.max}${room.bots ? ` + ${room.bots} AI` : ''}`);
     const left = Math.ceil(room.timeLeft / 1000);
     cell(room.phase === 'playing' ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left` : room.phase === 'ended' ? 'Results' : 'Waiting');
@@ -506,9 +531,9 @@ export class Menu {
   /** Starts Practice Mode in any aircraft: the range is where locked aircraft can be tried before buying. */
   private practice(aircraft: number): void {
     if (this.game.session) return;
-    const link = new LocalLink(this.pilotName(), aircraft);
+    const link = new LocalLink(this.pilotName(), aircraft, false, this.s.practiceMap);
     this.hide();
-    this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false });
+    this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false, map: this.s.practiceMap });
   }
 
   private owns(a: AircraftDef): boolean { return ownsAircraft(a, profile()?.air); }

@@ -51,6 +51,12 @@ export const SITE_HOLD_MS = 120_000;
 /** A completely destroyed site is rebuilt in one go after this long. */
 export const SITE_RESPAWN_MS = 150_000;
 export const SITE_SCORE = 100;
+/** Ground War: team points for shooting down an aircraft, a longer match, its payouts, and the strength (percent) at which a headquarters loses its protection. */
+export const GW_KILL_POINTS = 3;
+export const GW_MATCH_MS = 15 * 60_000;
+export const COIN_MATCH_GW = 70;
+export const COIN_WIN_GW = 100;
+export const GW_HQ_OPEN_AT = 65;
 export const TARGET_SCORE = 25;
 export const AA_RANGE = 900;
 export const AA_INTERVAL = 0.6;

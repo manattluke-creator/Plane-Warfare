@@ -11,7 +11,8 @@ import { LocalLink, type Link } from './net.ts';
 import { Effects } from './render/effects.ts';
 import { PlaneModel, TEAM_NONE } from './render/models.ts';
 import { TargetsView } from './render/targets.ts';
-import { SKY_HORIZON, SUN_DIR, World } from './render/world.ts';
+import { SUN_DIR, World } from './render/world.ts';
+import { MAP, keepEveryMap, useMap } from '../shared/map.ts';
 import { Session } from './session.ts';
 import { Tutorial } from './tutorial.ts';
 import { PRESETS, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
@@ -28,7 +29,9 @@ export class Game {
   readonly input: Input;
   readonly sfx = new Sfx();
   /** Ground targets; always in the scene, their state is driven by the running session. */
-  readonly targets = new TargetsView();
+  targets = new TargetsView();
+  /** The battle map whose scenery is built. */
+  private mapId = 0;
   fx!: Effects;
   world!: World;
   quality!: QualityPreset;
@@ -41,7 +44,7 @@ export class Game {
   /** Latest measurements, also read by automated tests. */
   readonly perf = { fps: 0, draws: 0, tris: 0, scale: 1, frameMs: 0, worstMs: 0, cpuMs: 0 };
   private detected: QualityLevel;
-  private fog = new Fog(SKY_HORIZON, 1000, 5000);
+  private fog = new Fog(MAP.look.skyHorizon, 1000, 5000);
   private link: Link | null = null;
   private paused = false;
   private showcase: PlaneModel | null = null;
@@ -62,7 +65,8 @@ export class Game {
     const canvas = $('scene') as HTMLCanvasElement;
     this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
     this.detected = detectQuality(this.renderer);
-    this.scene.background = new Color(SKY_HORIZON);
+    keepEveryMap(false); // one match at a time: only its map is kept in memory
+    this.scene.background = new Color(MAP.look.skyHorizon);
     this.scene.fog = this.fog;
     this.scene.add(new HemisphereLight(0xe6f1ff, 0x5b6a4c, 1.9));
     const sun = new DirectionalLight(0xfff1d6, 2.4);
@@ -84,11 +88,10 @@ export class Game {
     const level = s.quality === 'auto' ? this.detected : s.quality;
     if (this.quality?.level !== level) {
       this.quality = PRESETS[level];
-      if (this.world) { this.scene.remove(this.world.group); this.world.dispose(); }
       if (this.fx) { this.scene.remove(this.fx.group); this.fx.dispose(); }
-      this.world = new World(this.quality);
       this.fx = new Effects(this.quality.particles);
-      this.scene.add(this.world.group, this.fx.group);
+      this.scene.add(this.fx.group);
+      this.buildWorld();
       this.fog.near = this.quality.viewDist * 0.3;
       this.fog.far = this.quality.viewDist * 0.92;
       this.camera.far = this.quality.viewDist * 1.05;
@@ -103,6 +106,27 @@ export class Game {
     this.sfx.setVolume(s.volume);
     this.stats.hidden = !s.showFps;
     this.resize();
+  }
+
+  /** Builds the scenery of the current map at the current quality, replacing what was there. */
+  private buildWorld(): void {
+    if (this.world) { this.scene.remove(this.world.group); this.world.dispose(); }
+    this.world = new World(this.quality);
+    this.scene.add(this.world.group);
+    (this.scene.background as Color).set(MAP.look.skyHorizon);
+    this.fog.color.set(MAP.look.skyHorizon);
+  }
+
+  /** Switches to another battle map: its terrain, sites and sky replace the previous map's, which is freed. */
+  setMap(id: number): void {
+    if (useMap(id).id === this.mapId) return;
+    this.mapId = MAP.id;
+    this.buildWorld();
+    this.scene.remove(this.targets.group);
+    this.targets.dispose();
+    this.targets = new TargetsView();
+    this.scene.add(this.targets.group);
+    this.hud.map.reset();
   }
 
   private resize(): void {
@@ -209,6 +233,7 @@ export class Game {
     this.clearStage();
     if (this.showcase) { this.scene.remove(this.showcase.root); this.showcase = null; }
     this.link = link;
+    this.setMap(welcome.map ?? 0);
     this.session = new Session(this, link, welcome);
     this.camera.clearViewOffset();
     this.camera.fov = this.settings.fov;

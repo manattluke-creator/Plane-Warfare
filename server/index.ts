@@ -14,6 +14,7 @@ import {
 import { DAY_MS, addProgress, claimMission, dayOf, missionKind, missionsView, msToReset, rollMissions } from '../src/shared/missions.ts';
 import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
+import { MAP_COUNT, validMap } from '../src/shared/map.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
 import { RANKS, rankIndex, xpFor } from '../src/shared/ranks.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
@@ -564,11 +565,12 @@ function makeCode(): string {
   }
 }
 
-function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPublic): GameRoom | null {
+/** Public rooms change map after every match; a private room stays on the map its host chose. */
+function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPublic, map = 0): GameRoom | null {
   if (rooms.size >= MAX_ROOMS) return null;
   const list = new Map<number, Client>();
   const room = new GameRoom({
-    code: makeCode(), name, mode, isPublic, bots: BOTS && bots,
+    code: makeCode(), name, mode, isPublic, bots: BOTS && bots, map, rotate: isPublic,
     onReward: (pid, coins, why, n) => reward(list.get(pid), coins, why, n),
   }, (pid, msg) => {
     const c = list.get(pid);
@@ -586,7 +588,7 @@ function attach(c: Client, room: GameRoom, pid: number, token: string): void {
   room.setSkins(pid, c.profile?.k ?? null);
   room.setRank(pid, rankIndex(c.profile?.stats.xp ?? 0));
   emptySince.delete(room);
-  send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic });
+  send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic, map: room.map });
 }
 
 /** keepSlot = true parks the player for reconnection instead of removing them. */
@@ -615,13 +617,14 @@ function joinRoom(c: Client, room: GameRoom): void {
 }
 
 function quickPlay(c: Client, want: unknown): void {
-  const mode = want === 'ffa' || want === 'tdm' ? want : null;
+  const mode = want === 'ffa' || want === 'tdm' || want === 'gw' ? want : null;
   let best: GameRoom | null = null;
   for (const r of rooms.values()) {
     if (!r.isPublic || (mode && r.mode !== mode) || r.humanCount(true) >= MAX_PLAYERS) continue;
     if (!best || r.humanCount() > best.humanCount()) best = r;
   }
-  best ??= createRoom(mode ?? 'tdm', `Public ${++publicCount}`, true);
+  // Each new public room opens on the next map in turn, so the maps are all in play across the server.
+  best ??= createRoom(mode ?? 'tdm', `Public ${++publicCount}`, true, true, (publicCount - 1) % MAP_COUNT);
   if (best) joinRoom(c, best);
   else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
 }
@@ -664,7 +667,7 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       quickPlay(c, m.mode);
       break;
     case 'create': {
-      const room = createRoom(m.mode === 'ffa' ? 'ffa' : 'tdm', sanitizeName(m.name, 'Room', 24), m.pub === true, typeof m.bots === 'boolean' ? m.bots : m.pub === true);
+      const room = createRoom(m.mode === 'ffa' ? 'ffa' : m.mode === 'gw' ? 'gw' : 'tdm', sanitizeName(m.name, 'Room', 24), m.pub === true, typeof m.bots === 'boolean' ? m.bots : m.pub === true, validMap(m.map));
       if (room) joinRoom(c, room);
       else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
       break;
@@ -693,6 +696,9 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       break;
     case 'leave':
       leaveRoom(c, false);
+      break;
+    case 'vote':
+      c.room?.vote(c.pid, m.m);
       break;
     case 'aircraft':
       if (AIRCRAFT[Number(m.id)] && allowed(c, m.id) === Number(m.id)) {

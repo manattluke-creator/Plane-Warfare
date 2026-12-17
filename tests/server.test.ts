@@ -14,6 +14,8 @@ import {
   type GameEvent, type InputPacket, type MatchInfo, type ProfileMessage, type RosterRow, type RoomInfo, type ServerMessage, type Snapshot,
 } from '../src/shared/protocol.ts';
 import { MAX_PLAYERS } from '../src/shared/room.ts';
+import { BOT_FILL_GW } from '../src/shared/bots.ts';
+import { MAP_COUNT } from '../src/shared/map.ts';
 import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
 import { upgradeCost } from '../src/shared/aircraft.ts';
 import { createHmac } from 'node:crypto';
@@ -267,6 +269,51 @@ test('quick play fills a room to 12, overflows into a second, balances teams; se
   await sleep(2000);
   console.log(`      12 players: ${((crowd[0].snaps - n0) / 2).toFixed(1)} snapshots/s, ${(((crowd[0].bytes - by0) / 2) * 8 / 1000).toFixed(1)} kbit/s down per client`);
   for (const b of [...crowd, viewer]) b.close();
+});
+
+test('Ground War and map choice over the network: private rooms keep the host\'s map, public rooms list theirs, AI fill the sides, votes are safe', { timeout: 30_000 }, async () => {
+  const host = await new Bot('Host').connect();
+  const w = await host.enter({ t: 'create', name: 'Ice war', mode: 'gw', map: 2, pub: false, bots: true });
+  assert.deepEqual([w.mode, w.map, w.isPublic], ['gw', 2, false]);
+  const guest = await new Bot('Guest').connect();
+  const w2 = await guest.enter({ t: 'join', code: w.code });
+  assert.deepEqual([w2.mode, w2.map], ['gw', 2], 'everyone who joins is told the map by the server');
+  host.fly(() => ({ roll: 0.15, pitch: 0.2, throttle: 0.7 })); guest.fly(() => ({ roll: -0.15, pitch: 0.2, throttle: 0.7 }));
+  await until(() => host.match?.phase === 'playing' && !!host.match.gw, 6000, 'a Ground War under way');
+  assert.equal(host.match!.map, 2);
+  assert.deepEqual(host.match!.gw!.s, [100, 100]);
+  assert.ok(host.match!.endsAt > 14 * 60_000, 'fifteen minutes on the clock');
+  await until(() => host.roster.length === BOT_FILL_GW, 6000, 'AI pilots fill the room to eight');
+  assert.deepEqual([0, 1].map((t) => host.roster.filter((r) => r[2] === t).length), [4, 4]);
+  assert.deepEqual([host.me()![2], guest.me()![2]].sort(), [0, 1], 'the two people are on opposite sides');
+  // A vote outside the results screen, or for nonsense, changes nothing and upsets nothing.
+  for (const m of [1, 99, 'x', null]) host.send({ t: 'vote', m });
+  await sleep(300);
+  assert.equal(host.match!.vote, undefined);
+  assert.ok(!host.closed);
+
+  // A map that does not exist falls back to the original; Team Deathmatch and Free-for-All take a map too.
+  const odd = await new Bot('Odd').connect();
+  assert.equal((await odd.enter({ t: 'create', name: 'Odd', mode: 'ffa', map: 44 })).map, 0);
+  const sand = await new Bot('Sand').connect();
+  const ws = await sand.enter({ t: 'create', name: 'Sand', mode: 'tdm', map: 1, pub: true });
+  assert.deepEqual([ws.mode, ws.map], ['tdm', 1]);
+
+  // Quick Play: Ground War has its own public rooms, and the browser shows every room's map.
+  const q = await new Bot('Quick').connect();
+  const wq = await q.enter({ t: 'quick', mode: 'gw' });
+  assert.deepEqual([wq.mode, wq.isPublic], ['gw', true]);
+  assert.notEqual(wq.code, w.code, 'never into a private room');
+  assert.ok(Number.isInteger(wq.map) && wq.map! >= 0 && wq.map! < MAP_COUNT);
+  const q2 = await new Bot('Quick 2').connect();
+  assert.equal((await q2.enter({ t: 'quick', mode: 'gw' })).code, wq.code, 'the next Ground War pilot joins the same room');
+  const list = await q.ask({ t: 'list' }, 'rooms');
+  assert.ok(list.t === 'rooms');
+  const mine = list.rooms.find((r: RoomInfo) => r.code === wq.code)!, sandRoom = list.rooms.find((r: RoomInfo) => r.code === ws.code)!;
+  assert.deepEqual([mine.mode, mine.map, mine.max], ['gw', wq.map, MAX_PLAYERS]);
+  assert.deepEqual([sandRoom.mode, sandRoom.map], ['tdm', 1]);
+  assert.ok(!list.rooms.some((r: RoomInfo) => r.code === w.code), 'private rooms stay out of the browser');
+  for (const b of [host, guest, odd, sand, q, q2]) b.close();
 });
 
 test('a dropped connection can resume its slot and score with the reconnect token', async () => {

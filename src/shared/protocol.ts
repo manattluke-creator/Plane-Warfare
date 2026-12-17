@@ -7,7 +7,10 @@ import { clamp } from './math.ts';
 
 export const PROTOCOL_VERSION = 8;
 
-export type GameMode = 'ffa' | 'tdm' | 'practice';
+export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice';
+/** Team Deathmatch and Ground War are fought between two sides. */
+export const isTeamMode = (m: string | undefined): boolean => m === 'tdm' || m === 'gw';
+export const MODE_NAME: Record<GameMode, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', gw: 'Ground War', practice: 'Practice' };
 export type Phase = 'warmup' | 'playing' | 'ended';
 export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
 export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death';
@@ -44,14 +47,22 @@ export interface RoomInfo {
   code: string; name: string; mode: GameMode; players: number; max: number; phase: Phase; timeLeft: number; isPublic: boolean;
   /** AI pilots currently filling the room. */
   bots?: number;
+  /** Which battle map (index into MAP_INFO). */
+  map?: number;
 }
 export interface MatchInfo {
   code: string; name: string; isPublic: boolean; mode: GameMode; phase: Phase;
   /** Room clock time (ms) at which the current phase ends. */
   endsAt: number;
   scoreLimit: number; teamScores: [number, number];
-  /** Winning team (TDM) or player id (FFA); -1 for none/draw. */
+  /** Winning team (team modes) or player id (FFA); -1 for none/draw. */
   winner: number;
+  /** Which battle map the room is on (index into MAP_INFO). */
+  map?: number;
+  /** On the results screen of a room that changes map: votes so far for each map, by map index. */
+  vote?: number[];
+  /** Ground War: each side's remaining military strength in percent, and whether its headquarters can be attacked yet. */
+  gw?: { s: [number, number]; open: [boolean, boolean] };
 }
 /** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin, rank] */
 export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number, number];
@@ -121,7 +132,7 @@ export interface ProfileMessage {
 
 export type ServerMessage =
   | { t: 'hello'; v: number }
-  | { t: 'welcome'; id: number; token: string; code: string; name: string; mode: GameMode; isPublic: boolean }
+  | { t: 'welcome'; id: number; token: string; code: string; name: string; mode: GameMode; isPublic: boolean; map?: number }
   | { t: 'rooms'; rooms: RoomInfo[] }
   | { t: 'roster'; p: RosterRow[] }
   | ({ t: 'match' } & MatchInfo)

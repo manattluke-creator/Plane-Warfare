@@ -1,5 +1,6 @@
 import type { WebGLRenderer } from 'three';
 import { AIRCRAFT } from '../shared/aircraft.ts';
+import { validMap } from '../shared/map.ts';
 
 export type Quality = 'auto' | 'low' | 'medium' | 'high';
 export type QualityLevel = Exclude<Quality, 'auto'>;
@@ -68,13 +69,15 @@ export interface Settings {
   showFps: boolean;
   /** Index into CAMERAS. */
   camera: number;
-  quickMode: 'any' | 'tdm' | 'ffa';
+  quickMode: 'any' | 'tdm' | 'ffa' | 'gw';
+  /** The battle map Practice Mode is flown over (index into MAP_INFO). */
+  practiceMap: number;
 }
 
 const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
   v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), autoLevel: true, sensitivity: 1, invertY: false,
-  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any',
+  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0,
 };
 
 export function loadSettings(): Settings {
@@ -84,6 +87,7 @@ export function loadSettings(): Settings {
   // Version 2 introduced keyboard flight as the standard control scheme.
   if (saved.v !== 2) { s.v = 2; s.control = 'keyboard'; }
   if (!AIRCRAFT[s.aircraft]) s.aircraft = 0;
+  s.practiceMap = validMap(s.practiceMap);
   if (!(s.camera >= 0 && s.camera < CAMERAS.length)) s.camera = 0;
   if (!s.name) s.name = `Pilot ${Math.floor(100 + Math.random() * 900)}`;
   return s;

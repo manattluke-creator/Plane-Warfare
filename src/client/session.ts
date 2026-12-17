@@ -8,11 +8,11 @@ import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
-import { AIRFIELDS, GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import { RANKS } from '../shared/ranks.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_FIRING, PF_PROTECTED, RF_DRONE,
+  MODE_NAME, isTeamMode, BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_FIRING, PF_PROTECTED, RF_DRONE,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
@@ -104,6 +104,8 @@ export class Session {
   // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
   private supplyWas = 0; private supplyNear = -1; private supplyDist = 0;
   private adopt = false;
+  /** The map this pilot voted for on the results screen, or -1. */
+  private voted = -1;
   // Spectating while waiting to respawn: who is being watched, who shot us down, and the smoothed camera.
   private specId = -1; private killerId = -1; private specCam = new Vector3(); private specQ = new Quaternion(); private specFresh = true;
 
@@ -116,6 +118,8 @@ export class Session {
     this.myAircraft = game.settings.aircraft;
     this.def = aircraftDef(this.myAircraft);
     game.targets.reset();
+    game.targets.setSides(welcome.mode === 'gw');
+    game.hud.onVote = (map) => { this.voted = map; this.link.sendJson({ t: 'vote', m: map }); };
     link.onMessage = (m) => this.onMessage(m);
     link.onStatus = (s, why) => {
       if (s === 'reconnecting') game.hud.center('CONNECTION LOST', 'Reconnecting…', 0);
@@ -178,6 +182,8 @@ export class Session {
     this.link.leave();
     for (const v of this.planes.values()) this.game.scene.remove(v.model.root);
     for (const m of this.missiles.values()) this.game.scene.remove(m.mesh);
+    this.game.hud.votePanel(null, -1);
+    this.game.hud.onVote = null;
     this.game.hud.show(false);
     this.game.sfx.setEngine(false, 0, 0);
   }
@@ -201,7 +207,10 @@ export class Session {
         break;
       case 'match':
         if (m.phase !== 'playing') this.streak = 0;
+        if (m.phase !== 'ended') this.voted = -1;
         this.match = m;
+        if (m.map !== undefined && m.map !== MAP.id) this.changeMap(m.map);
+        this.game.targets.setSides(m.mode === 'gw');
         this.rosterDirty = true;
         break;
       case 'ev':
@@ -220,6 +229,23 @@ export class Session {
         break;
     }
   }
+
+  /** The room has moved to another battle map: load it and forget everything that belonged to the old one. */
+  private changeMap(map: number): void {
+    const g = this.game;
+    g.setMap(map);
+    g.targets.setSides(this.match?.mode === 'gw');
+    this.targetHp = GROUND_TARGETS.map(() => 100);
+    this.siteAlive = SITES.map((s) => s.targets.length);
+    this.near = []; this.nearT = 0; this.nearSite = null; this.farSites = [];
+    this.targetSel = -1; this.supplyNear = -1; this.impactOk = false;
+    for (const [, v] of this.missiles) g.scene.remove(v.mesh);
+    this.missiles.clear();
+    g.hud.center(MAP.name.toUpperCase(), 'New battlefield', 2600);
+  }
+
+  /** Who holds a site or one of its structures: a side in Ground War, the home bases in Team Deathmatch. */
+  private holder(s: { team: number; side: number }): number { return this.match?.mode === 'gw' ? s.side : s.team; }
 
   private accentFor(id: number): number {
     const team = this.roster.get(id)?.[2] ?? -1;
@@ -316,7 +342,7 @@ export class Session {
   private isFriend(id: number): boolean {
     if (id === this.myId) return true;
     const mine = this.roster.get(this.myId)?.[2] ?? -1;
-    return mine >= 0 && this.match?.mode === 'tdm' && this.roster.get(id)?.[2] === mine;
+    return mine >= 0 && isTeamMode(this.match?.mode) && this.roster.get(id)?.[2] === mine;
   }
 
   private onEvents(list: GameEvent[]): void {
@@ -370,7 +396,7 @@ export class Session {
         case 'start':
           this.streak = 0;
           this.earned = 0;
-          hud.center('MATCH START', this.match?.mode === 'tdm' ? 'Team Deathmatch' : 'Free-for-All', 2500);
+          hud.center('MATCH START', this.match?.mode === 'gw' ? `Ground War · ${MAP.name} · destroy the enemy's bases` : `${MODE_NAME[this.match?.mode ?? 'ffa']} · ${MAP.name}`, this.match?.mode === 'gw' ? 4200 : 2500);
           break;
         case 'bomb':
           g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz));
@@ -623,12 +649,12 @@ export class Session {
 
   private friendlySite(s: Site): boolean {
     const mine = this.roster.get(this.myId)?.[2] ?? -1;
-    return this.match?.mode === 'tdm' && s.team >= 0 && s.team === mine;
+    return isTeamMode(this.match?.mode) && this.holder(s) >= 0 && this.holder(s) === mine;
   }
 
   private friendlyTarget(t: GroundTarget): boolean {
     const mine = this.roster.get(this.myId)?.[2] ?? -1;
-    return this.match?.mode === 'tdm' && t.team >= 0 && t.team === mine;
+    return isTeamMode(this.match?.mode) && this.holder(t) >= 0 && this.holder(t) === mine;
   }
 
   /** T: step through the enemy aircraft in view, nearest the nose first. */
@@ -859,7 +885,7 @@ export class Session {
       // Only the few nearest are named, so the sky does not fill with labels; the radar shows the rest.
       for (const s of this.farSites) {
         const d = Math.hypot(s.x - this.pos.x, s.z - this.pos.z);
-        if (d > 1500 + s.r) hud.siteMarker(vb.set(s.x, s.y + 40, s.z), s.name, this.siteAlive[s.id] / s.targets.length, d, this.friendlySite(s));
+        if (d > 1500 + s.r) hud.siteMarker(vb.set(s.x, s.y + 40, s.z), s.name, this.siteAlive[s.id] / s.targets.length, d, this.friendlySite(s), this.siteNote(s));
       }
       let labels = 0;
       for (const t of this.near) {
@@ -888,7 +914,7 @@ export class Session {
         this.targetLine = `TARGET  ${this.name(shown.id)} · ${shown.model.def.name} · ${range(d)} · HP ${Math.round(shown.hp * 100)}%  —  ${state}`;
       } else if (this.nearSite) {
         const s = this.nearSite, left = this.siteAlive[s.id], d = Math.max(0, Math.hypot(s.x - this.pos.x, s.z - this.pos.z) - s.r);
-        this.targetLine = `${s.name.toUpperCase()}  ${left}/${s.targets.length} targets · ${Math.round((100 * left) / s.targets.length)}% standing · ${range(d)}`
+        this.targetLine = `${s.name.toUpperCase()}${this.match?.mode === 'gw' ? ` (${this.siteNote(s) || SITE_LABEL[s.kind]})` : ''}  ${left}/${s.targets.length} targets · ${Math.round((100 * left) / s.targets.length)}% standing · ${range(d)}`
           + (left === 0 ? ' · DESTROYED' : practice ? '' : ` · bonus ${s.bonus} coins`);
       }
 
@@ -901,10 +927,10 @@ export class Session {
       hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2);
       if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
       if (g.settings.minimap) {
-        const map = hud.map, zoom = g.settings.mapZoom, me = this.roster.get(this.myId)?.[2] ?? -1, teams = this.match?.mode === 'tdm';
-        map.begin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z), zoom, teams ? me : -1);
+        const map = hud.map, zoom = g.settings.mapZoom, me = this.roster.get(this.myId)?.[2] ?? -1, teams = isTeamMode(this.match?.mode);
+        map.begin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z), zoom, teams ? me : -1, this.match?.mode === 'gw');
         for (const s of SITES) {
-          map.site(s.x - this.pos.x, s.z - this.pos.z, s.kind, this.friendlySite(s) ? 'friend' : teams && s.team >= 0 ? 'enemy' : 'neutral', this.siteAlive[s.id] > 0);
+          map.site(s.x - this.pos.x, s.z - this.pos.z, s.kind, this.friendlySite(s) ? 'friend' : teams && this.holder(s) >= 0 ? 'enemy' : 'neutral', this.siteAlive[s.id] > 0);
         }
         if (zoom === 0) for (const t of this.near) map.ground(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
         if (this.wantsSupply() > 0) { const mask = this.supplyMask(); AIRFIELDS.forEach((a, i) => { if (mask & (1 << i)) map.supply(a.x - this.pos.x, a.z - this.pos.z); }); }
@@ -948,12 +974,32 @@ export class Session {
     return { line: '', frac: -1, on: false };
   }
 
+  /** Ground War: what a pilot needs to know about a site at a glance. */
+  private siteNote(s: Site): string {
+    const gw = this.match?.gw;
+    if (!gw || this.siteAlive[s.id] === 0) return '';
+    const hq = s.kind === 'hq' || (s.kind === 'airbase' && !SITES.some((o) => o.side === s.side && o.kind === 'hq'));
+    if (!hq) return SITE_LABEL[s.kind];
+    return gw.open[s.side] ? 'HQ EXPOSED' : 'HQ · SHIELDED';
+  }
+
+  /** The results-screen vote for the next map: three other maps, by click or by number key. */
+  private updateVote(serverNow: number): void {
+    const m = this.match, hud = this.game.hud, inp = this.game.input;
+    if (!m || m.phase !== 'ended' || !m.vote) { hud.votePanel(null, -1); return; }
+    const here = m.map ?? 0, maps = MAP_INFO.filter((i) => i.id !== here).map((i) => ({ id: i.id, name: i.name, votes: m.vote![i.id] ?? 0 }));
+    maps.forEach((mp, i) => {
+      if (inp.hit(`Digit${i + 1}`) || inp.hit(`Numpad${i + 1}`)) { this.voted = mp.id; this.link.sendJson({ t: 'vote', m: mp.id }); }
+    });
+    hud.votePanel(maps, this.voted, Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000)));
+  }
+
   private resultTitle(): string {
     const m = this.match;
     if (!m || m.winner < 0) return 'DRAW';
-    if (m.mode === 'tdm') {
+    if (isTeamMode(m.mode)) {
       const won = this.roster.get(this.myId)?.[2] === m.winner;
-      return `${m.winner === 0 ? 'RED' : 'BLUE'} TEAM WINS · ${won ? 'VICTORY' : 'DEFEAT'}`;
+      return `${m.winner === 0 ? 'RED' : 'BLUE'} TEAM WINS${m.gw ? ' THE GROUND WAR' : ''} · ${won ? 'VICTORY' : 'DEFEAT'}`;
     }
     return m.winner === this.myId ? 'VICTORY' : `${this.name(m.winner).toUpperCase()} WINS`;
   }
@@ -1003,6 +1049,7 @@ export class Session {
     let scoreLine = '', timer = '', note = '';
     if (m) {
       if (m.mode === 'tdm') scoreLine = `RED ${m.teamScores[0]}  :  ${m.teamScores[1]} BLUE   ·   first to ${m.scoreLimit}`;
+      else if (m.mode === 'gw') scoreLine = `GROUND WAR   ·   RED ${m.teamScores[0]}  :  ${m.teamScores[1]} BLUE`;
       else if (m.mode === 'ffa') {
         const top = this.rows.reduce<RosterRow | null>((a, r) => (!a || r[4] > a[4] ? r : a), null);
         scoreLine = `KILLS ${me?.[4] ?? 0} / ${m.scoreLimit}` + (top && top[0] !== this.myId ? `   ·   Leader: ${top[1]} ${top[4]}` : '');
@@ -1022,7 +1069,7 @@ export class Session {
       respawnIn: this.alive || m?.phase === 'ended' ? 0 : (this.respawnAt - performance.now()) / 1000,
       missileWarn, damage: hurt, stall: this.alive && speed < def.minSpeed * 1.15 && !this.onWheels(),
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
-      scoreLine, timer, note,
+      scoreLine, timer, note, gw: m?.gw ? { s: m.gw.s, open: m.gw.open, mine: me?.[2] ?? -1 } : null,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
       flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(g.settings.keys.flare),
       boost: def.boost ? this.own?.boost ?? 0 : -1, boostCd: this.own?.boostCd ?? 0, boostKey: keyName(g.settings.keys.boost),
@@ -1043,6 +1090,7 @@ export class Session {
       this.boardShown = show;
       this.rosterDirty = false;
     }
+    this.updateVote(serverNow);
     g.sfx.setEngine(this.alive, this.pred.throttle, speed);
   }
 }

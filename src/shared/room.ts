@@ -6,7 +6,7 @@ import { Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
-  AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, spawnPoints, terrainHeight,
+  AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_COUNT, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, spawnPoints, terrainHeight, useMap, validMap,
   type GroundTarget, type SpawnPoint,
 } from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
@@ -19,7 +19,7 @@ import {
 } from './protocol.ts';
 import * as W from './weapons.ts';
 import * as S from './supply.ts';
-import { BOT_FILL, BOT_NAMES, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
+import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_HUNT, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
 import { SKINS, equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
@@ -30,7 +30,7 @@ export const SNAP_EVERY = 2;
 export const MAX_PLAYERS = 12;
 export const MATCH_MS = 8 * 60_000;
 export const RESULTS_MS = 12_000;
-export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, practice: 0 };
+export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, gw: 0, practice: 0 };
 /** A dropped player keeps their slot and score this long so they can reconnect. */
 export const RECONNECT_MS = 30_000;
 
@@ -45,6 +45,10 @@ export interface RoomOptions {
   calm?: boolean;
   /** Top the room up with AI pilots while few people are in it. */
   bots?: boolean;
+  /** Which battle map (index into MAP_INFO); the original map when omitted. */
+  map?: number;
+  /** Move to another map after every match, by the players' vote (public rooms). */
+  rotate?: boolean;
   /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
   /** `n` is 1 for a full kill on a real pilot, and the run length for a streak. */
   onReward?: (playerId: number, coins: number, why: RewardReason, n?: number) => void;
@@ -119,10 +123,18 @@ export class GameRoom {
   private missileId = 0; private bombId = 0; private flareId = 0;
   private flares: Flare[] = [];
   private bombs: Bomb[] = [];
-  private targets: TargetState[] = GROUND_TARGETS.map((g) => ({ hp: TARGET_KINDS[g.type].hp, alive: true, respawnAt: 0, cd: 0 }));
+  private targets: TargetState[] = [];
   private targetHits = new Set<number>();
   /** Per military site: targets still standing, gun cooldown, and who has destroyed how many since it was last whole. */
-  private sites = SITES.map((s) => ({ alive: s.targets.length, cd: 0, contrib: new Map<number, number>() }));
+  private sites: { alive: number; cd: number; contrib: Map<number, number> }[] = [];
+  /** The battle map this room is on; a rotating room moves on after each match. */
+  map: number;
+  readonly rotate: boolean;
+  /** Results-screen votes for the next map, by player id. */
+  private votes = new Map<number, number>();
+  /** Ground War: the site each side must keep standing, and the value of everything each side holds. */
+  private hq: [number, number] = [-1, -1];
+  private worth: [number, number] = [1, 1];
   private aim = new Vector3();
   private startedAt = 0;
   private onReward: RoomOptions['onReward'];
@@ -137,6 +149,9 @@ export class GameRoom {
     this.code = opts.code; this.name = opts.name; this.mode = opts.mode; this.isPublic = opts.isPublic;
     this.send = send;
     this.onReward = opts.onReward;
+    this.map = validMap(opts.map);
+    this.rotate = opts.rotate === true && opts.mode !== 'practice';
+    this.loadMap();
     this.bots = opts.bots === true && opts.mode !== 'practice';
     this.rng = mulberry32(hashString(opts.code) || 1);
     this.calm = opts.calm === true && opts.mode === 'practice';
@@ -144,6 +159,117 @@ export class GameRoom {
       this.phase = 'playing';
       for (let i = 0; i < (opts.drones ?? 5); i++) this.addPlayer(`Drone ${i + 1}`, i % AIRCRAFT.length, true);
     }
+  }
+
+  /** Two sides (Team Deathmatch and Ground War) rather than everyone for themselves. */
+  get teams(): boolean { return this.mode === 'tdm' || this.mode === 'gw'; }
+
+  /** Makes this room's map the current one and sets up its targets afresh. */
+  private loadMap(): void {
+    useMap(this.map);
+    this.targets = GROUND_TARGETS.map((g) => ({ hp: TARGET_KINDS[g.type].hp, alive: true, respawnAt: 0, cd: 0 }));
+    this.sites = SITES.map((s) => ({ alive: s.targets.length, cd: 0, contrib: new Map<number, number>() }));
+    this.targetHits.clear();
+    for (const side of [0, 1]) {
+      const own = SITES.filter((s) => s.side === side);
+      this.hq[side] = (own.find((s) => s.kind === 'hq') ?? own.find((s) => s.kind === 'airbase'))?.id ?? -1;
+      this.worth[side] = own.reduce((n, s) => n + SITE_VALUE[s.kind], 0) || 1;
+    }
+  }
+
+  // ---- maps and Ground War ------------------------------------------------------------------
+
+  /** Who owns a site or target in this mode: a side in Ground War, the home bases in Team Deathmatch. */
+  private owner(g: { team: number; side: number }): number { return this.mode === 'gw' ? g.side : g.team; }
+
+  /** A side's remaining military strength, 0 to 100: every site counts for its value, in proportion to what still stands. */
+  strength(side: number): number {
+    let v = 0;
+    for (const s of SITES) if (s.side === side) v += (SITE_VALUE[s.kind] * this.sites[s.id].alive) / Math.max(1, s.targets.length);
+    return Math.round((100 * v) / this.worth[side]);
+  }
+
+  /** A headquarters cannot be touched until the rest of its side has been worn down. */
+  hqOpen(side: number): boolean { return this.strength(side) <= W.GW_HQ_OPEN_AT; }
+
+  /** One vote for the next map, on the results screen of a rotating room. Voting for the map just played is not possible. */
+  vote(id: number, map: unknown): void {
+    const p = this.players.get(id);
+    if (!p || p.drone || !this.rotate || this.phase !== 'ended' || !Number.isInteger(map) || validMap(map) !== map || map === this.map) return;
+    this.votes.set(id, map as number);
+    this.matchDirty = true;
+  }
+
+  private tally(): number[] {
+    const n = Array.from({ length: MAP_COUNT }, () => 0);
+    for (const [pid, m] of this.votes) if (this.players.get(pid)?.connected) n[m]++;
+    return n;
+  }
+
+  /** The map with the most votes; ties and no votes go to whichever comes next in the rotation. Never the same map twice running. */
+  private nextMap(): number {
+    const n = this.tally();
+    let best = (this.map + 1) % MAP_COUNT;
+    for (let k = 1; k < MAP_COUNT; k++) { const m = (this.map + k) % MAP_COUNT; if (n[m] > n[best]) best = m; }
+    return best;
+  }
+
+  /**
+   * The enemy site an attacking side should be working on: the headquarters as soon as it can be
+   * hit, otherwise the most valuable site still standing, finishing what has been started first.
+   */
+  private objective(team: number): number {
+    if (this.mode !== 'gw' || team < 0) return -1;
+    const foe = 1 - team;
+    if (this.hqOpen(foe) && this.hq[foe] >= 0 && this.sites[this.hq[foe]].alive > 0) return this.hq[foe];
+    let best = -1, bestScore = -1;
+    for (const s of SITES) {
+      const left = this.sites[s.id].alive;
+      if (s.side !== foe || left === 0 || s.id === this.hq[foe]) continue;
+      const score = SITE_VALUE[s.kind] * (left < s.targets.length ? 2 : 1) - Math.abs(s.x) / 2000;
+      if (score > bestScore) { bestScore = score; best = s.id; }
+    }
+    return best;
+  }
+
+  /** The site a defending side should cover: the one with an enemy closest to it, else its headquarters. */
+  private guardPost(team: number): number {
+    if (this.mode !== 'gw' || team < 0) return -1;
+    let best = this.hq[team], bd = 2600;
+    for (const s of SITES) {
+      if (s.side !== team || this.sites[s.id].alive === 0) continue;
+      for (const o of this.players.values()) {
+        if (!o.alive || o.team === team) continue;
+        const d = Math.hypot(o.state.pos.x - s.x, o.state.pos.z - s.z);
+        if (d < bd) { bd = d; best = s.id; }
+      }
+    }
+    return best;
+  }
+
+  /** Gives an AI pilot its Ground War orders: strike aircraft attack sites, and the fighters split between defence and hunting. */
+  private assignRole(p: Player): void {
+    if (!p.bot) return;
+    if (this.mode !== 'gw') { p.bot.role = 0; return; }
+    const cls = aircraftDef(p.aircraft).cls;
+    if (cls === 'bomber' || cls === 'attack') { p.bot.role = ROLE_STRIKE; p.bot.bomber = true; return; }
+    let defend = 0, hunt = 0;
+    for (const o of this.players.values()) if (o !== p && o.bot && o.team === p.team) { if (o.bot.role === ROLE_DEFEND) defend++; else if (o.bot.role === ROLE_HUNT) hunt++; }
+    p.bot.role = defend <= hunt ? ROLE_DEFEND : ROLE_HUNT;
+    p.bot.bomber = false;
+  }
+
+  private changeMap(map: number): void {
+    this.votes.clear();
+    if (map === this.map) return;
+    this.map = map;
+    this.loadMap();
+    this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0; this.flares.length = 0;
+    for (const p of this.players.values()) {
+      p.alive = false; p.respawnAt = this.time + 1500; p.needTargets = true;
+      if (p.bot) { p.bot = newBot(this.rng); this.assignRole(p); }
+    }
+    this.rosterDirty = this.matchDirty = true;
   }
 
   // ---- membership -------------------------------------------------------------------------
@@ -155,13 +281,14 @@ export class GameRoom {
   }
 
   addPlayer(name: string, aircraft: number, drone = false): Player | null {
+    useMap(this.map);
     if (!drone && this.humanCount(true) >= MAX_PLAYERS) return null;
     let id = 0;
     while (this.players.has(id)) id++;
     if (id >= NO_TARGET) return null;
     const p = new Player(id, name, drone);
     p.aircraft = p.nextAircraft = aircraftDef(aircraft).id;
-    p.team = this.mode === 'tdm' ? this.smallerTeam() : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
+    p.team = this.teams ? this.smallerTeam() : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
     p.respawnAt = this.time + (drone ? 800 + id * 500 : 300);
     this.players.set(id, p);
     this.rosterDirty = this.matchDirty = true;
@@ -181,6 +308,7 @@ export class GameRoom {
   }
 
   reconnect(id: number): Player | null {
+    useMap(this.map);
     const p = this.players.get(id);
     if (!p || p.connected) return null;
     p.connected = true; p.starve = 0; p.needTargets = true;
@@ -302,14 +430,16 @@ export class GameRoom {
     return {
       code: this.code, name: this.name, mode: this.mode, players: this.humanCount(), max: MAX_PLAYERS,
       phase: this.phase, timeLeft: this.phase === 'playing' ? Math.max(0, this.endsAt - this.time) : 0, isPublic: this.isPublic,
-      bots: this.botCount(),
+      bots: this.botCount(), map: this.map,
     };
   }
 
   private matchInfo(): MatchInfo {
     return {
       code: this.code, name: this.name, isPublic: this.isPublic, mode: this.mode, phase: this.phase, endsAt: this.endsAt,
-      scoreLimit: SCORE_LIMIT[this.mode], teamScores: this.teamScores, winner: this.winner,
+      scoreLimit: SCORE_LIMIT[this.mode], teamScores: this.teamScores, winner: this.winner, map: this.map,
+      vote: this.rotate && this.phase === 'ended' ? this.tally() : undefined,
+      gw: this.mode === 'gw' ? { s: [this.strength(0), this.strength(1)], open: [this.hqOpen(0), this.hqOpen(1)] } : undefined,
     };
   }
 
@@ -352,6 +482,8 @@ export class GameRoom {
       isEnemy: (a, b) => this.isEnemy(a, b),
       canBomb: (p, i) => this.targets[i].alive && this.canHitTarget(p.team, GROUND_TARGETS[i]),
       canSupply: (p, a) => S.fieldOpen(this.mode, p.team, a),
+      objective: (p) => this.objective(p.team),
+      guard: (p) => this.guardPost(p.team),
     });
     w.time = this.time;
     return w;
@@ -365,8 +497,8 @@ export class GameRoom {
    */
   private syncBots(): void {
     const people = this.humanCount(true);
-    let want = this.bots && this.humanCount() > 0 ? Math.max(0, Math.min(BOT_FILL, MAX_PLAYERS) - people) : 0;
-    if (this.bots && this.mode === 'tdm' && this.humanCount() > 0) {
+    let want = this.bots && this.humanCount() > 0 ? Math.max(0, Math.min(this.mode === 'gw' ? BOT_FILL_GW : BOT_FILL, MAX_PLAYERS) - people) : 0;
+    if (this.bots && this.teams && this.humanCount() > 0) {
       // People cannot be moved between sides, so when one side is two or more short (others left,
       // or a group joined together) AI pilots make up the difference even in a busy room.
       const [a, b] = this.teamPeople(), short = Math.abs(a - b);
@@ -376,7 +508,7 @@ export class GameRoom {
     const size = (team: number): number => { let n = 0; for (const p of this.players.values()) if (p.team === team && (p.bot || p.connected)) n++; return n; };
     // Too many: the next to go is on the larger side, and preferably not in the middle of a fight.
     while (bots.length > want) {
-      const big = this.mode === 'tdm' ? (size(0) >= size(1) ? 0 : 1) : -1;
+      const big = this.teams ? (size(0) >= size(1) ? 0 : 1) : -1;
       bots.sort((a, b) => Number(b.team === big) - Number(a.team === big) || Number(a.alive) - Number(b.alive) || a.score - b.score);
       const gone = bots.shift()!;
       this.removePlayer(gone.id);
@@ -384,22 +516,29 @@ export class GameRoom {
     while (bots.length < want) {
       const used = new Set(bots.map((b) => b.name));
       const name = `Bot ${BOT_NAMES.find((n) => !used.has(`Bot ${n}`)) ?? ++this.botSeq}`;
-      const p = this.addPlayer(name, botAircraft(this.rng()), true);
+      const p = this.addPlayer(name, botAircraft(this.rng(), this.mode), true);
       if (!p) break;
       p.bot = newBot(this.rng);
-      if (this.mode === 'tdm') p.team = size(0) - Number(p.team === 0) <= size(1) - Number(p.team === 1) ? 0 : 1;
+      if (this.teams) p.team = size(0) - Number(p.team === 0) <= size(1) - Number(p.team === 1) ? 0 : 1;
+      if (this.mode === 'gw') {
+        // Each side's AI alternate between strike aircraft and escorts, so both always have something to bomb with.
+        const mates = bots.filter((o) => o.team === p.team), strikes = mates.filter((o) => o.bot?.role === ROLE_STRIKE).length;
+        p.aircraft = p.nextAircraft = botAircraft(this.rng(), 'gw', strikes * 2 <= mates.length);
+      }
       // A little variety on the flight line: some AI wear a paint scheme (cosmetic only).
       if (this.rng() < 0.5) { const sk = 1 + Math.floor(this.rng() * (SKINS.length - 1)); p.skins = { [aircraftDef(p.aircraft).key]: [1 | (1 << sk), sk] }; }
+      this.assignRole(p);
       p.respawnAt = this.time + 600 + bots.length * 700;
       bots.push(p);
     }
-    if (this.mode === 'tdm') {
+    if (this.teams) {
       for (let guard = 0; guard < 4; guard++) {
         const a = size(0), b = size(1);
         if (Math.abs(a - b) < 2) break;
         const big = a > b ? 0 : 1, mover = bots.filter((p) => p.team === big).sort((x, y) => Number(x.alive) - Number(y.alive))[0];
         if (!mover) break;
         mover.team = 1 - big;
+        this.assignRole(mover);
         if (mover.alive) { mover.alive = false; mover.respawnAt = this.time + 800; }
         this.rosterDirty = true;
       }
@@ -413,6 +552,7 @@ export class GameRoom {
   // ---- simulation -------------------------------------------------------------------------
 
   tick(): void {
+    useMap(this.map);
     this.tickN++;
     this.time += TICK_MS;
     for (const p of this.players.values()) {
@@ -822,6 +962,7 @@ export class GameRoom {
 
   /** In Team Deathmatch a team cannot attack its own base. */
   private canHitTarget(team: number, g: GroundTarget): boolean {
+    if (this.mode === 'gw') return g.side !== team && (g.site !== this.hq[g.side] || this.hqOpen(g.side));
     return this.mode !== 'tdm' || g.team < 0 || g.team !== team;
   }
 
@@ -846,7 +987,9 @@ export class GameRoom {
     if (!st.alive || this.phase === 'ended') return;
     st.hp -= dmg;
     if (st.hp > 0) { this.targetHits.add(i); return; }
-    st.hp = 0; st.alive = false; st.respawnAt = this.time + W.TARGET_RESPAWN_MS;
+    const gw = this.mode === 'gw';
+    // Nothing is rebuilt during a Ground War: what is destroyed stays destroyed until the match is over.
+    st.hp = 0; st.alive = false; st.respawnAt = gw ? Infinity : this.time + W.TARGET_RESPAWN_MS;
     this.targetHits.delete(i);
     this.events.push({ k: 'tdead', id: i, by: from, w });
     this.events.push({ k: 'boom', x: g.x, y: g.y + 4, z: g.z, s: 1.3 });
@@ -855,6 +998,10 @@ export class GameRoom {
     // A site under attack stays down: each new loss holds back the rebuilding of its other wrecks.
     for (const id of site.targets) { const o = this.targets[id]; if (!o.alive) o.respawnAt = Math.max(o.respawnAt, this.time + W.SITE_HOLD_MS); }
     const p = this.players.get(from);
+    if (gw) {
+      this.matchDirty = true;
+      if (p && p.team >= 0) this.teamScores[p.team] += Math.max(1, Math.round(kind.coins / 15));
+    }
     if (p) {
       p.score += W.TARGET_SCORE;
       this.rosterDirty = true;
@@ -877,8 +1024,9 @@ export class GameRoom {
     }
     if (ss.alive > 0) return;
     // The whole complex is gone: everyone who destroyed part of it shares the bonus, and it is rebuilt in one go.
-    for (const id of site.targets) this.targets[id].respawnAt = this.time + W.SITE_RESPAWN_MS;
+    if (!gw) for (const id of site.targets) this.targets[id].respawnAt = this.time + W.SITE_RESPAWN_MS;
     this.events.push({ k: 'site', id: site.id, by: from });
+    if (gw && p && p.team >= 0) this.teamScores[p.team] += SITE_VALUE[site.kind];
     let total = 0;
     for (const n of ss.contrib.values()) total += n;
     for (const [pid, n] of ss.contrib) {
@@ -888,6 +1036,8 @@ export class GameRoom {
       if (this.pays(pl)) this.reward(pl, Math.round((site.bonus * n) / total), 'complex');
     }
     ss.contrib.clear();
+    // The headquarters has fallen: the war is over.
+    if (gw && this.phase === 'playing' && site.id === this.hq[site.side]) this.endMatch(1 - site.side);
   }
 
   private updateBombs(): void {
@@ -931,10 +1081,10 @@ export class GameRoom {
       const ss = this.sites[site.id];
       if (site.aa.length === 0 || (ss.cd -= DT) > 0) continue;
       ss.cd = W.AA_INTERVAL;
-      const field = S.SITE_FIELD[site.id];
+      const field = MAP.siteField[site.id], holder = this.owner(site);
       let near: Player | null = null, nd = W.AA_RANGE;
       for (const p of this.players.values()) {
-        if (!p.alive || this.time < p.protectUntil || (site.team >= 0 && p.team === site.team)) continue;
+        if (!p.alive || this.time < p.protectUntil || (holder >= 0 && p.team === holder)) continue;
         // A field that would service this pilot fires only if the pilot has just been using weapons.
         if (field >= 0 && this.time - p.shotAt > S.SUPPLY_TRUCE_MS && S.fieldOpen(this.mode, p.team, AIRFIELDS[field])) continue;
         const c = p.state.pos, reach = W.AA_RANGE + site.r;
@@ -990,7 +1140,7 @@ export class GameRoom {
     const killer = killerId >= 0 && killerId !== v.id ? this.players.get(killerId) : undefined;
     if (killer) {
       killer.kills++; killer.score += 100;
-      if (this.mode === 'tdm' && killer.team >= 0) { this.teamScores[killer.team]++; this.matchDirty = true; }
+      if (this.teams && killer.team >= 0) { this.teamScores[killer.team] += this.mode === 'gw' ? W.GW_KILL_POINTS : 1; this.matchDirty = true; }
       // Shooting a parked or repeatedly farmed aircraft pays little and never builds a streak.
       const repeats = killer.killsOn.get(v.id) ?? 0;
       const cheap = !v.drone && v.activeTicks < W.COIN_IDLE_TICKS, farmed = !v.drone && repeats >= W.COIN_REPEAT_AFTER;
@@ -1018,7 +1168,7 @@ export class GameRoom {
     this.rosterDirty = true;
     const limit = SCORE_LIMIT[this.mode];
     if (this.phase === 'playing' && limit > 0 && killer) {
-      if ((this.mode === 'tdm' ? Math.max(this.teamScores[0], this.teamScores[1]) : killer.kills) >= limit) this.endMatch();
+      if ((this.teams ? Math.max(this.teamScores[0], this.teamScores[1]) : killer.kills) >= limit) this.endMatch();
     }
   }
 
@@ -1070,19 +1220,20 @@ export class GameRoom {
       if (humans < 2) { this.phase = 'warmup'; this.matchDirty = true; }
       else if (this.time >= this.endsAt) this.endMatch();
     } else if (this.time >= this.endsAt) {
+      if (this.rotate) this.changeMap(this.nextMap());
       if (humans >= 2) this.startMatch();
       else { this.phase = 'warmup'; this.matchDirty = true; }
     }
   }
 
   private startMatch(): void {
-    this.phase = 'playing'; this.endsAt = this.time + MATCH_MS;
+    this.phase = 'playing'; this.endsAt = this.time + (this.mode === 'gw' ? W.GW_MATCH_MS : MATCH_MS);
     this.teamScores = [0, 0]; this.winner = -1; this.startedAt = this.time;
     this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0;
     this.targets.forEach((st, i) => { st.alive = true; st.hp = TARGET_KINDS[GROUND_TARGETS[i].type].hp; st.cd = 0; });
     this.sites.forEach((ss, i) => { ss.alive = SITES[i].targets.length; ss.cd = 0; ss.contrib.clear(); });
     this.targetHits.clear();
-    if (this.mode === 'tdm') {
+    if (this.teams) {
       // Even the teams out, moving the most recent joiners first.
       const humans = [...this.players.values()].filter((p) => !p.drone);
       for (;;) {
@@ -1102,10 +1253,16 @@ export class GameRoom {
     this.rosterDirty = this.matchDirty = true;
   }
 
-  private endMatch(): void {
+  /** `won` names the winning side outright (a headquarters destroyed); otherwise the result is worked out from the scores. */
+  private endMatch(won = -1): void {
     for (const p of this.players.values()) p.streak = 0;
     this.endsAt = this.time + RESULTS_MS;
-    if (this.mode === 'tdm') {
+    this.votes.clear();
+    if (this.mode === 'gw') {
+      // Time has run out: the side with more of its forces left wins, then the side that scored more.
+      const a = this.strength(0), b = this.strength(1), [x, y] = this.teamScores;
+      this.winner = won >= 0 ? won : a !== b ? (a > b ? 0 : 1) : x !== y ? (x > y ? 0 : 1) : -1;
+    } else if (this.mode === 'tdm') {
       this.winner = this.teamScores[0] === this.teamScores[1] ? -1 : this.teamScores[0] > this.teamScores[1] ? 0 : 1;
     } else {
       let best: Player | null = null, tie = false;
@@ -1119,8 +1276,9 @@ export class GameRoom {
       for (const p of this.players.values()) {
         if (p.drone || !p.connected || !this.pays(p)) continue;
         if (p.activeTicks < W.COIN_MIN_ACTIVE_TICKS && p.kills + p.assists === 0) continue;
-        this.reward(p, W.COIN_MATCH, 'match');
-        if (this.winner >= 0 && (this.mode === 'tdm' ? p.team === this.winner : p.id === this.winner)) this.reward(p, this.humanCount() >= 2 ? W.COIN_WIN : W.COIN_WIN_BOTS, 'win');
+        const gw = this.mode === 'gw';
+        this.reward(p, gw ? W.COIN_MATCH_GW : W.COIN_MATCH, 'match');
+        if (this.winner >= 0 && (this.teams ? p.team === this.winner : p.id === this.winner)) this.reward(p, this.humanCount() >= 2 ? (gw ? W.COIN_WIN_GW : W.COIN_WIN) : W.COIN_WIN_BOTS, 'win');
       }
     }
     this.phase = 'ended';
@@ -1139,6 +1297,8 @@ export class GameRoom {
       for (const i of this.targetHits) this.events.push({ k: 'tgt', id: i, hp: Math.ceil((100 * this.targets[i].hp) / TARGET_KINDS[GROUND_TARGETS[i].type].hp) });
       this.targetHits.clear();
     }
+    // The match (and with it the map) goes out before the state of that map's targets.
+    if (this.matchDirty) { this.matchDirty = false; this.broadcast(JSON.stringify({ t: 'match', ...this.matchInfo() })); }
     for (const p of this.players.values()) {
       if (!p.needTargets || p.drone || !p.connected) continue;
       p.needTargets = false;
@@ -1150,7 +1310,6 @@ export class GameRoom {
       this.broadcast(JSON.stringify({ t: 'ev', e: this.events }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
       this.events.length = 0;
     }
-    if (this.matchDirty) { this.matchDirty = false; this.broadcast(JSON.stringify({ t: 'match', ...this.matchInfo() })); }
     const since = this.time - this.rosterAt;
     if ((this.rosterDirty && since >= 200) || since >= 3000) {
       this.rosterDirty = false; this.rosterAt = this.time;

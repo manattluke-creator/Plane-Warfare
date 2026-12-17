@@ -5,9 +5,10 @@
  */
 import { Vector3, type PerspectiveCamera } from 'three';
 import { AIRCRAFT } from '../../shared/aircraft.ts';
+import { MAP_INFO } from '../../shared/map.ts';
 import { Minimap } from './minimap.ts';
 import { streakRank } from '../../shared/weapons.ts';
-import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow } from '../../shared/protocol.ts';
+import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow, MODE_NAME, isTeamMode } from '../../shared/protocol.ts';
 
 export interface HudStatus {
   alive: boolean;
@@ -24,6 +25,8 @@ export interface HudStatus {
   /** Hull damage stage (0 to 3), for the critical-damage warning. */
   damage: number;
   scoreLine: string; timer: string; note: string;
+  /** Ground War: each side's remaining strength in percent, whether its headquarters can be attacked, and the pilot's own side. */
+  gw: { s: [number, number]; open: [boolean, boolean]; mine: number } | null;
   /** Missiles left this life; bombs ready, capacity, and progress (0..1 remaining) of the bomb being re-armed. */
   missiles: number; bombs: number; bombMax: number; bombRegen: number;
   /** Flares left, release cooldown remaining (0..1) and the key that releases one. */
@@ -66,6 +69,10 @@ export class Hud {
   private hitT = 0; private hurtT = 0; private statusT = 0;
   private centerUntil = 0;
   private score: HTMLElement; private timer: HTMLElement; private note: HTMLElement;
+  private gwEl: HTMLElement; private gwFill: HTMLElement[] = []; private gwText: HTMLElement[] = []; private gwKey = '';
+  private voteEl: HTMLElement; private voteKey = '';
+  /** Called with a map index when the pilot votes on the results screen. */
+  onVote: ((map: number) => void) | null = null;
   private feedEl: HTMLElement; private centerEl: HTMLElement; private centerSub: HTMLElement; private warn: HTMLElement;
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
@@ -82,6 +89,9 @@ export class Hud {
     this.map = new Minimap(this.g);
     const top = el('div', 'hud-top', root);
     this.score = el('div', 'hud-score', top);
+    this.gwEl = el('div', 'hud-gw', top);
+    this.gwEl.hidden = true;
+    for (const t of [0, 1]) { const bar = el('div', `hud-gw-bar t${t}`, this.gwEl); this.gwFill.push(el('i', '', bar)); this.gwText.push(el('b', '', bar)); }
     this.timer = el('div', 'hud-timer', top);
     this.note = el('div', 'hud-note', top);
     this.feedEl = el('div', 'hud-feed', root);
@@ -121,6 +131,8 @@ export class Hud {
     this.supplyEl.hidden = true;
     this.help = el('div', 'hud-help', root);
     this.board = el('div', 'hud-board', root);
+    this.voteEl = el('div', 'hud-vote', root);
+    this.voteEl.hidden = true;
     this.board.hidden = true;
     this.hint = el('div', 'hud-hint', root, 'Click to take control');
     this.resize();
@@ -288,7 +300,7 @@ export class Hud {
   }
 
   /** A whole military site seen from a distance: name, what is left of it, and how far away. */
-  siteMarker(p: Vector3, name: string, frac: number, dist: number, friend: boolean): void {
+  siteMarker(p: Vector3, name: string, frac: number, dist: number, friend: boolean, note = ''): void {
     if (!this.project(p) || this.sx < 60 || this.sx > this.w - 60 || this.sy < 40 || this.sy > this.h - 40) return;
     const g = this.g, x = this.sx, y = this.sy, color = friend ? FRIEND : frac > 0 ? '#ffb347' : '#9aa4ad';
     g.strokeStyle = color;
@@ -296,7 +308,29 @@ export class Hud {
     g.moveTo(x - 7, y + 6); g.lineTo(x - 7, y - 8); g.lineTo(x + 6, y - 4); g.lineTo(x - 7, y);
     g.stroke();
     this.label(`${name}  ${(dist / 1000).toFixed(1)}km`, x, y - 14, color);
-    if (!friend) { this.bar(x, y + 11, 54, 5, frac, color); this.label(frac > 0 ? `${Math.round(frac * 100)}%` : 'DESTROYED', x, y + 30, color); }
+    if (!friend) { this.bar(x, y + 11, 54, 5, frac, color); this.label(frac > 0 ? `${Math.round(frac * 100)}%${note ? ` · ${note}` : ''}` : 'DESTROYED', x, y + 30, color); }
+    else if (note) this.label(note, x, y + 14, color);
+  }
+
+  /**
+   * The vote for the next map, on the results screen: one button per map with its votes so far. The
+   * number keys vote too, so no pointer is needed. Pass null to take it away.
+   */
+  votePanel(maps: { id: number; name: string; votes: number }[] | null, mine: number, secs = 0): void {
+    const key = maps ? `${maps.map((m) => `${m.id}:${m.votes}`)}|${mine}|${secs}` : '';
+    if (key === this.voteKey) return;
+    this.voteKey = key;
+    this.voteEl.hidden = !maps;
+    this.voteEl.replaceChildren();
+    if (!maps) return;
+    el('div', 'hud-vote-title', this.voteEl, `VOTE FOR THE NEXT MAP · ${secs}s`);
+    maps.forEach((m, i) => {
+      const b = el('button', `hud-vote-map m${m.id}${m.id === mine ? ' on' : ''}`, this.voteEl) as HTMLButtonElement;
+      el('i', '', b);
+      el('span', '', b, `[${i + 1}] ${m.name}`);
+      el('b', '', b, m.votes === 1 ? '1 vote' : `${m.votes} votes`);
+      b.addEventListener('click', () => this.onVote?.(m.id));
+    });
   }
 
   /** The nearest airfield that will repair and re-arm the pilot. */
@@ -424,6 +458,15 @@ export class Hud {
     if ((this.statusT -= dt) > 0) return;
     this.statusT = 0.1;
     this.score.textContent = s.scoreLine;
+    const gwKey = s.gw ? `${s.gw.s}|${s.gw.open}|${s.gw.mine}` : '';
+    if (gwKey !== this.gwKey) {
+      this.gwKey = gwKey;
+      this.gwEl.hidden = !s.gw;
+      if (s.gw) for (const t of [0, 1]) {
+        this.gwFill[t].style.width = `${s.gw.s[t]}%`;
+        this.gwText[t].textContent = `${t === 0 ? 'RED' : 'BLUE'}${t === s.gw.mine ? ' (YOU)' : ''} ${s.gw.s[t]}%${s.gw.open[t] ? ' · HQ EXPOSED' : ''}`;
+      }
+    }
     this.timer.textContent = s.timer;
     this.note.textContent = s.note;
     this.spd.textContent = String(Math.round(s.speed * 3.6));
@@ -482,13 +525,13 @@ export class Hud {
     this.board.replaceChildren();
     if (title) el('div', 'hud-board-title', this.board, title);
     if (match) {
-      const mode = match.mode === 'tdm' ? 'Team Deathmatch' : match.mode === 'ffa' ? 'Free-for-All' : 'Practice';
+      const mode = `${MODE_NAME[match.mode]} · ${MAP_INFO[match.map ?? 0]?.name ?? ''}`;
       el('div', 'hud-board-sub', this.board, `${match.name} · ${mode}${match.code && match.mode !== 'practice' ? ` · Code ${match.code}` : ''}`);
     }
-    const teams = match?.mode === 'tdm' ? [0, 1] : [-2];
+    const teams = isTeamMode(match?.mode) ? [0, 1] : [-2];
     for (const team of teams) {
       const list = rows.filter((r) => team === -2 || r[2] === team).sort((a, b) => b[7] - a[7] || b[4] - a[4]);
-      if (team >= 0) el('div', `hud-board-team t${team}`, this.board, `${team === 0 ? 'RED TEAM' : 'BLUE TEAM'}  ${match?.teamScores[team] ?? 0}`);
+      if (team >= 0) el('div', `hud-board-team t${team}`, this.board, `${team === 0 ? 'RED TEAM' : 'BLUE TEAM'}  ${match?.teamScores[team] ?? 0}${match?.gw ? ` points · strength ${match.gw.s[team]}%` : ''}`);
       const table = el('table', 'hud-table', this.board);
       const head = el('tr', '', table);
       for (const h of ['Pilot', 'Aircraft', 'Score', 'K', 'D', 'A', 'Ping']) el('th', '', head, h);

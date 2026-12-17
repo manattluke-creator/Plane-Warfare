@@ -3,12 +3,13 @@
  * The terrain is painted once into a small bitmap; each frame is one rotated drawImage plus a few dozen
  * short paths, so it costs next to nothing on a Chromebook.
  */
-import { AIRFIELDS, MAP_HALF, terrainHeight, type SiteKind } from '../../shared/map.ts';
+import { AIRFIELDS, MAP, MAP_HALF, terrainHeight, type SiteKind } from '../../shared/map.ts';
 
 /** Zoom levels: metres from the centre of the minimap to its rim. */
 export const MAP_ZOOMS = [1500, 3200, 6500] as const;
 export const MAP_R = 66, MAP_PAD = 14;
 const BG_HALF = MAP_HALF + 700, BG_PX = 176;
+const ICE: [number, number, number] = [150, 200, 226];
 const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', NEUTRAL = '#ffb347', GONE = 'rgba(170,180,190,0.75)';
 
 export const nextZoom = (z: number): number => (z + 1) % MAP_ZOOMS.length;
@@ -33,13 +34,18 @@ export function clampToRim(p: { x: number; y: number }, r: number): boolean {
   return true;
 }
 
-/** Colour of one terrain sample, or null for open water. */
-export function terrainColour(h: number): [number, number, number] | null {
-  if (h <= 0.5) return null;
-  if (h < 7) return [196, 184, 132];
-  if (h < 140) return [92, 138, 84];
-  if (h < 420) return [74, 112, 72];
-  return [128, 124, 116];
+const CHART: [number, number, number][] = [[196, 184, 132], [92, 138, 84], [74, 112, 72], [128, 124, 116]];
+/**
+ * Colour of one terrain sample, or null for open water. `chart` holds a map's four colours (shore,
+ * ground, upland, rock) and `base` the height of its lowest land, which is sea level on an island map.
+ */
+export function terrainColour(h: number, chart: [number, number, number][] = CHART, base = 0): [number, number, number] | null {
+  h -= base;
+  if (h <= 0.5 && base === 0) return null;
+  if (h < 7) return chart[0];
+  if (h < 140) return chart[1];
+  if (h < 420) return chart[2];
+  return chart[3];
 }
 
 export class Minimap {
@@ -56,9 +62,13 @@ export class Minimap {
     const c = document.createElement('canvas');
     c.width = c.height = BG_PX;
     const g = c.getContext('2d')!, img = g.createImageData(BG_PX, BG_PX), step = (BG_HALF * 2) / BG_PX;
+    // On a land map the chart is coloured by height above the plains; a little below them is valley floor.
+    const base = MAP.sea ? 0 : terrainHeight(9000, 9000) - 40;
     for (let j = 0; j < BG_PX; j++) {
       for (let i = 0; i < BG_PX; i++) {
-        const col = terrainColour(terrainHeight(-BG_HALF + (i + 0.5) * step, -BG_HALF + (j + 0.5) * step));
+        const x = -BG_HALF + (i + 0.5) * step, z = -BG_HALF + (j + 0.5) * step, h = terrainHeight(x, z);
+        let col = terrainColour(h, MAP.look.chart, base);
+        for (const l of MAP.lakes) if (Math.abs(h - l.level) < 1.5 && Math.hypot(x - l.x, z - l.z) < l.r) col = ICE;
         if (!col) continue;
         const o = (j * BG_PX + i) * 4;
         img.data[o] = col[0]; img.data[o + 1] = col[1]; img.data[o + 2] = col[2]; img.data[o + 3] = 215;
@@ -68,8 +78,14 @@ export class Minimap {
     return (this.bg = c);
   }
 
-  /** Disc, terrain, map boundary and runways. (x, z) = player position, heading = atan2(-fwd.x, -fwd.z). */
-  begin(x: number, z: number, heading: number, zoom: number, myTeam: number): void {
+  /** Forgets the painted terrain: the map has changed. */
+  reset(): void { this.bg = null; }
+
+  /**
+   * Disc, terrain, map boundary and runways. (x, z) = player position, heading = atan2(-fwd.x, -fwd.z).
+   * `sides`: Ground War, where every airfield belongs to the side that holds it.
+   */
+  begin(x: number, z: number, heading: number, zoom: number, myTeam: number, sides = false): void {
     const g = this.g, cx = this.cx, cy = this.cy, k = MAP_R / MAP_ZOOMS[validZoom(zoom)];
     this.heading = heading; this.k = k;
     g.save();
@@ -88,7 +104,8 @@ export class Minimap {
     g.strokeRect(-MAP_HALF * k, -MAP_HALF * k, MAP_HALF * 2 * k, MAP_HALF * 2 * k);
     g.lineCap = 'butt';
     for (const a of AIRFIELDS) {
-      g.strokeStyle = a.team < 0 ? '#e8e8e8' : a.team === myTeam ? FRIEND : myTeam < 0 ? '#e8e8e8' : ENEMY;
+      const own = sides ? a.side ?? -1 : a.team;
+      g.strokeStyle = own < 0 ? '#e8e8e8' : own === myTeam ? FRIEND : myTeam < 0 ? '#e8e8e8' : ENEMY;
       g.lineWidth = Math.max(2, a.width * k * 1.5);
       g.beginPath();
       g.moveTo(a.x * k, (a.z - a.length / 2) * k);
@@ -106,16 +123,22 @@ export class Minimap {
     return out;
   }
 
-  /** A military site: camp = triangle, town = square, industry = diamond, airbase = circle, outpost = small dot. */
+  /**
+   * A military site: camp = triangle, town = square, supply or industry = diamond, airbase = circle, radar and
+   * outposts = small dot, defensive position = inverted triangle, harbour and ships = hull, headquarters = ringed star.
+   */
   site(dx: number, dz: number, kind: SiteKind, tone: 'friend' | 'enemy' | 'neutral', alive: boolean): void {
     if (this.at(dx, dz, 5)) return;
-    const g = this.g, { x, y } = this.p, r = kind === 'outpost' ? 2.5 : 4.5;
+    const g = this.g, { x, y } = this.p, r = kind === 'outpost' || kind === 'radar' ? 2.5 : kind === 'hq' ? 5.5 : 4.5;
     g.strokeStyle = g.fillStyle = !alive ? GONE : tone === 'friend' ? FRIEND : tone === 'enemy' ? ENEMY : NEUTRAL;
     g.lineWidth = 1.5;
     g.beginPath();
     if (kind === 'camp') { g.moveTo(x, y - r); g.lineTo(x + r, y + r * 0.8); g.lineTo(x - r, y + r * 0.8); g.closePath(); }
     else if (kind === 'town') g.rect(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7);
-    else if (kind === 'industry') { g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); }
+    else if (kind === 'industry' || kind === 'supply') { g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); }
+    else if (kind === 'defense') { g.moveTo(x, y + r); g.lineTo(x + r, y - r * 0.8); g.lineTo(x - r, y - r * 0.8); g.closePath(); }
+    else if (kind === 'harbor' || kind === 'fleet') { g.moveTo(x - r, y - r * 0.5); g.lineTo(x + r, y - r * 0.5); g.lineTo(x + r * 0.55, y + r * 0.6); g.lineTo(x - r * 0.55, y + r * 0.6); g.closePath(); }
+    else if (kind === 'hq') { for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, q = i % 2 ? r * 0.45 : r; if (i) g.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); else g.moveTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } g.closePath(); }
     else g.arc(x, y, r, 0, 7);
     if (alive && kind !== 'airbase') { g.globalAlpha = 0.35; g.fill(); g.globalAlpha = 1; }
     g.stroke();

@@ -27,7 +27,7 @@
         <nav id="nav-main" class="nav">
           <button data-act="quick" class="primary">Quick Play</button>
           <div class="seg" id="quick-mode">
-            <button data-v="any">Any mode</button><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button>
+            <button data-v="any">Any mode</button><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button><button data-v="gw">Ground War</button>
           </div>
           <button data-panel="browser">Server Browser</button>
           <button data-panel="create">Create Private Server</button>
@@ -36,6 +36,7 @@
             <button data-panel="training">Flight School <span id="nav-training" class="muted"></span></button>
             <button data-act="practice">Practice Mode</button>
           </div>
+          <label class="practice-map">Practice map <select id="practice-map"></select></label>
           <div class="nav pair" id="nav-accounts" hidden>
             <button data-panel="leaders">Leaderboards</button>
             <button data-panel="account">Account <span id="nav-account-who"></span></button>
@@ -60,7 +61,7 @@
       <div class="menu-panels">
         <section class="panel" id="panel-browser" hidden>
           <header><h2>Server Browser</h2><button id="rooms-refresh" class="small">Refresh</button></header>
-          <table class="rooms"><thead><tr><th>Room</th><th>Mode</th><th>Players</th><th>Status</th><th></th></tr></thead><tbody id="rooms"></tbody></table>
+          <table class="rooms"><thead><tr><th>Room</th><th>Mode</th><th>Map</th><th>Players</th><th>Status</th><th></th></tr></thead><tbody id="rooms"></tbody></table>
           <p id="rooms-empty" class="muted">No public rooms yet. Press Quick Play to start one.</p>
           <div class="row"><input id="code" maxlength="5" placeholder="ROOM CODE" autocomplete="off" spellcheck="false" /><button id="code-join">Join with Code</button></div>
         </section>
@@ -69,7 +70,12 @@
           <header><h2>Create Server</h2></header>
           <label class="field">Room name <input id="room-name" maxlength="24" autocomplete="off" spellcheck="false" /></label>
           <div class="field">Game mode
-            <div class="seg" id="create-mode"><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button></div>
+            <div class="seg" id="create-mode"><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button><button data-v="gw">Ground War</button></div>
+            <span class="muted" id="create-mode-note"></span>
+          </div>
+          <div class="field">Map
+            <div class="seg maps" id="create-map"></div>
+            <span class="muted" id="create-map-note"></span>
           </div>
           <div class="field">Visibility
             <div class="seg" id="create-vis"><button data-v="private">Private (code only)</button><button data-v="public">Public (listed)</button></div>

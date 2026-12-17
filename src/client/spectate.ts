@@ -7,7 +7,7 @@ export interface SpecCandidate { id: number; team: number }
 
 /** Ids that may be watched, in a stable order for the previous/next keys. */
 export function spectateList(mode: string, myId: number, myTeam: number, flying: readonly SpecCandidate[]): number[] {
-  const teams = mode === 'tdm';
+  const teams = mode === 'tdm' || mode === 'gw';
   const out: number[] = [];
   for (const p of flying) {
     if (p.id === myId) continue;

@@ -3,7 +3,7 @@
  * on it) is gradually repaired and re-armed. Shared so the server (which decides) and the client
  * (which draws the zone and the progress) agree on where the zones are.
  */
-import { AIRFIELDS, SITES, type Airfield } from './map.ts';
+import { AIRFIELDS, type Airfield } from './map.ts';
 
 /** The zone reaches this far either side of the runway centre line and beyond each end, in metres. */
 export const SUPPLY_HALF_WIDTH = 120;
@@ -34,10 +34,11 @@ export function supplyField(x: number, z: number): Airfield | null {
   return null;
 }
 
-/** Team bases serve only their own team in Team Deathmatch; every other field, and every field in other modes, is open. */
+/**
+ * Team bases serve only their own team in Team Deathmatch; in Ground War every field belongs to the side
+ * that holds it. Every other field, and every field in other modes, is open.
+ */
 export function fieldOpen(mode: string, team: number, a: Airfield): boolean {
+  if (mode === 'gw') return (a.side ?? -1) < 0 || a.side === team;
   return mode !== 'tdm' || a.team < 0 || a.team === team;
 }
-
-/** For each military site, the index of the airfield it stands at or near enough to cover with its guns, or -1. */
-export const SITE_FIELD: number[] = SITES.map((s) => AIRFIELDS.findIndex((a) => Math.hypot(a.x - s.x, a.z - s.z) < 1500));

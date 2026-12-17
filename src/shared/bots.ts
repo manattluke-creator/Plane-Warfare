@@ -16,6 +16,8 @@ import * as W from './weapons.ts';
 
 /** Public rooms are topped up to this many participants; AI leave as people join. */
 export const BOT_FILL = 6;
+/** Ground War is a bigger battle: four a side before anyone else joins. */
+export const BOT_FILL_GW = 8;
 export const BOT_NAMES = ['Falcon', 'Viper', 'Kestrel', 'Raven', 'Cobra', 'Osprey', 'Hornet', 'Lynx', 'Merlin', 'Jackal', 'Heron', 'Badger'];
 
 /**
@@ -23,7 +25,14 @@ export const BOT_NAMES = ['Falcon', 'Viper', 'Kestrel', 'Raven', 'Cobra', 'Ospre
  * attack aircraft. `r` is one random number in [0, 1).
  */
 const DOGFIGHT_MIX = [0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 0, 1, 3, 4, 12];
-export const botAircraft = (r: number): number => DOGFIGHT_MIX[Math.floor(r * DOGFIGHT_MIX.length)] ?? 0;
+/** Ground War needs strike aircraft as much as escorts: every other AI pilot on a side flies a bomber or an attack aircraft. */
+const STRIKE_MIX = [8, 9, 10, 2, 11, 12, 8, 2], ESCORT_MIX = [0, 1, 3, 5, 6, 13, 14, 4];
+export function botAircraft(r: number, mode = 'tdm', strike = false): number {
+  const mix = mode !== 'gw' ? DOGFIGHT_MIX : strike ? STRIKE_MIX : ESCORT_MIX;
+  return mix[Math.floor(r * mix.length)] ?? 0;
+}
+/** What an AI pilot is for in a Ground War: 0 = no orders (other modes), 1 = strike enemy sites, 2 = defend its own, 3 = hunt enemy aircraft. */
+export const ROLE_NONE = 0, ROLE_STRIKE = 1, ROLE_DEFEND = 2, ROLE_HUNT = 3;
 
 const PATROL = 0, ATTACK = 1, BOMB = 2, EVADE = 3, EGRESS = 4, RESUPPLY = 5;
 
@@ -43,6 +52,8 @@ export interface BotState {
   clear: number; clearAt: number;
   /** Resupply run: airfield index, which end to come in from (+1 = from the south end, flying north), 0 = heading for the gate / 1 = on the run, and when to consider another. */
   field: number; approach: number; stage: number; supplyAt: number;
+  /** Ground War orders (ROLE_*). */
+  role: number;
 }
 
 export function newBot(rng: () => number): BotState {
@@ -51,7 +62,7 @@ export function newBot(rng: () => number): BotState {
     mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1,
     errX: 0, errY: 0, errAt: 0, burstUntil: 0, restUntil: 0, missileAt: 4000 + rng() * 6000, lockSince: 0,
     seenMissile: -1, flareSeen: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
-    field: -1, approach: 1, stage: 0, supplyAt: 15_000 + rng() * 20_000,
+    field: -1, approach: 1, stage: 0, supplyAt: 15_000 + rng() * 20_000, role: ROLE_NONE,
   };
 }
 
@@ -66,6 +77,10 @@ export interface BotWorld {
   canBomb(p: Player, i: number): boolean;
   /** True when `p` may repair and re-arm at airfield `a`. */
   canSupply(p: Player, a: Airfield): boolean;
+  /** Ground War: the enemy site `p`'s side most wants destroyed (index into SITES), or -1. */
+  objective?(p: Player): number;
+  /** Ground War: the site of `p`'s own side that most needs cover (index into SITES), or -1. */
+  guard?(p: Player): number;
 }
 
 const FWD = new Vector3(0, 0, -1), RIGHT = new Vector3(1, 0, 0), UPV = new Vector3(0, 1, 0);
@@ -91,9 +106,10 @@ function pickEnemy(w: BotWorld, p: Player, range: number): Player | null {
   return best;
 }
 
-function pickGround(w: BotWorld, p: Player): number {
+function pickGround(w: BotWorld, p: Player, only = -1): number {
   let best = -1, bestD = 1e9;
   for (const site of SITES) {
+    if (only >= 0 && site.id !== only) continue;
     const d = Math.hypot(site.x - p.state.pos.x, site.z - p.state.pos.z);
     if (d > bestD + site.r) continue;
     for (const i of site.targets) {
@@ -131,7 +147,7 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
     if (p.supply === SUPPLY_FULL || now > b.modeUntil) { b.mode = EGRESS; b.modeUntil = now + 4000; b.supplyAt = now + 45_000; return; }
     if (!pickEnemy(w, p, 450)) return;
     b.supplyAt = now + 20_000;
-  } else if (now >= b.supplyAt && (p.hp < p.def.hp * 0.45 || (p.missiles === 0 && p.flares === 0)) && !pickEnemy(w, p, 1100)) {
+  } else if (now >= b.supplyAt && (p.hp < p.def.hp * 0.45 || (p.missiles === 0 && p.flares === 0) || (b.role === ROLE_STRIKE && p.bombs === 0 && p.def.bombs > 0)) && !pickEnemy(w, p, 1100)) {
     let best = -1, bd = 1e9;
     for (let i = 0; i < AIRFIELDS.length; i++) {
       const a = AIRFIELDS[i], d = Math.hypot(a.x - pos.x, a.z - pos.z);
@@ -144,7 +160,8 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
     }
     b.supplyAt = now + 30_000;
   }
-  const enemy = pickEnemy(w, p, b.bomber && p.bombs > 0 ? 900 : 2300 + 700 * b.skill);
+  // Strike pilots keep their eyes on the target, hunters range across the whole front, and defenders stay near what they guard.
+  const enemy = pickEnemy(w, p, b.role === ROLE_STRIKE && p.bombs > 0 ? 420 : b.bomber && p.bombs > 0 ? 900 : b.role === ROLE_HUNT ? 5200 : 2300 + 700 * b.skill);
   if (enemy) {
     if (b.mode !== ATTACK || b.targetId !== enemy.id) b.lockSince = 0;
     b.mode = ATTACK; b.targetId = enemy.id;
@@ -155,14 +172,25 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
     if (b.mode === BOMB && b.groundId >= 0 && w.canBomb(p, b.groundId)) return;
     // Dedicated bombers head for a target whenever the sky is clear; fighters only now and then.
     if (b.bomber || rng() < 0.04) {
-      b.groundId = pickGround(w, p);
+      // With orders, the whole side works on the same objective; otherwise whatever is nearest.
+      const want = b.role === ROLE_STRIKE ? w.objective?.(p) ?? -1 : -1;
+      b.groundId = want >= 0 ? pickGround(w, p, want) : -1;
+      if (b.groundId < 0) b.groundId = pickGround(w, p);
       if (b.groundId >= 0) { b.mode = BOMB; return; }
     }
   }
   b.mode = PATROL;
   if (now > b.waypointUntil || Math.hypot(b.wx - pos.x, b.wz - pos.z) < 400) {
-    b.wx = (rng() - 0.5) * 7000; b.wy = 600 + rng() * 900; b.wz = (rng() - 0.5) * 7000;
-    b.waypointUntil = now + 25_000;
+    const post = b.role === ROLE_DEFEND ? w.guard?.(p) ?? -1 : -1;
+    if (post >= 0) {
+      // Circle the site being guarded rather than wandering the map.
+      const s = SITES[post], a = rng() * Math.PI * 2, r = 500 + rng() * 700;
+      b.wx = s.x + Math.cos(a) * r; b.wy = 500 + rng() * 500; b.wz = s.z + Math.sin(a) * r;
+      b.waypointUntil = now + 12_000;
+    } else {
+      b.wx = (rng() - 0.5) * 7000; b.wy = 600 + rng() * 900; b.wz = (rng() - 0.5) * 7000;
+      b.waypointUntil = now + 25_000;
+    }
   }
 }
 
