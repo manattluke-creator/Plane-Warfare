@@ -4,6 +4,13 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Account welcome prompt (client only, protocol still v8)
+
+- First load, not signed in: a popup offers Create Account, Log In or Continue as Guest. The first two open the existing Account panel on the matching tab; nothing about accounts or the guest save changed.
+- Remembered in `localStorage` under `planeWarfare.welcome.v1` once the pilot continues as a guest or signs in. Closing it through Create Account or Log In without signing in asks again next visit.
+- Not shown when signed in, on an invite link (`?room=`), or when the server has said it runs without accounts. Logic in `src/client/welcome.ts`, wiring in `Menu.welcome()`.
+- Tested 2026-12-17: 163 automated tests (3 new in `tests/welcome.test.ts`); 21 headless-browser checks against the local server with an in-memory database (shown, fits 1366x768, 1366x617 and 1024x500, guest choice remembered across reloads, guest save untouched, both account buttons, registration, never shown signed in, hidden once flying).
+
 ### Visibility, arrow keys and rendering update (after Batch 3; client only, protocol still v8)
 - **Objective markers:** every site that matters has a pointer in the sky above it (red = a target, blue = friendly, grey = destroyed) with its name, distance and percentage standing; headquarters, airfields, harbours and fleets get a larger pointer with a banner bar and their role. The tracked site (the nearest enemy site, or the one chosen with `O`) has white corner ticks. Out of view, the tracked site and the enemy's major sites get an arrow on an ellipse inside the screen edge (three at most). Labels never overlap: the less important one keeps its pointer and loses its words. *Settings > Objective markers*: All nearby / Key objectives / Off. On the ground each site has a compound floor that contrasts with the map's ground colour, a red or blue band round it, and major sites a mast with a banner; buildings are tinted by side.
 - **Arrow-key flight:** a third choice beside WASD and Trackpad / mouse (main menu, Settings, pause menu). Arrows climb, descend and turn; W/S throttle; everything else where it was. It has its own key set (`arrowKeys`), so no key is shared or stolen from the WASD set, and the same flight assistance (`keyFlight`). Saved between sessions; an existing player's saved mode and keys are never changed.

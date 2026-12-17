@@ -123,6 +123,7 @@ Open **Friends** on the main menu after logging in. Guests keep playing every mo
 
 Accounts are on whenever the server has a database (see hosting, below); the live server has one. Without it the two menu buttons stay hidden and everything works as before.
 
+- **Welcome prompt:** a pilot who is not signed in is asked once, on first opening the game, whether to create an account, log in or continue as a guest. Continuing as a guest is remembered in that browser, and the prompt never appears while signed in.
 - **Account:** a username and a password, nothing else. No e-mail address or real name is asked for or stored. Guests can keep playing as guests forever.
 - **Moving guest progress in:** creating an account on a browser that has guest progress moves all of it (coins, upgrades, paint, missions, records, XP) into the new account. A guest's progress can be moved exactly once, and an account can take in guest progress exactly once; an account made on a new computer can take in the guest progress of one other browser later, from the Account panel. If anything fails, the guest save is left exactly as it was.
 - **Other computers:** log in and the same pilot is there. Changing the password signs every other computer out.

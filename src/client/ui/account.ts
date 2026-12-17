@@ -90,6 +90,12 @@ export class AccountPanels {
     if (name === 'leaders') { $('lb-card').hidden = true; void this.showBoard(); }
   }
 
+  /** Shows the signed-out form on the given tab (the welcome invitation leads here). */
+  start(tab: 'login' | 'register'): void {
+    this.setTab(tab);
+    $<HTMLInputElement>('acct-user').focus();
+  }
+
   /** Menu items that depend on accounts: shown only when the server offers them, or when signed in. */
   private chrome(): void {
     const p = profile(), s = acct.session(), on = !!p?.accounts || !!s;

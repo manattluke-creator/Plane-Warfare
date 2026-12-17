@@ -6,9 +6,10 @@ import { MAP_INFO, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, onSocial, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
-import { session as accountSession, sessionToken } from '../account.ts';
+import { onSession as onAccountSession, session as accountSession, sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
 import { AccountPanels } from './account.ts';
+import { markWelcomeSeen, shouldWelcome, welcomeSeen } from '../welcome.ts';
 import { SocialPanel } from './social.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
@@ -226,6 +227,23 @@ export class Menu {
       this.openPanel('browser');
       void this.joinCode(room);
     }
+    this.welcome(!!room);
+  }
+
+  /** Invites a pilot who is not signed in to create an account: once per browser, and never again after an answer. */
+  private welcome(joining: boolean): void {
+    const box = $('welcome'), close = (): void => { box.hidden = true; };
+    const seen = (): void => { markWelcomeSeen(); close(); };
+    const form = (tab: 'login' | 'register'): void => { close(); this.openPanel('account'); this.accounts.start(tab); };
+    $('welcome-create').addEventListener('click', () => form('register'));
+    $('welcome-login').addEventListener('click', () => form('login'));
+    $('welcome-guest').addEventListener('click', seen);
+    // Whoever has signed in knows about accounts: logging out later does not bring the invitation back.
+    onAccountSession((why) => { if (why === 'in') seen(); });
+    if (accountSession()) markWelcomeSeen();
+    if (!shouldWelcome({ signedIn: !!accountSession(), seen: welcomeSeen(), accounts: !!serverUrl() && profile()?.accounts !== false, joining })) return;
+    box.hidden = false;
+    $('welcome-create').focus();
   }
 
   /** The name shown on this pilot's aircraft: the account's username when signed in, else the guest callsign. */
@@ -261,6 +279,7 @@ export class Menu {
 
   hide(): void {
     this.root.hidden = true;
+    $('welcome').hidden = true;
   }
 
   private openPanel(name: string): void {
