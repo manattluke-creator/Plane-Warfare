@@ -64,8 +64,8 @@ export interface MatchInfo {
   /** Ground War: each side's remaining military strength in percent, and whether its headquarters can be attacked yet. */
   gw?: { s: [number, number]; open: [boolean, boolean] };
 }
-/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin, rank] */
-export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number, number];
+/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin, rank, squadron tag] */
+export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number, number, string?];
 
 export type GameEvent =
   | { k: 'hit'; a: number; v: number; d: number; x: number; y: number; z: number }
@@ -104,6 +104,8 @@ export interface PlayerStats {
   xp: number;
   /** Multi-target destruction bonuses earned (absent in saves from before they existed). */
   multi?: number;
+  /** Ground War matches won, and enemy sites the pilot helped to destroy in Ground War (absent until there are some). */
+  gw?: number; obj?: number;
 }
 /** Server-owned progression. `save` is a signed copy the browser stores and hands back next time. */
 export interface ProfileMessage {
@@ -135,6 +137,10 @@ export type ServerMessage =
   | { t: 'welcome'; id: number; token: string; code: string; name: string; mode: GameMode; isPublic: boolean; map?: number }
   | { t: 'rooms'; rooms: RoomInfo[] }
   | { t: 'roster'; p: RosterRow[] }
+  /** The pilot's party leader has entered a room: follow them in. */
+  | { t: 'follow'; code: string; by: string }
+  /** Something changed among the pilot's friends, party or squadron: the menu should look again. */
+  | { t: 'social'; k?: 'party' | 'friend' | 'squad'; from?: string }
   | ({ t: 'match' } & MatchInfo)
   | { t: 'ev'; e: GameEvent[] }
   | { t: 'pong'; c: number }

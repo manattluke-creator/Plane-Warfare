@@ -8,18 +8,21 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { AIRCRAFT, UPGRADE_CATS, UPGRADE_MAX, cleanLevels, ownsAircraft, upgradeCost } from '../src/shared/aircraft.ts';
 import {
-  PROTOCOL_VERSION, sanitizeName,
-  type GameMode, type PlayerStats, type RewardReason, type ServerMessage,
+  MODE_NAME, PROTOCOL_VERSION, sanitizeName,
+  type GameMode, type RewardReason, type ServerMessage,
 } from '../src/shared/protocol.ts';
-import { DAY_MS, addProgress, claimMission, dayOf, missionKind, missionsView, msToReset, rollMissions } from '../src/shared/missions.ts';
+import { DAY_MS, claimMission, dayOf, missionsView, msToReset, rollMissions } from '../src/shared/missions.ts';
 import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
-import { MAP_COUNT, validMap } from '../src/shared/map.ts';
+import { MAP_COUNT, MAP_INFO, validMap } from '../src/shared/map.ts';
+import { DEFAULT_PREFS, isSquadBoard, type FriendRow, type PartyView, type Presence, type SocialState } from '../src/shared/social.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
-import { RANKS, rankIndex, xpFor } from '../src/shared/ranks.ts';
+import { RANKS, rankIndex } from '../src/shared/ranks.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
 import { migrate, openDb, type Sql } from './db.ts';
-import { MAX_COINS, PA_KEYS, accountFrom, freshProfile, mergeGuest, profileBody, profileFrom, rollPeriods, weekOf, type Profile } from './profile.ts';
+import { Parties } from './party.ts';
+import { Social, type Who } from './social.ts';
+import { accountFrom, credit, earnCoins, freshProfile, mergeGuest, profileBody, profileFrom, rollPeriods, weekOf, type Profile } from './profile.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const MAX_ROOMS = Number(process.env.MAX_ROOMS ?? 40);
@@ -154,16 +157,8 @@ function sendProfile(c: Client): void {
   });
 }
 
-const STAT: Partial<Record<RewardReason, Exclude<keyof PlayerStats, 'multi'>>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
-
 /** Adds coins a profile earned (never coins it was merely handed back) to its lifetime and period totals. */
-function earn(p: Profile, coins: number): void {
-  rollPeriods(p, today());
-  p.coins = Math.min(MAX_COINS, p.coins + coins);
-  p.stats.earned = Math.min(1e9, p.stats.earned + coins);
-  if (p.d) p.d.earned += coins;
-  if (p.w) p.w.earned += coins;
-}
+function earn(p: Profile, coins: number): void { earnCoins(p, coins, today()); }
 
 /**
  * Records one thing a room paid a player for. Rooms only pay during real online matches, so this is
@@ -172,33 +167,11 @@ function earn(p: Profile, coins: number): void {
 function reward(c: Client | undefined, coins: number, why: RewardReason, n = 0): void {
   const p = c?.profile;
   if (!c || !p) return;
-  p.n++;
   newDay(p);
-  earn(p, coins);
-  const xp = xpFor(why, coins, why === 'kill' && n === 1), stat = STAT[why];
-  p.stats.xp = Math.min(1e9, p.stats.xp + xp);
-  if (stat) p.stats[stat]++;
-  if (why === 'kill' && n === 1) p.stats.pvp++;
-  if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);
-  if (why === 'multi') p.stats.multi = Math.min(1e7, (p.stats.multi ?? 0) + 1);
   // The aircraft the pilot is flying (or was shot down in) takes the credit in the per-aircraft records.
-  const flown = c.room?.players.get(c.pid)?.def.key;
-  if (flown) {
-    const rec = (p.pa[flown] ??= PA_KEYS.map(() => 0));
-    if (why === 'kill') rec[0]++; else if (why === 'death') rec[1]++; else if (why === 'target') rec[2]++;
-    rec[3] = Math.min(1e9, rec[3] + xp);
-  }
+  const def = c.room?.players.get(c.pid)?.def;
+  const xp = credit(p, coins, why, n, today(), { gw: c.room?.mode === 'gw', key: def?.key, cls: def?.cls });
   if (xp > 0) c.room?.setRank(c.pid, rankIndex(p.stats.xp));
-  for (const t of [p.d, p.w]) {
-    if (!t) continue;
-    t.xp += xp;
-    if (stat && stat !== 'assists') t[stat]++;
-    if (why === 'kill' && n === 1) t.pvp++;
-    if (why === 'streak' && n > t.best) t.best = n;
-  }
-  // Daily missions advance only from rewards the room actually paid, so Practice Mode and warm-up never count.
-  const kind = missionKind(why, coins);
-  if (kind) addProgress(p.m, kind);
   c.dirty = true;
   storeSoon(p);
 }
@@ -294,6 +267,10 @@ function buy(c: Client, aircraft: unknown, cat: unknown): void {
 const DB_URL = process.env.DATABASE_URL ?? '';
 let db: Sql | null = null;
 let accounts: Accounts | null = null;
+let social: Social | null = null;
+const parties = new Parties();
+/** Usernames of accounts seen lately, so a party can be shown without asking the database. */
+const callsigns = new Map<string, string>();
 /** Account profiles in use, by account id: one object per account however many devices are signed in. */
 const live = new Map<string, Profile>();
 const lastUse = new Map<Profile, number>();
@@ -313,6 +290,10 @@ async function startAccounts(): Promise<void> {
     await migrate(db);
     const a = new Accounts(db);
     await a.init();
+    const so = new Social(db);
+    await so.init();
+    so.onTags = retag;
+    social = so;
     accounts = a;
     console.log('Accounts and leaderboards are on.');
   } catch (e) {
@@ -355,12 +336,132 @@ function accountProfile(s: Session): Promise<Profile | null> {
       if (!row) return null;
       const p = live.get(s.id) ?? accountFrom(s.id, row, row.profile, today());
       live.set(s.id, p);
+      loadTag(p);
       lastUse.set(p, Date.now());
       return p;
     }).finally(() => loadingAcct.delete(s.id));
     loadingAcct.set(s.id, job);
   }
   return job;
+}
+
+/** Looks up an account's squadron tag and shows it wherever that pilot is flying. */
+function loadTag(p: Profile): void {
+  const a = p.acct;
+  if (!a || !social) return;
+  social.tagOf(a.id).then((tag) => {
+    if (a.tag === tag) return;
+    a.tag = tag;
+    for (const c of clients) if (c.profile === p && c.room) c.room.setTag(c.pid, tag);
+  }).catch(() => { /* the tag simply stays as it was */ });
+}
+function retag(ids: string[]): void { for (const id of ids) { const p = live.get(id); if (p) loadTag(p); } }
+
+/** The connection each signed-in account is on (the one in a match, when it has several). */
+function online(): Map<string, Client> {
+  const m = new Map<string, Client>();
+  for (const c of clients) { const id = c.profile?.acct?.id; if (id && (c.room || !m.has(id))) m.set(id, c); }
+  return m;
+}
+/** Tells the menus of these accounts that something social changed, so they look again at once. */
+function nudge(ids: Iterable<string>, k?: 'party' | 'friend' | 'squad', from?: string): void {
+  const want = new Set(ids);
+  if (want.size) for (const c of clients) { const id = c.profile?.acct?.id; if (id && want.has(id)) send(c, { t: 'social', k, from }); }
+}
+
+/** Everything the Squadron & Friends screen shows one pilot, with who is online filled in from the live connections. */
+async function socialState(s: Session): Promise<SocialState> {
+  const t = await social!.tiesOf(s.id), on = online();
+  const row = (w: Who, friend: boolean, mate: boolean): FriendRow => {
+    const c = on.get(w.id), prefs = w.prefs ?? DEFAULT_PREFS;
+    const status: Presence = !c || !prefs.status || t.blockedBy.has(w.id) ? 'off' : c.room ? 'game' : 'on';
+    const r: FriendRow = { name: w.name, status, friend, mate };
+    if (status === 'game' && c?.room) {
+      r.where = `${MODE_NAME[c.room.mode]} · ${MAP_INFO[c.room.map].name}`;
+      r.joinable = friend && prefs.join && c.room.humanCount(true) < MAX_PLAYERS && c.room !== on.get(s.id)?.room;
+    }
+    return r;
+  };
+  const friendIds = new Set(t.friends.map((w) => w.id)), mateIds = new Set(t.mates.map((w) => w.id));
+  const party = parties.get(s.id), name = (id: string): string => callsigns.get(id) ?? on.get(id)?.profile?.acct?.name ?? 'Pilot';
+  const view: PartyView | null = party ? {
+    leader: name(party.leader), invited: [...party.invited.keys()].map(name),
+    members: party.members.map((id) => ({ name: name(id), status: (on.get(id)?.room ? 'game' : on.has(id) ? 'on' : 'off') as Presence })),
+  } : null;
+  return {
+    friends: t.friends.map((w) => row(w, true, mateIds.has(w.id))), mates: t.mates.filter((w) => !friendIds.has(w.id)).map((w) => row(w, false, true)),
+    inbound: t.inbound.map((w) => w.name), outbound: t.outbound.map((w) => w.name), blocked: t.blocked.map((w) => w.name), prefs: t.prefs,
+    squad: t.squad ? { name: t.squad.name, tag: t.squad.tag, role: t.squad.role } : null, squadInvites: t.squadInvites,
+    party: view, partyInvites: parties.invitesFor(s.id).map(name),
+  };
+}
+
+/** Squadrons, friends and parties: every request acts for the signed-in pilot it came from, and for nobody else. */
+async function socialApi(s: Session, so: Social, path: string, b: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  const me: Who = { id: s.id, name: s.name };
+  callsigns.set(s.id, s.name);
+  if (callsigns.size > 5000) callsigns.clear();
+  // Squadron figures count from the moment of joining to the moment of leaving, so progress is written first.
+  if (/^sq\/(create|join|leave|invite|answer|kick)$/.test(path)) await flushAccounts();
+  switch (path) {
+    case 'friend': {
+      const r = await so.befriend(me, b.name);
+      nudge([r.other.id], 'friend', s.name);
+      return { friends: r.friends, name: r.other.name };
+    }
+    case 'unfriend': nudge([(await so.unfriend(me, b.name)).id]); return {};
+    case 'block': {
+      const other = await so.block(me, b.name, b.on !== false);
+      if (b.on !== false) {
+        parties.decline(s.id, other.id); parties.decline(other.id, s.id);
+        const mine = parties.get(s.id);
+        if (mine && mine === parties.get(other.id)) nudge(parties.leave(s.id), 'party');
+      }
+      nudge([other.id]);
+      return {};
+    }
+    case 'prefs': return { prefs: await so.setPrefs(me, b) };
+    case 'sq/create': return { ...await so.create(me, b.name, b.tag, b.open) };
+    case 'sq/join': {
+      const r = await so.join(me, b.name);
+      nudge(r.notify, 'squad', s.name);
+      return { joined: r.joined, name: r.name };
+    }
+    case 'sq/forget': await so.forget(me, b.name); return {};
+    case 'sq/leave': nudge(await so.leave(me)); return {};
+    case 'sq/invite': nudge([(await so.invite(me, b.name)).id], 'squad', s.name); return {};
+    case 'sq/answer': nudge([(await so.answer(me, b.name, b.ok === true)).id], 'squad'); return {};
+    case 'sq/kick': nudge([(await so.kick(me, b.name)).id], 'squad'); return {};
+    case 'sq/role': nudge([(await so.setRole(me, b.name, b.role)).id], 'squad'); return {};
+    case 'sq/open': await so.setOpen(me, b.open); return {};
+    case 'party/invite': {
+      const to = await so.mayInvite(me, b.name);
+      callsigns.set(to.id, to.name);
+      if (!online().has(to.id)) throw new ApiError(409, 'That pilot is not online.');
+      parties.invite(s.id, to.id);
+      nudge([to.id], 'party', s.name);
+      return {};
+    }
+    case 'party/accept': case 'party/decline': {
+      // Invitations are named by the leader's username; the leader must still be one of this pilot's ties.
+      const t = await so.tiesOf(s.id), want = String(b.name ?? '').toLowerCase();
+      const from = [...t.friends, ...t.mates].find((w) => w.name.toLowerCase() === want);
+      if (!from) throw new ApiError(404, 'That invitation is no longer open.');
+      if (path === 'party/decline') { nudge(parties.decline(s.id, from.id)?.members ?? []); return {}; }
+      const old = parties.leave(s.id);
+      nudge([...old, ...parties.accept(s.id, from.id).members], 'party');
+      return {};
+    }
+    case 'party/leave': nudge(parties.leave(s.id), 'party'); return {};
+    case 'party/kick': {
+      const p = parties.get(s.id), want = String(b.name ?? '').toLowerCase();
+      const id = p && [...p.members, ...p.invited.keys()].find((m) => (callsigns.get(m) ?? '').toLowerCase() === want);
+      if (!id) throw new ApiError(404, 'That pilot is not in your party.');
+      nudge([id, ...parties.kick(s.id, id)], 'party');
+      return {};
+    }
+  }
+  return null;
 }
 
 /** Decides whose progress a connection plays for: the account its session token names, else the guest save. */
@@ -411,7 +512,7 @@ async function standing(a: Accounts, s: Session, rows: BoardRow[], board: BoardP
   if (!p) return null;
   rollPeriods(p, today());
   const t = span === 'all' ? p.stats : span === 'day' ? p.d! : p.w!;
-  const v = board === 'kd' ? t.kills / Math.max(t.deaths, 1) : t[board];
+  const v = board === 'kd' ? t.kills / Math.max(t.deaths, 1) : t[board] ?? 0;
   const ranked = board === 'kd' ? t.matches >= KD_MIN_MATCHES[span] && t.kills > 0 : v > 0;
   const at = rows.findIndex((r) => r.name === s.name);
   let rank = 0;
@@ -448,10 +549,23 @@ async function api(req: IncomingMessage, path: string, query: URLSearchParams): 
       if (!card) throw new ApiError(404, 'No pilot with that name was found.');
       return { ...card };
     }
+    if (social && path === 'squads') {
+      const board = query.get('b') ?? 'xp';
+      if (!isSquadBoard(board)) throw new ApiError(400, 'No such leaderboard.');
+      return { board, rows: await social.list(board, query.get('q') ?? '') };
+    }
+    if (social && path === 'squad') return { ...await social.card(query.get('n'), bearer ? (await a.resolve(bearer))?.id ?? '' : '') };
+    if (social && path === 'social') return { ...await socialState(await a.need(bearer)) };
+    if (social && path === 'find') return { names: await social.find((await a.need(bearer)).id, query.get('u')) };
     throw new ApiError(404, 'Not found.');
   }
   if (req.method !== 'POST') throw new ApiError(405, 'Not allowed.');
   const b = await readJson(req);
+  if (social && /^(friend|unfriend|block|prefs|sq\/\w+|party\/\w+)$/.test(path)) {
+    const out = await socialApi(await a.need(bearer), social, path, b);
+    if (out) return out;
+    throw new ApiError(404, 'Not found.');
+  }
   switch (path) {
     case 'register': {
       // Guest progress moves into the new account only when there is some: an untouched guest is not worth the one allowed move.
@@ -487,6 +601,10 @@ async function api(req: IncomingMessage, path: string, query: URLSearchParams): 
     case 'delete': {
       const s = await a.remove(bearer, b.password), p = live.get(s.id);
       live.delete(s.id);
+      // The account's friendships and membership went with it; a squadron it owned passes to its next pilot.
+      nudge(parties.leave(s.id), 'party');
+      social?.refresh();
+      if (social) retag(await social.heal().catch(() => []));
       if (p) {
         unsavedAcct.delete(p);
         for (const c of clients) if (c.profile === p) { c.profile = loadProfile(null); send(c, { t: 'acct', state: 'expired' }); sendProfile(c); }
@@ -587,6 +705,7 @@ function attach(c: Client, room: GameRoom, pid: number, token: string): void {
   room.setUpgrades(pid, c.profile?.up ?? null);
   room.setSkins(pid, c.profile?.k ?? null);
   room.setRank(pid, rankIndex(c.profile?.stats.xp ?? 0));
+  room.setTag(pid, c.profile?.acct?.tag ?? '');
   emptySince.delete(room);
   send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic, map: room.map });
 }
@@ -609,18 +728,48 @@ function joinRoom(c: Client, room: GameRoom): void {
   if (c.room === room) return;
   leaveRoom(c, false);
   if (!c.profile?.acct) c.name = guestCall(c.name);
-  const p = room.addPlayer(c.name, (c.aircraft = allowed(c, c.aircraft)));
+  const acct = c.profile?.acct?.id, party = acct ? parties.get(acct) : null;
+  const p = room.addPlayer(c.name, (c.aircraft = allowed(c, c.aircraft)), false, acct ? parties.group(acct) : 0);
   if (!p) { send(c, { t: 'error', msg: 'That room is full.' }); return; }
   p.token = randomBytes(12).toString('base64url');
   tokens.set(p.token, { code: room.code, pid: p.id });
   attach(c, room, p.id, p.token);
+  // A party goes where its leader goes: members waiting in the menu are asked to follow.
+  if (party && party.leader === acct) for (const f of followers(c)) send(f, { t: 'follow', code: room.code, by: c.name });
+}
+
+/** The members of a leader's party who are connected and not in a match: they will follow the leader in. */
+function followers(c: Client): Client[] {
+  const acct = c.profile?.acct?.id, party = acct ? parties.get(acct) : null;
+  if (!party || party.leader !== acct) return [];
+  const on = online();
+  return party.members.filter((m) => m !== acct).map((m) => on.get(m)).filter((f): f is Client => !!f && !f.room);
+}
+
+/** Joins the match a friend is flying in, when that friend allows it. Works for private rooms too, without revealing the code first. */
+async function joinFriend(c: Client, rawName: unknown): Promise<void> {
+  const id = c.profile?.acct?.id, want = String(rawName ?? '').toLowerCase();
+  const t = id && social ? await social.tiesOf(id).catch(() => null) : null;
+  const friend = t?.friends.find((w) => w.name.toLowerCase() === want);
+  const room = friend && !t!.blockedBy.has(friend.id) && (friend.prefs ?? DEFAULT_PREFS).join && (friend.prefs ?? DEFAULT_PREFS).status ? online().get(friend.id)?.room : null;
+  if (c.gone) return;
+  if (!room) { send(c, { t: 'error', msg: 'That friend\'s match cannot be joined right now.' }); return; }
+  joinRoom(c, room);
 }
 
 function quickPlay(c: Client, want: unknown): void {
   const mode = want === 'ffa' || want === 'tdm' || want === 'gw' ? want : null;
+  const acct = c.profile?.acct?.id, party = acct ? parties.get(acct) : null;
   let best: GameRoom | null = null;
-  for (const r of rooms.values()) {
-    if (!r.isPublic || (mode && r.mode !== mode) || r.humanCount(true) >= MAX_PLAYERS) continue;
+  // A party member who presses Quick Play goes to the match the party is already in.
+  if (party) {
+    const on = online();
+    for (const m of party.members) { const r = on.get(m)?.room; if (m !== acct && r && r.humanCount(true) < MAX_PLAYERS) { best = r; break; } }
+  }
+  // A leader needs a room with seats for everyone who will follow.
+  const seats = 1 + followers(c).length;
+  if (!best) for (const r of rooms.values()) {
+    if (!r.isPublic || (mode && r.mode !== mode) || r.humanCount(true) + seats > MAX_PLAYERS) continue;
     if (!best || r.humanCount() > best.humanCount()) best = r;
   }
   // Each new public room opens on the next map in turn, so the maps are all in play across the server.
@@ -672,6 +821,9 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
       break;
     }
+    case 'joinFriend':
+      await joinFriend(c, m.name);
+      break;
     case 'join': {
       const room = rooms.get(String(m.code ?? '').toUpperCase().trim());
       if (room) joinRoom(c, room);
@@ -779,6 +931,7 @@ setInterval(() => {
   }
 }, 60_000);
 setInterval(() => { accounts?.tidy().catch(() => { /* housekeeping only */ }); }, 30 * 60_000);
+setInterval(() => { const on = online(); nudge(parties.sweep((id) => on.has(id)), 'party'); social?.sweep(); }, 30_000);
 
 setInterval(() => {
   const now = Date.now();

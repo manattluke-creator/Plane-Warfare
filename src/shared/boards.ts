@@ -1,6 +1,6 @@
 /** Leaderboard categories, shared by the server (which computes them) and the menu (which shows them). */
 
-export type BoardId = 'xp' | 'kills' | 'pvp' | 'targets' | 'wins' | 'kd' | 'best' | 'earned';
+export type BoardId = 'xp' | 'kills' | 'pvp' | 'targets' | 'wins' | 'kd' | 'best' | 'earned' | 'gw' | 'obj';
 export type Span = 'all' | 'week' | 'day';
 
 export interface BoardDef { id: BoardId; name: string; unit: string; note: string }
@@ -14,6 +14,8 @@ export const BOARDS: readonly BoardDef[] = [
   { id: 'kd', name: 'Kill/death ratio', unit: 'K/D', note: 'Eliminations for every time shot down.' },
   { id: 'best', name: 'Best kill streak', unit: 'in a row', note: 'Most eliminations in one life.' },
   { id: 'earned', name: 'Coins earned', unit: 'coins', note: 'All coins ever earned, whether spent or not.' },
+  { id: 'gw', name: 'Ground War victories', unit: 'wins', note: 'Ground War matches won.' },
+  { id: 'obj', name: 'Ground War objectives', unit: 'sites', note: 'Enemy sites the pilot helped to destroy in Ground War.' },
 ];
 
 export const SPANS: readonly { id: Span; name: string }[] = [{ id: 'all', name: 'All time' }, { id: 'week', name: 'This week' }, { id: 'day', name: 'Today' }];
@@ -36,5 +38,5 @@ export interface BoardPage {
 }
 export interface PilotCard {
   name: string; joined: number;
-  stats: { xp: number; kills: number; pvp: number; deaths: number; assists: number; targets: number; wins: number; matches: number; best: number; earned: number; multi: number };
+  stats: { xp: number; kills: number; pvp: number; deaths: number; assists: number; targets: number; wins: number; matches: number; best: number; earned: number; multi: number; gw: number; obj: number };
 }

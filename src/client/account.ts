@@ -58,6 +58,9 @@ async function call<T>(path: string, body?: Record<string, unknown>, auth = true
   }
 }
 
+/** One request to the squadron, friends and party API, as the signed-in pilot. */
+export const api = <T>(path: string, body?: Record<string, unknown>): Promise<T> => call<T>(path, body);
+
 type SignIn = { token: string; name: string; recovery?: string; migrated?: boolean };
 
 /** Creates an account. Any guest progress on this browser is offered along; the server decides whether it moves. */

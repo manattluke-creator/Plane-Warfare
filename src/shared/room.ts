@@ -19,6 +19,7 @@ import {
 } from './protocol.ts';
 import * as W from './weapons.ts';
 import * as S from './supply.ts';
+import { PARTY_TILT } from './social.ts';
 import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_HUNT, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
 import { SKINS, equippedSkin, type SkinState } from './skins.ts';
 
@@ -101,6 +102,8 @@ export class Player {
   supply = SUPPLY_NONE; supT = 0; ammoAcc = 0; hurtAt = -1e9; shotAt = -1e9; landed = false;
   /** Ticks with real control input this match. Used to keep idle players from earning or being farmed. */
   activeTicks = 0;
+  /** Party number (0 = flying alone) and squadron tag. */
+  group = 0; tag = '';
   killsOn = new Map<number, number>(); needTargets = true;
 
   constructor(id: number, name: string, drone: boolean) {
@@ -280,7 +283,8 @@ export class GameRoom {
     return n;
   }
 
-  addPlayer(name: string, aircraft: number, drone = false): Player | null {
+  /** `group` marks a party: its members are put on the same side while that leaves the sides close enough. */
+  addPlayer(name: string, aircraft: number, drone = false, group = 0): Player | null {
     useMap(this.map);
     if (!drone && this.humanCount(true) >= MAX_PLAYERS) return null;
     let id = 0;
@@ -288,7 +292,8 @@ export class GameRoom {
     if (id >= NO_TARGET) return null;
     const p = new Player(id, name, drone);
     p.aircraft = p.nextAircraft = aircraftDef(aircraft).id;
-    p.team = this.teams ? this.smallerTeam() : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
+    p.group = group;
+    p.team = this.teams ? this.partyTeam(group) : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
     p.respawnAt = this.time + (drone ? 800 + id * 500 : 300);
     this.players.set(id, p);
     this.rosterDirty = this.matchDirty = true;
@@ -329,6 +334,14 @@ export class GameRoom {
   }
 
   /** The pilot's rank (an index into RANKS), shown to spectators and nowhere else in the simulation. */
+  /** The squadron tag shown beside a pilot's name (empty for none). */
+  setTag(id: number, tag: string): void {
+    const p = this.players.get(id);
+    if (!p || p.drone || p.tag === tag) return;
+    p.tag = tag.slice(0, 4);
+    this.rosterDirty = true;
+  }
+
   setRank(id: number, rank: number): void {
     const p = this.players.get(id);
     if (!p || p.drone || p.rank === rank) return;
@@ -446,8 +459,10 @@ export class GameRoom {
   private roster(): RosterRow[] {
     const rows: RosterRow[] = [];
     for (const p of this.players.values()) {
-      rows.push([p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
-        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE), p.skin, p.rank]);
+      const row: RosterRow = [p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
+        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE), p.skin, p.rank];
+      if (p.tag) row.push(p.tag);
+      rows.push(row);
     }
     return rows;
   }
@@ -461,6 +476,19 @@ export class GameRoom {
     const [a, b] = this.teamPeople();
     if (a !== b) return a < b ? 0 : 1;
     return this.teamScores[0] <= this.teamScores[1] ? 0 : 1;
+  }
+
+  /** A party member joins the side the party is on, unless that side would then be too far ahead in numbers. */
+  private partyTeam(group: number): number {
+    if (group > 0) {
+      for (const o of this.players.values()) {
+        if (o.group !== group || !o.connected || o.team < 0) continue;
+        const n = this.teamPeople();
+        if (n[o.team] + 1 - n[1 - o.team] <= PARTY_TILT) return o.team;
+        break;
+      }
+    }
+    return this.smallerTeam();
   }
 
   /** Connected people on each side of a team game. */
@@ -1234,13 +1262,16 @@ export class GameRoom {
     this.sites.forEach((ss, i) => { ss.alive = SITES[i].targets.length; ss.cd = 0; ss.contrib.clear(); });
     this.targetHits.clear();
     if (this.teams) {
-      // Even the teams out, moving the most recent joiners first.
+      // Even the teams out, moving the most recent joiners first. A party stays together: pilots flying
+      // alone move before it does, and it is only split to close a gap of more than two.
       const humans = [...this.players.values()].filter((p) => !p.drone);
       for (;;) {
-        const a = humans.filter((p) => p.team === 0), b = humans.filter((p) => p.team === 1);
-        if (Math.abs(a.length - b.length) <= 1) break;
+        const a = humans.filter((p) => p.team === 0), b = humans.filter((p) => p.team === 1), gap = Math.abs(a.length - b.length);
+        if (gap <= 1) break;
         const big = a.length > b.length ? a : b;
-        big[big.length - 1].team = a.length > b.length ? 1 : 0;
+        let mover = [...big].reverse().find((p) => !p.group || !big.some((o) => o !== p && o.group === p.group));
+        if (!mover) { if (gap <= PARTY_TILT) break; mover = big[big.length - 1]; }
+        mover.team = a.length > b.length ? 1 : 0;
       }
     }
     for (const p of this.players.values()) {

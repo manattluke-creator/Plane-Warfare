@@ -37,9 +37,10 @@
             <button data-act="practice">Practice Mode</button>
           </div>
           <label class="practice-map">Practice map <select id="practice-map"></select></label>
-          <div class="nav pair" id="nav-accounts" hidden>
-            <button data-panel="leaders">Leaderboards</button>
-            <button data-panel="account">Account <span id="nav-account-who"></span></button>
+          <div class="nav pair trio" id="nav-accounts" hidden>
+            <button data-panel="leaders" title="Leaderboards">Leaders</button>
+            <button data-panel="social" title="Squadron, friends and parties">Friends <span id="nav-social" class="badge"></span></button>
+            <button data-panel="account" title="Account">Account <span id="nav-account-who"></span></button>
           </div>
           <div class="nav pair">
             <button data-panel="settings">Settings</button>
@@ -153,6 +154,18 @@
           <div class="row"><button id="lessons-go" class="primary"></button><button id="lessons-reset" class="small">Clear ticks</button></div>
         </section>
 
+        <section class="panel" id="panel-social" hidden>
+          <header><h2>Squadron &amp; Friends</h2><span id="so-state" class="muted"></span></header>
+          <div id="so-guest" class="stack" hidden>
+            <p class="muted">Squadrons, friends and parties are for registered pilots, so that a name always belongs to one person. Accounts are free and optional: guests can play every mode, map and aircraft without one.</p>
+            <div class="row"><button id="so-signin" class="primary">Log in or create an account</button></div>
+          </div>
+          <div id="so-body" class="stack">
+            <div class="seg" id="so-tab"><button data-v="friends">Friends</button><button data-v="party">Party</button><button data-v="squad">Squadron</button><button data-v="top">Top squadrons</button><button data-v="privacy">Privacy</button></div>
+            <p id="so-error" class="error" hidden></p>
+            <div id="so-view" class="so-view"></div>
+          </div>
+        </section>
         <section class="panel" id="panel-leaders" hidden>
           <header><h2>Leaderboards</h2><span id="lb-resets" class="muted"></span></header>
           <div class="seg wrap" id="lb-board"></div>

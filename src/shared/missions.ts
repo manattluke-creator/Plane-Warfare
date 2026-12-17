@@ -5,7 +5,8 @@
  */
 import type { RewardReason } from './protocol.ts';
 
-export type MissionKind = 'kills' | 'assists' | 'bombs' | 'targets' | 'sites' | 'matches' | 'wins' | 'multi';
+export type MissionKind = 'kills' | 'assists' | 'bombs' | 'targets' | 'sites' | 'matches' | 'wins' | 'multi'
+  | 'strike' | 'fighter' | 'multirole' | 'gwmatches' | 'gwwins' | 'objectives';
 export interface Mission { kind: MissionKind; goal: number; coins: number; tier: 0 | 1 | 2 }
 /** d = UTC day number the progress belongs to, p = progress per mission, c = 1 once its reward is paid. */
 export interface MissionState { d: number; p: number[]; c: number[] }
@@ -33,6 +34,17 @@ const POOLS_V2: readonly (readonly [MissionKind, number, number])[][] = [
   [...POOLS[2], ['multi', 6, 230]],
 ];
 
+/**
+ * From this UTC day (20 December 2026) the pools also offer Ground War missions and missions for one
+ * kind of aircraft. Every one of them can be done in an aircraft that is free from the start.
+ */
+export const POOLS_V3_DAY = 20807;
+const POOLS_V3: readonly (readonly [MissionKind, number, number])[][] = [
+  [...POOLS_V2[0], ['strike', 4, 60], ['fighter', 2, 60], ['gwmatches', 1, 60]],
+  [...POOLS_V2[1], ['strike', 10, 120], ['fighter', 6, 120], ['multirole', 6, 120], ['objectives', 2, 120]],
+  [...POOLS_V2[2], ['strike', 22, 220], ['fighter', 12, 220], ['objectives', 5, 230], ['gwwins', 2, 240]],
+];
+
 export const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
 export const msToReset = (ms: number): number => DAY_MS - (((ms % DAY_MS) + DAY_MS) % DAY_MS);
 
@@ -46,7 +58,7 @@ function mix(a: number, b: number): number {
 export function dailyMissions(day: number): Mission[] {
   const out: Mission[] = [];
   for (let tier = 0; tier < MISSION_COUNT; tier++) {
-    const pool = (day >= POOLS_V2_DAY ? POOLS_V2 : POOLS)[tier];
+    const pool = (day >= POOLS_V3_DAY ? POOLS_V3 : day >= POOLS_V2_DAY ? POOLS_V2 : POOLS)[tier];
     let i = mix(day, tier) % pool.length;
     while (out.some((m) => m.kind === pool[i][0])) i = (i + 1) % pool.length;
     out.push({ kind: pool[i][0], goal: pool[i][1], coins: pool[i][2], tier: tier as 0 | 1 | 2 });
@@ -65,6 +77,12 @@ export function missionText(m: Mission): string {
     case 'matches': return `Finish ${n} online match${n === 1 ? '' : 'es'}`;
     case 'wins': return `Win ${n} online match${n === 1 ? '' : 'es'}`;
     case 'multi': return `Earn ${n} multi-target bombing bonus${n === 1 ? '' : 'es'}`;
+    case 'strike': return `Destroy ${n} ground target${s} flying a bomber or attack aircraft`;
+    case 'fighter': return `Shoot down ${n} aircraft flying a fighter or interceptor`;
+    case 'multirole': return `Score ${n} kill${s} or ground target${s} flying a multirole fighter`;
+    case 'gwmatches': return `Finish ${n} Ground War match${n === 1 ? '' : 'es'}`;
+    case 'gwwins': return `Win ${n} Ground War match${n === 1 ? '' : 'es'}`;
+    case 'objectives': return `Help destroy ${n} enemy site${s} in Ground War`;
   }
 }
 
@@ -104,6 +122,18 @@ export function missionKind(why: RewardReason, coins: number): MissionKind | nul
     case 'multi': return 'multi';
     default: return null;
   }
+}
+
+/**
+ * Every mission kind a paid reward counts toward, given the mode it was earned in and the class of
+ * aircraft that earned it: the general kind, plus any Ground War or aircraft-class kind.
+ */
+export function missionKinds(why: RewardReason, coins: number, ctx: { gw: boolean; cls: string }): MissionKind[] {
+  const base = missionKind(why, coins), out: MissionKind[] = base ? [base] : [];
+  if (base === 'kills') { if (ctx.cls === 'fighter' || ctx.cls === 'interceptor') out.push('fighter'); else if (ctx.cls === 'multirole') out.push('multirole'); }
+  if (base === 'targets') { if (ctx.cls === 'bomber' || ctx.cls === 'attack') out.push('strike'); else if (ctx.cls === 'multirole') out.push('multirole'); }
+  if (ctx.gw) { if (base === 'sites') out.push('objectives'); else if (base === 'matches') out.push('gwmatches'); else if (base === 'wins') out.push('gwwins'); }
+  return out;
 }
 
 /** Adds progress for `kind` on the state's day; returns the indices of missions this completed. */

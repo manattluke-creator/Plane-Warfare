@@ -11,6 +11,7 @@ import { nextZoom, validZoom } from './ui/minimap.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import { RANKS } from '../shared/ranks.ts';
+import { tagged } from '../shared/social.ts';
 import {
   MODE_NAME, isTeamMode, BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_FIRING, PF_PROTECTED, RF_DRONE,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, decodeSnapshot, encodeInput, quantizeInput,
@@ -337,7 +338,8 @@ export class Session {
     copyFlightState(this.pred, t);
   }
 
-  private name(id: number): string { return this.roster.get(id)?.[1] ?? 'Pilot'; }
+  /** A pilot's name as shown everywhere in a match, squadron tag first. */
+  private name(id: number): string { const r = this.roster.get(id); return r ? tagged(r[1], r[12]) : 'Pilot'; }
 
   private isFriend(id: number): boolean {
     if (id === this.myId) return true;
@@ -708,7 +710,7 @@ export class Session {
     const v = this.spectated(), r = v ? this.roster.get(v.id) : undefined;
     if (!v || !r) return '';
     const rank = r[9] & RF_DRONE ? 'AI pilot' : RANKS[r[11]] ? `${RANKS[r[11]].mark} ${RANKS[r[11]].name}` : 'Pilot';
-    return `${r[1]}  ·  ${v.model.def.name}  ·  ${rank}  ·  Hull ${Math.round(clamp(v.hp, 0, 1) * 100)}%  ·  Score ${r[7]}  (${r[4]} K / ${r[5]} D)`;
+    return `${tagged(r[1], r[12])}  ·  ${v.model.def.name}  ·  ${rank}  ·  Hull ${Math.round(clamp(v.hp, 0, 1) * 100)}%  ·  Score ${r[7]}  (${r[4]} K / ${r[5]} D)`;
   }
 
   private updateCamera(dt: number): void {

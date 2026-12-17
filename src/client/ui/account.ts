@@ -273,6 +273,7 @@ export class AccountPanels {
       ['Eliminations', num(s.kills)], ['Against real pilots', num(s.pvp)], ['Against AI and others', num(s.kills - s.pvp)],
       ['Shot down', num(s.deaths)], ['Kill/death ratio', (s.kills / Math.max(s.deaths, 1)).toFixed(2)], ['Assists', num(s.assists)],
       ['Ground targets', num(s.targets)], ['Matches won', `${num(s.wins)} of ${num(s.matches)}`], ['Best kill streak', num(s.best)], ['Multi-target bonuses', num(s.multi ?? 0)],
+      ['Ground War victories', num(s.gw ?? 0)], ['Ground War objectives', num(s.obj ?? 0)],
       ['Coins earned', num(s.earned)], ['Joined', new Date(c.joined).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })],
     ];
     $('lb-card-stats').replaceChildren(...rows.map(([k, v]) => { const d = el('div'); d.append(el('span', k), el('b', v)); return d; }));

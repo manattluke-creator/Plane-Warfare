@@ -15,7 +15,7 @@ import {
 } from '../src/shared/protocol.ts';
 import { MAX_PLAYERS } from '../src/shared/room.ts';
 import { BOT_FILL_GW } from '../src/shared/bots.ts';
-import { MAP_COUNT } from '../src/shared/map.ts';
+import { MAP_COUNT, MAP_INFO } from '../src/shared/map.ts';
 import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
 import { upgradeCost } from '../src/shared/aircraft.ts';
 import { createHmac } from 'node:crypto';
@@ -51,6 +51,8 @@ class Bot {
   profile: ProfileMessage | null = null; save = '';
   /** Account session token (empty for a guest) and the latest account notice from the server. */
   tok = ''; notice = '';
+  /** Room codes the party leader asked this pilot to follow into, and the social nudges received. */
+  follows: string[] = []; nudges: string[] = [];
   private seq = 0;
   private waiters: { ok: (m: ServerMessage) => void; types: string[] }[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -78,6 +80,8 @@ class Bot {
       else if (m.t === 'ev') this.events.push(...m.e);
       else if (m.t === 'profile') { this.profile = m; if (!m.acct) this.save = m.save; }
       else if (m.t === 'acct') this.notice = m.state;
+      else if (m.t === 'follow') this.follows.push(m.code);
+      else if (m.t === 'social') this.nudges.push(`${m.k ?? ''}:${m.from ?? ''}`);
       const i = this.waiters.findIndex((w) => w.types.includes(m.t));
       if (i >= 0) this.waiters.splice(i, 1)[0].ok(m);
     };
@@ -798,4 +802,115 @@ test('leaderboards: server-recorded results, ranked and filtered, with the pilot
   assert.equal((await api('board?b=coins')).status, 400);
   assert.equal((await api("board?b=xp&t=day' OR 1=1")).status, 400);
   assert.equal(((await api('board?b=kills&page=99')) as Page).page, 1, 'page numbers are clamped');
+});
+
+test('squadrons, friends and parties over the network: tags in the roster, parties matched onto one side, friends joined, privacy respected', { timeout: 60_000 }, async () => {
+  const PW = 'correct-horse-7';
+  const mk = async (name: string): Promise<Bot> => {
+    const b = new Bot(name);
+    const reg = await api('register', { username: name, password: PW });
+    assert.equal(reg.status, 200, String(reg.error));
+    b.tok = String(reg.token);
+    return b.connect();
+  };
+  const lead = await mk('SqLeader'), wing = await mk('SqWing'), third = await mk('SqThird'), out = await mk('Outsider');
+  const guest = await new Bot('Just Visiting').connect();
+  type State = { friends: { name: string; status: string; where?: string; joinable?: boolean; friend?: boolean; mate?: boolean }[]; inbound: string[]; outbound: string[]; blocked: string[];
+    squad: { name: string; tag: string; role: number } | null; party: { leader: string; members: { name: string; status: string }[]; invited: string[] } | null; partyInvites: string[]; mates: { name: string }[]; prefs: Record<string, unknown> };
+  const state = async (b: Bot): Promise<State> => { const r = await api('social', undefined, b.tok); assert.equal(r.status, 200, String(r.error)); return r as unknown as State; };
+  const ok = async (path: string, body: Record<string, unknown>, b: Bot): Promise<ApiReply> => { const r = await api(path, body, b.tok); assert.equal(r.status, 200, `${path}: ${String(r.error)}`); return r; };
+
+  // Guests have none of this, and are refused politely; a made-up token is no better.
+  for (const path of ['social', 'find?u=sq']) assert.equal((await api(path)).status, 401, path);
+  for (const path of ['friend', 'sq/create', 'party/invite', 'block', 'prefs']) assert.equal((await api(path, { name: 'SqLeader', tag: 'XX' })).status, 401, path);
+  assert.equal((await api('friend', { name: 'SqWing' }, 'x'.repeat(40))).status, 401);
+  assert.equal((await api('sq/nonsense', {}, lead.tok)).status, 404);
+
+  // A squadron: created, asked to join, approved.
+  assert.deepEqual((await api('find?u=sqw', undefined, lead.tok)).names, ['SqWing']);
+  const made = await ok('sq/create', { name: 'Night Owls', tag: 'owl', open: false }, lead);
+  assert.deepEqual([made.name, made.tag], ['Night Owls', 'OWL']);
+  assert.equal((await api('sq/create', { name: 'Night Owls', tag: 'OWX' }, wing.tok)).status, 409);
+  assert.equal((await ok('sq/join', { name: 'Night Owls' }, wing)).joined, false);
+  await until(() => lead.nudges.includes('squad:SqWing'), 2000, 'the owner hears of the request');
+  assert.equal((await api('sq/answer', { name: 'SqWing', ok: true }, out.tok)).status, 409, 'an outsider cannot approve anyone');
+  assert.equal((await api('sq/answer', { name: 'SqWing', ok: true }, wing.tok)).status, 409, 'nor can the applicant');
+  await ok('sq/answer', { name: 'SqWing', ok: true }, lead);
+  const card = await api('squad?n=owl', undefined, lead.tok);
+  assert.deepEqual((card.members as { name: string; role: number }[]).map((m) => [m.name, m.role]), [['SqLeader', 2], ['SqWing', 0]]);
+  assert.deepEqual(card.requests, []);
+  assert.equal((await api('squad?n=Night%20Owls')).requests, undefined, 'the public page has no waiting list');
+  assert.equal((await api('sq/kick', { name: 'SqLeader' }, wing.tok)).status, 403);
+  assert.ok(((await api('squads?b=xp')).rows as { tag: string }[]).some((r) => r.tag === 'OWL'), 'listed on the squadron leaderboard');
+  assert.equal((await api('squads?b=coins')).status, 400);
+
+  // Friends, with who is online.
+  assert.equal((await ok('friend', { name: 'SqWing' }, lead)).friends, false);
+  await until(() => wing.nudges.includes('friend:SqLeader'), 2000, 'the request is announced');
+  assert.deepEqual((await state(wing)).inbound, ['SqLeader']);
+  assert.equal((await ok('friend', { name: 'SqLeader' }, wing)).friends, true);
+  await ok('friend', { name: 'SqWing' }, third); await ok('friend', { name: 'SqThird' }, wing);
+  let s = await state(lead);
+  assert.deepEqual(s.friends, [{ name: 'SqWing', status: 'on', friend: true, mate: true }]);
+  assert.deepEqual([s.squad, s.party, s.mates], [{ name: 'Night Owls', tag: 'OWL', role: 2 }, null, []]);
+
+  // A party: friends and squadron mates only, by invitation, and only the invited pilot can accept.
+  assert.equal((await api('party/invite', { name: 'Outsider' }, lead.tok)).status, 403);
+  assert.equal((await api('party/accept', { name: 'SqLeader' }, wing.tok)).status, 404, 'nothing to accept yet');
+  await ok('party/invite', { name: 'SqWing' }, lead);
+  await until(() => wing.nudges.includes('party:SqLeader'), 2000, 'the invitation is announced');
+  assert.deepEqual((await state(wing)).partyInvites, ['SqLeader']);
+  assert.equal((await api('party/accept', { name: 'SqLeader' }, third.tok)).status, 404, 'an invitation is for one pilot');
+  await ok('party/accept', { name: 'SqLeader' }, wing);
+  s = await state(lead);
+  assert.deepEqual(s.party, { leader: 'SqLeader', members: [{ name: 'SqLeader', status: 'on' }, { name: 'SqWing', status: 'on' }], invited: [] });
+  assert.equal((await api('party/invite', { name: 'SqThird' }, wing.tok)).status, 403, 'only the leader invites');
+  assert.equal((await api('party/kick', { name: 'SqLeader' }, wing.tok)).status, 403);
+
+  // The leader goes into matchmaking: the party is told where, lands on the same side, and wears its tag.
+  const w = await lead.enter({ t: 'quick', mode: 'tdm' });
+  await until(() => wing.follows.includes(w.code), 2000, 'the party is asked to follow');
+  assert.deepEqual(third.follows, [], 'nobody else is');
+  await wing.enter({ t: 'join', code: wing.follows[0] });
+  lead.fly(() => ({ roll: 0.15, pitch: 0.2, throttle: 0.7 })); wing.fly(() => ({ roll: -0.15, pitch: 0.2, throttle: 0.7 }));
+  await until(() => !!lead.me() && lead.roster.some((r) => r[0] === wing.id), 3000, 'both in the roster');
+  const rowOf = (viewer: Bot, b: Bot): RosterRow => viewer.roster.find((r) => r[0] === b.id)!;
+  assert.equal(rowOf(lead, wing)[2], lead.me()![2], 'party members are on the same side');
+  await until(() => rowOf(lead, wing)[12] === 'OWL' && lead.me()![12] === 'OWL', 3000, 'squadron tags in the roster');
+  await guest.enter({ t: 'join', code: w.code });
+  await until(() => lead.roster.some((r) => r[0] === guest.id), 3000, 'a guest in the same room');
+  assert.equal(rowOf(lead, guest).length, 12, 'a guest has no tag, and plays as ever');
+
+  // Friends see where a friend is flying and can join; pilots who are not friends cannot.
+  let t = await state(third);
+  assert.deepEqual(t.friends, [{ name: 'SqWing', status: 'game', friend: true, mate: false, where: `Team Deathmatch · ${MAP_INFO[w.map ?? 0].name}`, joinable: true }]);
+  assert.equal((await state(lead)).friends[0].joinable, false, 'already in the same match');
+  const refusal = await out.ask({ t: 'joinFriend', name: 'SqWing' }, 'welcome', 'error');
+  assert.equal(refusal.t, 'error');
+  assert.equal((await guest.ask({ t: 'joinFriend', name: 'SqLeader' }, 'welcome', 'error')).t, 'error');
+  assert.equal((await third.enter({ t: 'joinFriend', name: 'sqwing' })).code, w.code);
+  third.send({ t: 'leave' });
+  // Privacy: a pilot can stop friends joining, or hide being online at all.
+  await ok('prefs', { requests: true, invites: 0, status: true, join: false }, wing);
+  assert.equal((await state(third)).friends[0].joinable, false);
+  assert.equal((await third.ask({ t: 'joinFriend', name: 'SqWing' }, 'welcome', 'error')).t, 'error');
+  await ok('prefs', { requests: true, invites: 2, status: false, join: true }, wing);
+  t = await state(third);
+  assert.deepEqual([t.friends[0].status, t.friends[0].where, t.friends[0].joinable], ['off', undefined, undefined]);
+  assert.equal((await api('party/invite', { name: 'SqWing' }, third.tok)).status, 403, 'invitations switched off');
+  await ok('prefs', {}, wing);
+
+  // Leaving the squadron takes the tag off at once; blocking ends the friendship and the shared party.
+  await ok('sq/leave', {}, wing);
+  await until(() => rowOf(lead, wing).length === 12, 3000, 'the tag is gone from the roster');
+  assert.equal(lead.me()![12], 'OWL');
+  await ok('block', { name: 'SqLeader' }, wing);
+  s = await state(lead);
+  assert.deepEqual([s.friends, s.party, s.blocked], [[], null, []]);
+  assert.deepEqual((await state(wing)).blocked, ['SqLeader']);
+  assert.equal((await api('friend', { name: 'SqWing' }, lead.tok)).status, 403);
+  assert.equal((await api('party/invite', { name: 'SqWing' }, lead.tok)).status, 403);
+  // None of it touched anybody's progress.
+  assert.equal(wing.profile!.coins, 200);
+  for (const b of [lead, wing, third, out, guest]) b.close();
 });

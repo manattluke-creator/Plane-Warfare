@@ -256,3 +256,19 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 @media (max-height: 720px) { .lesson small { display: none; } .lessons { gap: 0.2rem; margin: 0.4rem 0 0.5rem; } #tutor { top: 50px; font-size: 0.8rem; } }
 .hud-spec { position: absolute; bottom: 9%; left: 50%; transform: translateX(-50%); text-align: center; background: rgb(4 14 22 / 0.62); border: 1px solid rgb(255 255 255 / 0.18); border-top: 3px solid #5ac8ff; padding: 4px 14px 5px; color: #fff; white-space: nowrap; max-width: 96vw; }
 .hud-spec-tag { font-size: 0.66rem; letter-spacing: 0.18em; color: #5ac8ff; font-weight: 700; } .hud-spec-main { font-size: 0.9rem; font-weight: 700; } .hud-spec-keys { font-size: 0.7rem; color: #a9b8c4; }
+
+/* ---- squadron, friends and parties ---- */
+.nav.pair.trio > button { padding-left: 0.45rem; padding-right: 0.2rem; font-size: 0.86rem; letter-spacing: 0.01em; }
+.badge:not(:empty) { display: inline-block; min-width: 1.1rem; padding: 0 0.3rem; border-radius: 0.6rem; background: #d8432f; color: #fff; font-size: 0.7rem; line-height: 1.1rem; text-align: center; letter-spacing: 0; }
+.so-view { display: flex; flex-direction: column; gap: 0.35rem; }
+.so-view h3 { font-size: 0.82rem; letter-spacing: 0.08em; text-transform: uppercase; color: #ffd27a; margin-top: 0.5rem; }
+.so-line { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.5rem; background: rgb(8 16 24 / 0.55); border-left: 3px solid rgb(255 255 255 / 0.18); }
+.so-line.st-on { border-left-color: #5fd38d; } .so-line.st-game { border-left-color: #ffd27a; } .so-line.st-off { opacity: 0.75; }
+.so-who { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; } .so-who b { white-space: nowrap; } .so-who span { font-size: 0.8rem; }
+.so-acts { display: flex; flex-wrap: wrap; gap: 0.3rem; justify-content: flex-end; }
+.so-entry input, .so-form input { text-transform: none; }
+.so-form { display: flex; gap: 0.4rem; flex-wrap: wrap; } .so-form input, .so-form select { padding: 0.45rem 0.6rem; background: rgb(8 16 24 / 0.8); border: 1px solid rgb(255 255 255 / 0.25); color: inherit; font: inherit; min-width: 0; }
+.so-form input { flex: 1 1 10rem; } .so-form input.so-tag { flex: 0 0 5rem; text-transform: uppercase; }
+.so-card { border: 1px solid rgb(255 210 122 / 0.5); padding: 0.7rem; display: flex; flex-direction: column; gap: 0.4rem; background: rgb(8 16 24 / 0.75); }
+.so-view label.check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; } .so-view label.check select { padding: 0.3rem; background: rgb(8 16 24 / 0.8); border: 1px solid rgb(255 255 255 / 0.25); color: inherit; font: inherit; }
+.so-view button.link { background: none; border: 0; padding: 0; color: #ffd27a; font: inherit; text-align: left; cursor: pointer; text-transform: none; letter-spacing: 0; }

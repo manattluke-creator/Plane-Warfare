@@ -4,17 +4,17 @@
  * leaderboards. Everything read from either place is cleaned here before it is trusted.
  */
 import { AIRCRAFT, cleanLevels, cleanOwned } from '../src/shared/aircraft.ts';
-import { cleanMissions, freshMissions, type MissionState } from '../src/shared/missions.ts';
-import type { PlayerStats } from '../src/shared/protocol.ts';
-import { legacyXp } from '../src/shared/ranks.ts';
+import { addProgress, cleanMissions, freshMissions, missionKinds, type MissionState } from '../src/shared/missions.ts';
+import type { PlayerStats, RewardReason } from '../src/shared/protocol.ts';
+import { legacyXp, xpFor } from '../src/shared/ranks.ts';
 import { cleanSkins, type SkinState } from '../src/shared/skins.ts';
 
 export const START_COINS = 200;
 export const MAX_COINS = 1e7;
 
 /** One day's or one week's tallies; `k` is the day or week number they belong to. */
-export interface Period { k: number; xp: number; kills: number; pvp: number; targets: number; wins: number; matches: number; deaths: number; earned: number; best: number }
-export const PERIOD_KEYS = ['xp', 'kills', 'pvp', 'targets', 'wins', 'matches', 'deaths', 'earned', 'best'] as const;
+export interface Period { k: number; xp: number; kills: number; pvp: number; targets: number; wins: number; matches: number; deaths: number; earned: number; best: number; gw: number; obj: number }
+export const PERIOD_KEYS = ['xp', 'kills', 'pvp', 'targets', 'wins', 'matches', 'deaths', 'earned', 'best', 'gw', 'obj'] as const;
 
 export interface Profile {
   id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats; m: MissionState; k: SkinState;
@@ -23,7 +23,7 @@ export interface Profile {
   /** Per-aircraft records by aircraft key: [kills, deaths, ground targets, XP]. */
   pa: Record<string, number[]>;
   /** Set for a signed-in account; such a profile is stored in the database rather than the browser. */
-  acct?: { id: string; name: string; created: number; /** True once a guest's progress has been moved in (allowed once). */ moved: boolean };
+  acct?: { id: string; name: string; created: number; /** True once a guest's progress has been moved in (allowed once). */ moved: boolean; /** Squadron tag, looked up when the account is loaded (never stored with the profile). */ tag?: string };
   d?: Period; w?: Period;
 }
 
@@ -35,7 +35,7 @@ export const whole = (v: unknown, max: number): number => Math.min(max, Math.max
 export const weekOf = (day: number): number => Math.floor((day + 3) / 7);
 
 export function freshPeriod(k: number): Period {
-  return { k, xp: 0, kills: 0, pvp: 0, targets: 0, wins: 0, matches: 0, deaths: 0, earned: 0, best: 0 };
+  return { k, xp: 0, kills: 0, pvp: 0, targets: 0, wins: 0, matches: 0, deaths: 0, earned: 0, best: 0, gw: 0, obj: 0 };
 }
 
 function cleanPeriod(v: unknown, k: number): Period {
@@ -63,7 +63,7 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
   const kills = whole(st.kills, 1e7), earned = whole(st.earned, 1e9);
   // Saves written before XP and the PvP count existed: every kill then was on a real pilot, and XP is
   // credited from what had been earned, so nobody starts over.
-  const old = st.xp === undefined;
+  const old = st.xp === undefined, gw = whole(st.gw, 1e7), obj = whole(st.obj, 1e7);
   return {
     id, n: whole(d.n, 1e9), coins: whole(d.c, MAX_COINS), up,
     stats: {
@@ -71,6 +71,8 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
       wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned,
       pvp: old ? kills : Math.min(kills, whole(st.pvp, 1e7)), best: whole(st.best, 1e4), xp: old ? legacyXp(earned) : whole(st.xp, 1e9),
       multi: whole(st.multi, 1e7),
+      // Ground War figures appear only once earned, so older saves read back exactly as they were written.
+      ...(gw > 0 ? { gw } : {}), ...(obj > 0 ? { obj } : {}),
     },
     m: cleanMissions(d.m) ?? freshMissions(day),
     k: cleanSkins(d.k, AIRCRAFT.map((a) => a.key)),
@@ -131,6 +133,53 @@ export function mergeGuest(a: Profile, g: Profile): Profile {
   s.xp = Math.min(1e9, s.xp + t.xp);
   s.best = Math.max(s.best, t.best);
   s.multi = Math.min(1e7, (s.multi ?? 0) + (t.multi ?? 0));
+  for (const key of ['gw', 'obj'] as const) { const v = Math.min(1e7, (s[key] ?? 0) + (t[key] ?? 0)); if (v > 0) s[key] = v; }
   a.n++;
   return a;
+}
+
+const STAT: Partial<Record<RewardReason, Exclude<keyof PlayerStats, 'multi' | 'gw' | 'obj'>>> = { kill: 'kills', assist: 'assists', target: 'targets', win: 'wins', match: 'matches', death: 'deaths' };
+
+/** Adds coins a profile earned (never coins it was merely handed back) to its lifetime and period totals. */
+export function earnCoins(p: Profile, coins: number, day: number): void {
+  rollPeriods(p, day);
+  p.coins = Math.min(MAX_COINS, p.coins + coins);
+  p.stats.earned = Math.min(1e9, p.stats.earned + coins);
+  if (p.d) p.d.earned += coins;
+  if (p.w) p.w.earned += coins;
+}
+
+/**
+ * Writes one reward a room paid into a profile: coins, XP, lifetime and period statistics, the record
+ * of the aircraft flown, Ground War figures and daily missions. `n` is 1 for a full kill on a real
+ * pilot, or the length of a streak. Returns the XP earned.
+ */
+export function credit(p: Profile, coins: number, why: RewardReason, n: number, day: number, ctx: { gw: boolean; key?: string; cls?: string }): number {
+  p.n++;
+  earnCoins(p, coins, day);
+  const xp = xpFor(why, coins, why === 'kill' && n === 1), stat = STAT[why];
+  p.stats.xp = Math.min(1e9, p.stats.xp + xp);
+  if (stat) p.stats[stat]++;
+  if (why === 'kill' && n === 1) p.stats.pvp++;
+  if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);
+  if (why === 'multi') p.stats.multi = Math.min(1e7, (p.stats.multi ?? 0) + 1);
+  // Ground War: victories, and every enemy site the pilot had a hand in destroying.
+  const war = !ctx.gw ? null : why === 'win' ? 'gw' : why === 'complex' ? 'obj' : null;
+  if (war) p.stats[war] = Math.min(1e7, (p.stats[war] ?? 0) + 1);
+  if (ctx.key) {
+    const rec = (p.pa[ctx.key] ??= PA_KEYS.map(() => 0));
+    if (why === 'kill') rec[0]++; else if (why === 'death') rec[1]++; else if (why === 'target') rec[2]++;
+    rec[3] = Math.min(1e9, rec[3] + xp);
+  }
+  for (const t of [p.d, p.w]) {
+    if (!t) continue;
+    t.xp += xp;
+    if (stat && stat !== 'assists') t[stat]++;
+    if (why === 'kill' && n === 1) t.pvp++;
+    if (why === 'streak' && n > t.best) t.best = n;
+    if (war) t[war]++;
+  }
+  // Daily missions advance only from rewards a room actually paid, so Practice Mode and warm-up never count.
+  for (const kind of missionKinds(why, coins, { gw: ctx.gw, cls: ctx.cls ?? '' })) addProgress(p.m, kind);
+  return xp;
 }

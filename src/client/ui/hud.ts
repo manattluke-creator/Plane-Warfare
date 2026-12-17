@@ -9,6 +9,7 @@ import { MAP_INFO } from '../../shared/map.ts';
 import { Minimap } from './minimap.ts';
 import { streakRank } from '../../shared/weapons.ts';
 import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow, MODE_NAME, isTeamMode } from '../../shared/protocol.ts';
+import { tagged } from '../../shared/social.ts';
 
 export interface HudStatus {
   alive: boolean;
@@ -537,7 +538,7 @@ export class Hud {
       for (const h of ['Pilot', 'Aircraft', 'Score', 'K', 'D', 'A', 'Ping']) el('th', '', head, h);
       for (const r of list) {
         const tr = el('tr', r[0] === myId ? 'me' : '', table);
-        el('td', '', tr, r[1] + (r[9] & RF_OFFLINE ? ' (reconnecting)' : ''));
+        el('td', '', tr, tagged(r[1], r[12]) + (r[9] & RF_OFFLINE ? ' (reconnecting)' : ''));
         el('td', '', tr, AIRCRAFT[r[3]]?.name ?? '');
         for (const n of [r[7], r[4], r[5], r[6]]) el('td', '', tr, String(n));
         el('td', '', tr, r[9] & RF_DRONE ? 'AI' : String(r[8]));

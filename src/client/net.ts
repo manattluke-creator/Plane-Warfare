@@ -64,6 +64,11 @@ export type ConnectStage = 'connecting' | 'waking';
 
 interface Waiter { types: string[]; resolve: (m: ServerMessage) => void; reject: (e: Error) => void; timer: number }
 
+type SocialNote = Extract<ServerMessage, { t: 'follow' | 'social' }>;
+let socialHook: ((m: SocialNote) => void) | null = null;
+/** Party and friend notices arrive on whichever connection is open, in the menu or in a match. */
+export function onSocial(fn: (m: SocialNote) => void): void { socialHook = fn; }
+
 export class WsLink implements Link {
   readonly online = true;
   rtt = 0;
@@ -141,6 +146,7 @@ export class WsLink implements Link {
     if (m.t === 'pong') { this.rtt = this.rtt ? this.rtt * 0.7 + (performance.now() - m.c) * 0.3 : performance.now() - m.c; return; }
     if (m.t === 'profile') setProfile(m);
     if (m.t === 'acct') { serverNotice(m.state); return; }
+    if (m.t === 'follow' || m.t === 'social') { socialHook?.(m); return; }
     if (m.t === 'welcome') {
       this.token = m.token;
       if (this.resuming) { this.resuming = false; this.onStatus?.('open'); }

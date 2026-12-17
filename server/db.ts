@@ -78,6 +78,56 @@ const STEPS: string[][] = [
       at bigint NOT NULL
     )`,
   ],
+  // Squadrons, friends and blocking. Only new tables: nothing that already exists is touched.
+  [
+    `CREATE TABLE IF NOT EXISTS squadrons (
+      id text PRIMARY KEY,
+      name text NOT NULL,
+      uname text NOT NULL UNIQUE,
+      tag text NOT NULL UNIQUE,
+      open boolean NOT NULL DEFAULT false,
+      bank jsonb NOT NULL DEFAULT '{}'::jsonb,
+      created bigint NOT NULL
+    )`,
+    // The account is the key, so one pilot can never be in two squadrons.
+    `CREATE TABLE IF NOT EXISTS squad_members (
+      account text PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      squad text NOT NULL REFERENCES squadrons(id) ON DELETE CASCADE,
+      role smallint NOT NULL DEFAULT 0,
+      base jsonb NOT NULL DEFAULT '{}'::jsonb,
+      joined bigint NOT NULL
+    )`,
+    'CREATE INDEX IF NOT EXISTS squad_members_squad ON squad_members (squad)',
+    // invited = true: the squadron asked the pilot; false: the pilot asked the squadron.
+    `CREATE TABLE IF NOT EXISTS squad_asks (
+      squad text NOT NULL REFERENCES squadrons(id) ON DELETE CASCADE,
+      account text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      invited boolean NOT NULL,
+      at bigint NOT NULL,
+      PRIMARY KEY (squad, account)
+    )`,
+    'CREATE INDEX IF NOT EXISTS squad_asks_account ON squad_asks (account)',
+    // a asked b; ok once b has accepted.
+    `CREATE TABLE IF NOT EXISTS friends (
+      a text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      b text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      ok boolean NOT NULL DEFAULT false,
+      at bigint NOT NULL,
+      PRIMARY KEY (a, b)
+    )`,
+    'CREATE INDEX IF NOT EXISTS friends_b ON friends (b)',
+    `CREATE TABLE IF NOT EXISTS blocks (
+      a text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      b text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      at bigint NOT NULL,
+      PRIMARY KEY (a, b)
+    )`,
+    'CREATE INDEX IF NOT EXISTS blocks_b ON blocks (b)',
+    `CREATE TABLE IF NOT EXISTS social_prefs (
+      account text PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      prefs jsonb NOT NULL
+    )`,
+  ],
 ];
 
 export async function migrate(sql: Sql): Promise<void> {

@@ -4,11 +4,12 @@ import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import { MAP_INFO, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
-import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
+import { LocalLink, WsLink, onSocial, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
 import { session as accountSession, sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
 import { AccountPanels } from './account.ts';
+import { SocialPanel } from './social.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
 import { LIVERY } from '../render/models.ts';
@@ -85,6 +86,7 @@ export class Menu {
   private retryTimer = 0;
   private cancelled = false;
   private accounts: AccountPanels;
+  private social: SocialPanel;
 
   constructor(game: Game, settings: Settings) {
     this.game = game;
@@ -179,6 +181,20 @@ export class Menu {
       relink: () => { if (!this.game.session) this.lobby(true).catch(() => { /* reported on the status line */ }); },
       alert: (text) => this.alert(text), ask: (text, yes) => this.ask(text, yes), callsign: () => this.s.name,
     });
+    this.social = new SocialPanel({
+      alert: (text) => this.alert(text), ask: (text, yes) => this.ask(text, yes), flying: () => !!this.game.session,
+      openAccount: () => this.openPanel('account'),
+      joinFriend: (name) => { if (!this.game.session) void this.enter(`Joining ${name}'s match…`, { t: 'joinFriend', name }); else this.alert('Leave your current match first.'); },
+    });
+    // The squadron boards live with the squadrons; the Leaderboards panel points the way.
+    const toSquads = $('lb-board').appendChild(document.createElement('button'));
+    toSquads.textContent = 'Squadrons ›';
+    toSquads.addEventListener('click', () => { this.openPanel('social'); this.social.showTop(); });
+    onSocial((m) => {
+      if (m.t === 'social') { this.social.nudge(m.k, m.from); return; }
+      // The party leader has entered a match: follow from the menu, never out of a match already being flown.
+      if (!this.game.session && !this.busyNow) void this.enter(`Following ${m.by} into a match…`, { t: 'join', code: m.code });
+    });
     setInterval(() => this.tickMissions(), 20_000);
     addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !this.game.session || !$('modal').hidden) return;
@@ -253,6 +269,7 @@ export class Menu {
     if (name === 'aircraft') this.showAircraft();
     if (name === 'training') this.buildLessons();
     this.accounts?.open(name);
+    this.social?.open(name);
     this.previewSkin();
     this.stopCapture();
   }
@@ -629,6 +646,12 @@ export class Menu {
       }
     });
     if (a !== mine) nums.append(`  (white marks and differences: your ${mine.name})`);
+    // What the pilot has done in this aircraft in online matches, as the server recorded it.
+    const rec = p?.pa?.[a.key], record = info.appendChild(document.createElement('div'));
+    record.className = 'nums record';
+    record.textContent = rec && rec.some((v) => v > 0)
+      ? `Your record in the ${a.name}: ${rec[0]} kills · shot down ${rec[1]} times · ${rec[2]} ground targets · ${rec[3].toLocaleString('en-US')} XP`
+      : `No online record in the ${a.name} yet.`;
 
     $('aircraft-lock').hidden = own;
     $('hangar-owned').hidden = !own;
