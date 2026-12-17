@@ -16,12 +16,39 @@ export interface GunDef {
   mounts: Vec3Tuple[];
 }
 
+export type AircraftClass = 'fighter' | 'interceptor' | 'bomber' | 'attack' | 'multirole';
+/** The five classes, in the order the Hangar lists them, each with the trait every aircraft of the class shares. */
+export const CLASSES: { id: AircraftClass; name: string; plural: string; blurb: string; trait: string }[] = [
+  { id: 'fighter', name: 'Fighter', plural: 'Fighters', blurb: 'Balanced speed and agility for winning dogfights.', trait: 'Dogfight radar: locks missiles 25% faster.' },
+  { id: 'interceptor', name: 'Interceptor', plural: 'Interceptors', blurb: 'The fastest aircraft, built to run enemies down.', trait: 'Afterburner: a four-second burst of speed, then a 16-second cool-down.' },
+  { id: 'bomber', name: 'Bomber', plural: 'Bombers', blurb: 'Slow and tough, with a deep bomb bay.', trait: 'Heavy bombs with a 35% wider blast, and six flares instead of four.' },
+  { id: 'attack', name: 'Attack', plural: 'Attack aircraft', blurb: 'Armoured ground-attack aircraft.', trait: 'Armoured hull: 40% less damage from anti-aircraft guns, and cannon rounds hit ground targets 60% harder.' },
+  { id: 'multirole', name: 'Multirole', plural: 'Multirole fighters', blurb: 'Capable in the air and against the ground.', trait: 'Quick turnaround: airfields repair and re-arm it 40% faster.' },
+];
+
 export interface AircraftDef {
   id: number;
   key: string;
   name: string;
+  cls: AircraftClass;
   role: string;
   blurb: string;
+  /** Coins to unlock (0 = every pilot has it) and the lowest rank (index into RANKS) that may buy it. */
+  price: number;
+  rank: number;
+  // Class traits. Every aircraft of a class has the same one; they are plain numbers so the server and the client agree.
+  /** Fighters: how fast this aircraft's own missile lock builds (1 = stock). */
+  lockRate?: number;
+  /** Interceptors: afterburner. Top speed and thrust multipliers while lit, how long it burns and how long it then cools, seconds. */
+  boost?: { speed: number; accel: number; secs: number; cd: number };
+  /** Bombers: bomb blast radius multiplier, and flares carried. */
+  blast?: number;
+  flares?: number;
+  /** Attack aircraft: share of anti-aircraft damage taken, and gun damage multiplier against ground targets. */
+  aaTaken?: number;
+  groundGun?: number;
+  /** Multirole: how fast an airfield services this aircraft (1 = stock). */
+  supplyRate?: number;
   /** Level top speed at full throttle, m/s. */
   maxSpeed: number;
   /** Stall speed, m/s. */
@@ -57,9 +84,16 @@ export interface AircraftDef {
   rating: { speed: number; agility: number; armor: number; firepower: number };
 }
 
+const BOOST = { speed: 1.2, accel: 2.2, secs: 4, cd: 16 };
+
+/**
+ * The first five aircraft are free for everyone and always will be. The rest are bought with coins
+ * once the pilot holds the rank shown; they are specialised rather than stronger, and each gives
+ * something up for what it does best.
+ */
 export const AIRCRAFT: AircraftDef[] = [
   {
-    id: 0, key: 'skylance', name: 'Skylance', role: 'Multirole fighter',
+    id: 0, key: 'skylance', name: 'Skylance', cls: 'multirole', role: 'Multirole fighter', price: 0, rank: 0, supplyRate: 1.4,
     blurb: 'Balanced all-rounder with good speed, a solid turn rate and two missiles.',
     maxSpeed: 235, minSpeed: 55, accel: 30, pitchRate: 1.45, rollRate: 3.3, yawRate: 0.45, response: 3.4, gLimit: 30,
     hp: 120, hitRadius: 6, lockTimeMul: 1,
@@ -69,7 +103,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 7, agility: 7, armor: 6, firepower: 6 },
   },
   {
-    id: 1, key: 'razorwing', name: 'Razorwing', role: 'Interceptor',
+    id: 1, key: 'razorwing', name: 'Razorwing', cls: 'interceptor', role: 'Interceptor', price: 0, rank: 0, boost: BOOST,
     blurb: 'Delta-wing interceptor with canards. Fastest acceleration and roll, but fragile.',
     maxSpeed: 250, minSpeed: 60, accel: 36, pitchRate: 1.5, rollRate: 4.3, yawRate: 0.5, response: 4.2, gLimit: 32,
     hp: 90, hitRadius: 5.5, lockTimeMul: 1,
@@ -79,7 +113,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 9, agility: 9, armor: 3, firepower: 5 },
   },
   {
-    id: 2, key: 'ironhide', name: 'Ironhide', role: 'Heavy gunship',
+    id: 2, key: 'ironhide', name: 'Ironhide', cls: 'attack', role: 'Heavy gunship', price: 0, rank: 0, aaTaken: 0.6, groundGun: 1.6,
     blurb: 'Twin-engine brawler. Thick armour, four cannons and four missiles, but slow to turn.',
     maxSpeed: 205, minSpeed: 52, accel: 24, pitchRate: 1.1, rollRate: 2.3, yawRate: 0.4, response: 2.6, gLimit: 26,
     hp: 190, hitRadius: 7.5, lockTimeMul: 1,
@@ -92,7 +126,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 5, agility: 4, armor: 10, firepower: 9 },
   },
   {
-    id: 3, key: 'nightshade', name: 'Nightshade', role: 'Stealth fighter',
+    id: 3, key: 'nightshade', name: 'Nightshade', cls: 'fighter', role: 'Stealth fighter', price: 0, rank: 0, lockRate: 1.25,
     blurb: 'The fastest airframe. Its faceted hull makes enemy missiles take far longer to lock on.',
     maxSpeed: 262, minSpeed: 58, accel: 31, pitchRate: 1.3, rollRate: 3.1, yawRate: 0.45, response: 3.2, gLimit: 29,
     hp: 105, hitRadius: 6, lockTimeMul: 1.7,
@@ -102,7 +136,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 10, agility: 6, armor: 5, firepower: 5 },
   },
   {
-    id: 4, key: 'stormcrow', name: 'Stormcrow', role: 'Turboprop dogfighter',
+    id: 4, key: 'stormcrow', name: 'Stormcrow', cls: 'fighter', role: 'Turboprop dogfighter', price: 0, rank: 0, lockRate: 1.25,
     blurb: 'Propeller fighter with four wing cannons. The slowest plane, but it out-turns everything.',
     maxSpeed: 190, minSpeed: 40, accel: 26, pitchRate: 1.8, rollRate: 3.7, yawRate: 0.65, response: 4.0, gLimit: 36,
     hp: 130, hitRadius: 6.2, lockTimeMul: 1.1,
@@ -114,10 +148,144 @@ export const AIRCRAFT: AircraftDef[] = [
     cockpit: [0, 1.3, -1.6],
     rating: { speed: 4, agility: 10, armor: 7, firepower: 7 },
   },
+  {
+    id: 5, key: 'sabretooth', name: 'Sabretooth', cls: 'fighter', role: 'Air-superiority fighter', price: 1400, rank: 3, lockRate: 1.25,
+    blurb: 'Twin-tailed dogfighter that points its nose anywhere, but bleeds speed in long turns and carries one bomb.',
+    maxSpeed: 245, minSpeed: 56, accel: 33, pitchRate: 1.58, rollRate: 3.6, yawRate: 0.5, response: 3.7, gLimit: 32,
+    hp: 112, hitRadius: 6.2, lockTimeMul: 1,
+    gun: { damage: 6, rpm: 1200, ammo: 360, reload: 3, mounts: [[-0.85, 0.2, -4.6], [0.85, 0.2, -4.6]] },
+    pylons: [[-2.7, -0.4, 1.2], [2.7, -0.4, 1.2], [-4.4, -0.3, 1.9], [4.4, -0.3, 1.9]], missileReload: 9, missiles: 4, bombs: 1, bombReload: 12, turnDrag: 1.18,
+    cockpit: [0, 1.35, -3.9],
+    rating: { speed: 8, agility: 8, armor: 5, firepower: 6 },
+  },
+  {
+    id: 6, key: 'arrowhead', name: 'Arrowhead', cls: 'interceptor', role: 'High-speed interceptor', price: 1800, rank: 4, boost: BOOST,
+    blurb: 'Nothing catches it in a straight line. It turns like a train and breaks if anything touches it.',
+    maxSpeed: 285, minSpeed: 72, accel: 40, pitchRate: 1.12, rollRate: 3.4, yawRate: 0.36, response: 3.0, gLimit: 25,
+    hp: 82, hitRadius: 5.6, lockTimeMul: 1,
+    gun: { damage: 6, rpm: 900, ammo: 300, reload: 2.8, mounts: [[-0.5, -0.2, -5.6], [0.5, -0.2, -5.6]] },
+    pylons: [[-2.2, -0.35, 2.4], [2.2, -0.35, 2.4]], missileReload: 7, missiles: 4, bombs: 1, bombReload: 12, turnDrag: 1.1,
+    cockpit: [0, 1.15, -4.6],
+    rating: { speed: 10, agility: 4, armor: 2, firepower: 5 },
+  },
+  {
+    id: 7, key: 'galecutter', name: 'Galecutter', cls: 'interceptor', role: 'Missile interceptor', price: 2600, rank: 7, boost: BOOST,
+    blurb: 'Fast, with six missiles on four rails and a quick-firing gun. Thin skinned, and almost useless against the ground.',
+    maxSpeed: 268, minSpeed: 62, accel: 38, pitchRate: 1.36, rollRate: 3.8, yawRate: 0.45, response: 3.6, gLimit: 30,
+    hp: 98, hitRadius: 5.8, lockTimeMul: 1,
+    gun: { damage: 5, rpm: 1400, ammo: 500, reload: 2.8, mounts: [[-0.7, -0.1, -4.9], [0.7, -0.1, -4.9]] },
+    pylons: [[-2.4, -0.4, 1.6], [2.4, -0.4, 1.6], [-4.0, -0.35, 2.3], [4.0, -0.35, 2.3]], missileReload: 9, missiles: 6, bombs: 1, bombReload: 12, turnDrag: 1,
+    cockpit: [0, 1.25, -4.2],
+    rating: { speed: 9, agility: 7, armor: 4, firepower: 6 },
+  },
+  {
+    id: 8, key: 'anvil', name: 'Anvil', cls: 'bomber', role: 'Medium bomber', price: 900, rank: 2, blast: 1.35, flares: 6,
+    blurb: 'Twin-propeller bomber with ten bombs and a hull that shrugs off punishment. Slow, and an easy missile lock.',
+    maxSpeed: 185, minSpeed: 46, accel: 20, pitchRate: 1.05, rollRate: 2.0, yawRate: 0.42, response: 2.4, gLimit: 24,
+    hp: 230, hitRadius: 8.5, lockTimeMul: 0.9,
+    gun: { damage: 6, rpm: 900, ammo: 500, reload: 4, mounts: [[-0.45, -0.35, -6.6], [0.45, -0.35, -6.6]] },
+    pylons: [[-5.6, -0.2, 0.2], [5.6, -0.2, 0.2]], missileReload: 12, missiles: 2, bombs: 10, bombReload: 7, turnDrag: 1,
+    cockpit: [0, 1.6, -4.6],
+    rating: { speed: 3, agility: 3, armor: 10, firepower: 8 },
+  },
+  {
+    id: 9, key: 'leviathan', name: 'Leviathan', cls: 'bomber', role: 'Heavy bomber', price: 3000, rank: 8, blast: 1.35, flares: 6,
+    blurb: 'Four engines and fourteen bombs: one pass can level a base. Needs an escort; it cannot dodge anything.',
+    maxSpeed: 215, minSpeed: 60, accel: 22, pitchRate: 0.9, rollRate: 1.7, yawRate: 0.35, response: 2.1, gLimit: 22,
+    hp: 280, hitRadius: 9.5, lockTimeMul: 0.85,
+    gun: { damage: 7, rpm: 800, ammo: 400, reload: 4.5, mounts: [[-0.5, -0.5, -8.2], [0.5, -0.5, -8.2]] },
+    pylons: [[-3.2, -0.5, 0.6], [3.2, -0.5, 0.6]], missileReload: 13, missiles: 2, bombs: 14, bombReload: 6, turnDrag: 1,
+    cockpit: [0, 1.7, -6.4],
+    rating: { speed: 5, agility: 2, armor: 10, firepower: 9 },
+  },
+  {
+    id: 10, key: 'mantaray', name: 'Mantaray', cls: 'bomber', role: 'Stealth bomber', price: 2200, rank: 6, blast: 1.35, flares: 6,
+    blurb: 'A flying wing that is hard to lock and quicker than the other bombers, with eight bombs and a weak gun.',
+    maxSpeed: 228, minSpeed: 58, accel: 25, pitchRate: 1.1, rollRate: 2.2, yawRate: 0.3, response: 2.6, gLimit: 25,
+    hp: 170, hitRadius: 8, lockTimeMul: 1.6,
+    gun: { damage: 5, rpm: 900, ammo: 300, reload: 3.5, mounts: [[-0.8, 0.05, -3.4], [0.8, 0.05, -3.4]] },
+    pylons: [[-2.6, -0.55, 0.8], [2.6, -0.55, 0.8]], missileReload: 12, missiles: 2, bombs: 8, bombReload: 8, turnDrag: 1,
+    cockpit: [0, 1.0, -2.6],
+    rating: { speed: 6, agility: 4, armor: 7, firepower: 7 },
+  },
+  {
+    id: 11, key: 'bulldog', name: 'Bulldog', cls: 'attack', role: 'Close air support', price: 1200, rank: 3, aaTaken: 0.6, groundGun: 1.6,
+    blurb: 'Straight wings, a huge nose cannon and armour everywhere. Made for strafing bases, not for chasing fighters.',
+    maxSpeed: 198, minSpeed: 45, accel: 23, pitchRate: 1.25, rollRate: 2.6, yawRate: 0.5, response: 2.9, gLimit: 28,
+    hp: 200, hitRadius: 7.2, lockTimeMul: 1,
+    gun: { damage: 9, rpm: 1000, ammo: 600, reload: 4.5, mounts: [[-0.2, -0.55, -6.9], [0.2, -0.55, -6.9]] },
+    pylons: [[-3.0, -0.3, -0.2], [3.0, -0.3, -0.2], [-5.2, -0.3, 0], [5.2, -0.3, 0]], missileReload: 11, missiles: 4, bombs: 6, bombReload: 9, turnDrag: 1,
+    cockpit: [0, 1.45, -4.6],
+    rating: { speed: 4, agility: 5, armor: 9, firepower: 9 },
+  },
+  {
+    id: 12, key: 'marauder', name: 'Marauder', cls: 'attack', role: 'Light attack turboprop', price: 700, rank: 1, aaTaken: 0.6, groundGun: 1.6,
+    blurb: 'Nimble propeller attacker with four guns and seven bombs. The slowest aircraft in the sky.',
+    maxSpeed: 178, minSpeed: 38, accel: 24, pitchRate: 1.6, rollRate: 3.2, yawRate: 0.6, response: 3.6, gLimit: 33,
+    hp: 150, hitRadius: 6.4, lockTimeMul: 1.05,
+    gun: { damage: 6, rpm: 1300, ammo: 560, reload: 3.5, mounts: [[-1.9, -0.35, -2.2], [1.9, -0.35, -2.2], [-2.6, -0.3, -2.1], [2.6, -0.3, -2.1]] },
+    pylons: [[-4.1, -0.45, -0.3], [4.1, -0.45, -0.3]], missileReload: 11, missiles: 2, bombs: 7, bombReload: 8, turnDrag: 1,
+    cockpit: [0, 1.45, -2.0],
+    rating: { speed: 3, agility: 8, armor: 7, firepower: 8 },
+  },
+  {
+    id: 13, key: 'cyclone', name: 'Cyclone', cls: 'multirole', role: 'Delta multirole', price: 1600, rank: 4, supplyRate: 1.4,
+    blurb: 'Cranked delta with twin fins and a chin intake: quick in every direction, four missiles and four bombs, but lightly built.',
+    maxSpeed: 242, minSpeed: 57, accel: 32, pitchRate: 1.5, rollRate: 3.5, yawRate: 0.45, response: 3.5, gLimit: 31,
+    hp: 108, hitRadius: 6, lockTimeMul: 1,
+    gun: { damage: 6, rpm: 1100, ammo: 380, reload: 3, mounts: [[-0.7, -0.15, -4.8], [0.7, -0.15, -4.8]] },
+    pylons: [[-2.3, -0.35, 2.2], [2.3, -0.35, 2.2], [-3.8, -0.3, 3.0], [3.8, -0.3, 3.0]], missileReload: 9.5, missiles: 4, bombs: 4, bombReload: 10, turnDrag: 1.05,
+    cockpit: [0, 1.25, -3.9],
+    rating: { speed: 8, agility: 8, armor: 5, firepower: 7 },
+  },
+  {
+    id: 14, key: 'vanguard', name: 'Vanguard', cls: 'multirole', role: 'Strike fighter', price: 2400, rank: 6, supplyRate: 1.4,
+    blurb: 'Twin-engine strike fighter with six missiles and six bombs. Carries everything, but it is heavy on the controls.',
+    maxSpeed: 225, minSpeed: 55, accel: 28, pitchRate: 1.3, rollRate: 2.9, yawRate: 0.42, response: 3.0, gLimit: 28,
+    hp: 150, hitRadius: 6.8, lockTimeMul: 1,
+    gun: { damage: 7, rpm: 1050, ammo: 440, reload: 3.5, mounts: [[-0.9, 0.1, -5.0], [0.9, 0.1, -5.0]] },
+    pylons: [[-2.8, -0.45, 1.0], [2.8, -0.45, 1.0], [-4.6, -0.4, 1.6], [4.6, -0.4, 1.6]], missileReload: 10, missiles: 6, bombs: 6, bombReload: 9, turnDrag: 1,
+    cockpit: [0, 1.4, -4.2],
+    rating: { speed: 6, agility: 6, armor: 8, firepower: 8 },
+  },
 ];
 
 export function aircraftDef(id: number): AircraftDef {
   return AIRCRAFT[id] ?? AIRCRAFT[0];
+}
+
+export const classInfo = (cls: AircraftClass): (typeof CLASSES)[number] => CLASSES.find((c) => c.id === cls) ?? CLASSES[0];
+
+/** Flares an aircraft carries. */
+export const FLARES_STOCK = 4;
+export const flaresOf = (def: AircraftDef): number => def.flares ?? FLARES_STOCK;
+
+/**
+ * True when a pilot may fly `def`: the free aircraft always, the others once bought. `owned` is the list of
+ * aircraft keys in the pilot's server-held profile.
+ */
+export function ownsAircraft(def: AircraftDef, owned: readonly string[] | null | undefined): boolean {
+  return def.price === 0 || (owned?.includes(def.key) ?? false);
+}
+
+/** Reads the owned-aircraft list out of a save: only real, purchasable aircraft, each once. */
+export function cleanOwned(raw: unknown): string[] {
+  const out: string[] = [];
+  if (!Array.isArray(raw)) return out;
+  for (const a of AIRCRAFT) if (a.price > 0 && raw.includes(a.key)) out.push(a.key);
+  return out;
+}
+
+const boosted = new Map<AircraftDef, AircraftDef>();
+/** The same aircraft with its afterburner lit. */
+export function boostedDef(def: AircraftDef): AircraftDef {
+  if (!def.boost) return def;
+  let d = boosted.get(def);
+  if (!d) {
+    if (boosted.size > 4000) boosted.clear();
+    boosted.set(def, (d = { ...def, maxSpeed: def.maxSpeed * def.boost.speed, accel: def.accel * def.boost.accel }));
+  }
+  return d;
 }
 
 // ---- upgrades ---------------------------------------------------------------------------------

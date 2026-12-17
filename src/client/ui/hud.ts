@@ -28,6 +28,8 @@ export interface HudStatus {
   missiles: number; bombs: number; bombMax: number; bombRegen: number;
   /** Flares left, release cooldown remaining (0..1) and the key that releases one. */
   flares: number; flareCd: number; flareKey: string;
+  /** Afterburner: burn left 0..1 (-1 = this aircraft has none), cool-down left 0..1 and its key. */
+  boost: number; boostCd: number; boostKey: string;
   /** Airfield resupply: message ('' hides the panel), overall progress 0..1 (-1 = no bar) and whether it is under way. */
   supplyLine: string; supplyFrac: number; supplyOn: boolean;
   /** While waiting to respawn: who is being watched ('' = nobody) and the key reminder under it. */
@@ -68,6 +70,7 @@ export class Hud {
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
   private board: HTMLElement; private hint: HTMLElement;
+  private burn: HTMLElement; private burnRow: HTMLElement;
   private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private specEl: HTMLElement; private specText: HTMLElement; private specKeys: HTMLElement; private supplyEl: HTMLElement; private supplyText: HTMLElement; private supplyBar: HTMLElement; private toasts: HTMLElement;
   readonly map: Minimap;
 
@@ -91,6 +94,8 @@ export class Hud {
     this.alt = this.row(left, 'ALT', 'm');
     this.thr = this.row(left, 'THR', '%');
     this.thrBar = el('div', 'hud-fill', el('div', 'hud-bar', left));
+    this.burn = this.row(left, 'BURN', '');
+    this.burnRow = this.burn.parentElement!;
     const right = el('div', 'hud-panel hud-right', root);
     this.hp = this.row(right, 'HULL', '');
     this.hpBar = el('div', 'hud-fill', el('div', 'hud-bar', right));
@@ -433,7 +438,12 @@ export class Hud {
     this.hpBar.parentElement!.classList.toggle('crit', s.alive && s.damage >= 3);
     this.ammo.textContent = s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo);
     this.msl.textContent = s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY';
-    this.bmb.textContent = s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
+    this.burnRow.hidden = s.boost < 0;
+    if (s.boost >= 0) {
+      this.burn.textContent = s.boost > 0 ? `LIT ${Math.ceil(s.boost * 100)}%` : s.boostCd > 0 ? `COOL ${Math.round((1 - s.boostCd) * 100)}%` : `READY [${s.boostKey}]`;
+      this.burnRow.classList.toggle('hud-ready', s.boost > 0);
+    }
+    this.bmb.textContent = s.bombMax > 8 ? `${s.bombs}/${s.bombMax}${s.bombRegen > 0 ? ` · ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
     this.flr.textContent = s.flares > 0 ? `${'✦'.repeat(Math.min(s.flares, 8))}${s.flareCd > 0 ? ` ${Math.round((1 - s.flareCd) * 100)}%` : ` [${s.flareKey}]`}` : 'EMPTY';
     this.flr.parentElement!.classList.toggle('hud-ready', s.missileWarn && s.flares > 0 && s.flareCd <= 0);
     this.coinRow.hidden = s.coins < 0;

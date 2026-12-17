@@ -6,7 +6,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { AIRCRAFT, UPGRADE_CATS, UPGRADE_MAX, cleanLevels, upgradeCost } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, UPGRADE_CATS, UPGRADE_MAX, cleanLevels, ownsAircraft, upgradeCost } from '../src/shared/aircraft.ts';
 import {
   PROTOCOL_VERSION, sanitizeName,
   type GameMode, type PlayerStats, type RewardReason, type ServerMessage,
@@ -15,10 +15,10 @@ import { DAY_MS, addProgress, claimMission, dayOf, missionKind, missionsView, ms
 import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
-import { rankIndex, xpFor } from '../src/shared/ranks.ts';
+import { RANKS, rankIndex, xpFor } from '../src/shared/ranks.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
 import { migrate, openDb, type Sql } from './db.ts';
-import { MAX_COINS, accountFrom, freshProfile, mergeGuest, profileBody, profileFrom, rollPeriods, weekOf, type Profile } from './profile.ts';
+import { MAX_COINS, PA_KEYS, accountFrom, freshProfile, mergeGuest, profileBody, profileFrom, rollPeriods, weekOf, type Profile } from './profile.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const MAX_ROOMS = Number(process.env.MAX_ROOMS ?? 40);
@@ -60,8 +60,11 @@ function signProfile(p: Profile): string {
   return `${body}.${mac(body).toString('base64url')}`;
 }
 
+/** The longest save accepted. A pilot with every aircraft bought, upgraded, painted and flown is about 4,000 characters. */
+const SAVE_MAX = 12_000;
+
 function readSave(save: unknown): Profile | null {
-  if (typeof save !== 'string' || save.length > 2400) return null;
+  if (typeof save !== 'string' || save.length > SAVE_MAX) return null;
   const [body, sig] = save.split('.');
   if (!body || !sig) return null;
   const given = Buffer.from(sig, 'base64url'), want = mac(body);
@@ -129,7 +132,7 @@ async function syncFromStore(c: Client): Promise<void> {
   try {
     const kept = readSave(await kv(['GET', `pw:profile:${p.id}`]));
     if (!kept || kept.id !== p.id || kept.n <= p.n || c.profile !== p) return;
-    p.n = kept.n; p.coins = kept.coins; p.stats = kept.stats; p.m = kept.m;
+    p.n = kept.n; p.coins = kept.coins; p.stats = kept.stats; p.m = kept.m; p.o = kept.o; p.pa = kept.pa;
     for (const k of Object.keys(p.k)) delete p.k[k];
     Object.assign(p.k, kept.k);
     for (const k of Object.keys(p.up)) delete p.up[k]; // same object: a room may already hold it
@@ -145,7 +148,7 @@ function sendProfile(c: Client): void {
   newDay(p);
   send(c, {
     t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: p.acct ? '' : signProfile(p), persist: PERSIST,
-    missions: missionsView(p.m, Date.now()), skins: p.k, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
+    missions: missionsView(p.m, Date.now()), skins: p.k, air: p.o, pa: p.pa, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
     call: !p.acct && accounts?.taken(c.asked) ? guestCall(c.asked) : undefined,
   });
 }
@@ -177,6 +180,13 @@ function reward(c: Client | undefined, coins: number, why: RewardReason, n = 0):
   if (why === 'kill' && n === 1) p.stats.pvp++;
   if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);
   if (why === 'multi') p.stats.multi = Math.min(1e7, (p.stats.multi ?? 0) + 1);
+  // The aircraft the pilot is flying (or was shot down in) takes the credit in the per-aircraft records.
+  const flown = c.room?.players.get(c.pid)?.def.key;
+  if (flown) {
+    const rec = (p.pa[flown] ??= PA_KEYS.map(() => 0));
+    if (why === 'kill') rec[0]++; else if (why === 'death') rec[1]++; else if (why === 'target') rec[2]++;
+    rec[3] = Math.min(1e9, rec[3] + xp);
+  }
   if (xp > 0) c.room?.setRank(c.pid, rankIndex(p.stats.xp));
   for (const t of [p.d, p.w]) {
     if (!t) continue;
@@ -223,6 +233,7 @@ function claim(c: Client, i: unknown): void {
 function paint(c: Client, aircraft: unknown, skin: unknown): void {
   const p = c.profile, def = AIRCRAFT[Number(aircraft)];
   if (!p || !def || !validSkin(skin)) return;
+  if (!ownsAircraft(def, p.o)) { send(c, { t: 'error', msg: `Unlock the ${def.name} before painting it.` }); return; }
   if (!ownsSkin(p.k, def.key, skin)) {
     const cost = SKINS[skin].price;
     if (p.coins < cost) { send(c, { t: 'error', msg: 'Not enough coins for that paint scheme.' }); return; }
@@ -237,9 +248,32 @@ function paint(c: Client, aircraft: unknown, skin: unknown): void {
   void flushAccounts();
 }
 
+/** Unlocks an aircraft for good: coins, and a rank high enough to be trusted with it. */
+function unlock(c: Client, aircraft: unknown): void {
+  const p = c.profile, def = AIRCRAFT[Number(aircraft)];
+  if (!p || !def) return;
+  if (ownsAircraft(def, p.o)) { sendProfile(c); return; }
+  if (rankIndex(p.stats.xp) < def.rank) { send(c, { t: 'error', msg: `The ${def.name} needs the rank of ${RANKS[def.rank].name}.` }); return; }
+  if (p.coins < def.price) { send(c, { t: 'error', msg: `Not enough coins for the ${def.name}.` }); return; }
+  p.coins -= def.price;
+  p.o.push(def.key);
+  p.n++;
+  sendProfile(c);
+  storeSoon(p);
+  void flushStore();
+  void flushAccounts();
+}
+
+/** The aircraft a connection may fly: the one it asked for when its profile owns it, else the first free one. */
+function allowed(c: Client, id: unknown): number {
+  const def = AIRCRAFT[Number(id)];
+  return def && ownsAircraft(def, c.profile?.o) ? def.id : 0;
+}
+
 function buy(c: Client, aircraft: unknown, cat: unknown): void {
   const p = c.profile, def = AIRCRAFT[Number(aircraft)], i = Number(cat);
   if (!p || !def || !Number.isInteger(i) || i < 0 || i >= UPGRADE_CATS.length) return;
+  if (!ownsAircraft(def, p.o)) { send(c, { t: 'error', msg: `Unlock the ${def.name} before upgrading it.` }); return; }
   const levels = (p.up[def.key] ??= cleanLevels(null));
   const cost = upgradeCost(levels[i]);
   if (levels[i] >= UPGRADE_MAX) { send(c, { t: 'error', msg: 'That upgrade is already at its maximum level.' }); return; }
@@ -357,7 +391,7 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
     const parts: Buffer[] = [];
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > 8192) { reject(new ApiError(413, 'That request is too large.')); req.destroy(); } else parts.push(chunk);
+      if (size > 24_576) { reject(new ApiError(413, 'That request is too large.')); req.destroy(); } else parts.push(chunk);
     });
     req.on('error', () => reject(new ApiError(400, 'The request was interrupted.')));
     req.on('end', () => {
@@ -573,7 +607,7 @@ function joinRoom(c: Client, room: GameRoom): void {
   if (c.room === room) return;
   leaveRoom(c, false);
   if (!c.profile?.acct) c.name = guestCall(c.name);
-  const p = room.addPlayer(c.name, c.aircraft);
+  const p = room.addPlayer(c.name, (c.aircraft = allowed(c, c.aircraft)));
   if (!p) { send(c, { t: 'error', msg: 'That room is full.' }); return; }
   p.token = randomBytes(12).toString('base64url');
   tokens.set(p.token, { code: room.code, pid: p.id });
@@ -621,6 +655,7 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       c.aircraft = AIRCRAFT[Number(m.aircraft)] ? Number(m.aircraft) : 0;
       send(c, { t: 'hello', v: PROTOCOL_VERSION });
       await identify(c, m.tok, m.save);
+      c.aircraft = allowed(c, c.aircraft);
       break;
     case 'list':
       send(c, { t: 'rooms', rooms: [...rooms.values()].filter((r) => r.isPublic).map((r) => r.info()) });
@@ -647,6 +682,9 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
     case 'buy':
       buy(c, m.a, m.cat);
       break;
+    case 'unlock':
+      unlock(c, m.a);
+      break;
     case 'claim':
       claim(c, m.i);
       break;
@@ -657,7 +695,7 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       leaveRoom(c, false);
       break;
     case 'aircraft':
-      if (AIRCRAFT[Number(m.id)]) {
+      if (AIRCRAFT[Number(m.id)] && allowed(c, m.id) === Number(m.id)) {
         c.aircraft = Number(m.id);
         c.room?.setAircraft(c.pid, c.aircraft);
       }
@@ -692,7 +730,7 @@ const http = createServer((req, res) => {
 });
 
 const wss = new WebSocketServer({
-  server: http, path: '/ws', maxPayload: 2048,
+  server: http, path: '/ws', maxPayload: 16_384,
   verifyClient: ({ origin }: { origin: string }) => ORIGINS.length === 0 || ORIGINS.includes(origin),
 });
 

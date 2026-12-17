@@ -10,13 +10,20 @@
 import { Vector3 } from 'three';
 import { steerToward } from './flight.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type Airfield, type GroundTarget } from './map.ts';
-import { BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET, SUPPLY_FULL } from './protocol.ts';
+import { BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET, SUPPLY_FULL } from './protocol.ts';
 import type { Player } from './room.ts';
 import * as W from './weapons.ts';
 
 /** Public rooms are topped up to this many participants; AI leave as people join. */
 export const BOT_FILL = 6;
 export const BOT_NAMES = ['Falcon', 'Viper', 'Kestrel', 'Raven', 'Cobra', 'Osprey', 'Hornet', 'Lynx', 'Merlin', 'Jackal', 'Heron', 'Badger'];
+
+/**
+ * Aircraft the AI fly in dogfight modes: mostly fighters, interceptors and multirole types, with the odd
+ * attack aircraft. `r` is one random number in [0, 1).
+ */
+const DOGFIGHT_MIX = [0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 0, 1, 3, 4, 12];
+export const botAircraft = (r: number): number => DOGFIGHT_MIX[Math.floor(r * DOGFIGHT_MIX.length)] ?? 0;
 
 const PATROL = 0, ATTACK = 1, BOMB = 2, EVADE = 3, EGRESS = 4, RESUPPLY = 5;
 
@@ -222,6 +229,8 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
       }
       // Slow down to turn tighter when the target is well off the nose; full power to close or keep up.
       throttle = off > 0.6 ? 0.55 : dist > 450 ? 1 : 0.75;
+      // Interceptors light the afterburner to run a distant target down.
+      if (p.def.boost && dist > 900 && off < 0.4 && p.boost <= 0 && p.boostCd <= 0) pressed |= BTN_BOOST;
     }
   }
   if (b.mode === BOMB) {
@@ -260,6 +269,7 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
   if (b.mode === EVADE) {
     aim.set(b.ex, b.ey, b.ez).normalize();
     throttle = 1;
+    if (p.def.boost && p.boost <= 0 && p.boostCd <= 0 && b.skill > 0.5) pressed |= BTN_BOOST;
     if (now >= b.modeUntil) { b.mode = PATROL; b.thinkAt = now; }
   } else if (b.mode === EGRESS) {
     aim.set(fwd.x, 0.12, fwd.z).normalize();

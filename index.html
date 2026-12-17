@@ -84,8 +84,14 @@
 
         <section class="panel" id="panel-aircraft" hidden>
           <header><h2>Hangar</h2><span class="coins"><i></i><b id="hangar-coins">–</b> coins</span></header>
+          <div class="seg" id="hangar-class"></div>
           <div id="aircraft-list" class="cards"></div>
           <div id="aircraft-info"></div>
+          <div id="aircraft-lock" class="lockbox" hidden>
+            <button id="unlock-go" class="primary small"></button><button id="testfly-go" class="small">Test-fly in Practice Mode</button>
+            <span id="unlock-info" class="muted"></span>
+          </div>
+          <div id="hangar-owned">
           <div class="seg" id="hangar-tab"><button data-v="upgrades">Upgrades</button><button data-v="paint">Paint schemes</button></div>
           <div id="hangar-upgrades">
             <h3 class="sub">Upgrades <span id="upgrade-note" class="muted"></span></h3>
@@ -96,6 +102,7 @@
             <canvas id="skin-stage" class="skin-stage" hidden></canvas>
             <div id="skins" class="skins"></div>
             <div class="row"><button id="skin-go" class="primary small"></button><span id="skin-info" class="muted"></span></div>
+          </div>
           </div>
         </section>
 

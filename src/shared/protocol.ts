@@ -5,7 +5,7 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export type GameMode = 'ffa' | 'tdm' | 'practice';
 export type Phase = 'warmup' | 'playing' | 'ended';
@@ -23,6 +23,8 @@ export const BTN_BOMB = 16;
 /** Set while the pilot has aim assist switched on; the server decides whether a shot qualifies. */
 export const BTN_ASSIST = 32;
 export const BTN_FLARE = 64;
+/** Afterburner (interceptors). */
+export const BTN_BOOST = 128;
 
 /** Airfield resupply states sent to the pilot. */
 export const SUPPLY_NONE = 0, SUPPLY_ACTIVE = 1, SUPPLY_FAST = 2, SUPPLY_HIGH = 3, SUPPLY_COMBAT = 4, SUPPLY_FULL = 5;
@@ -30,6 +32,7 @@ export const SUPPLY_NONE = 0, SUPPLY_ACTIVE = 1, SUPPLY_FAST = 2, SUPPLY_HIGH = 
 export const PF_FIRING = 1;
 export const PF_PROTECTED = 2;
 export const PF_BRAKE = 4;
+export const PF_BOOST = 8;
 
 export const NO_TARGET = 255;
 
@@ -108,6 +111,10 @@ export interface ProfileMessage {
   acct?: { name: string };
   /** True when this server offers accounts and leaderboards. */
   accounts?: boolean;
+  /** Keys of the aircraft this pilot has unlocked (the free ones are never listed). */
+  air?: string[];
+  /** Per-aircraft records by aircraft key: [kills, deaths, ground targets, XP]. */
+  pa?: Record<string, number[]>;
   /** For a guest whose callsign is a registered pilot's username: the name they fly under online instead. */
   call?: string;
 }
@@ -210,6 +217,8 @@ export interface OwnState {
   flares: number; flareCd: number;
   /** Airfield resupply state (one of the SUPPLY_ codes). */
   supply: number;
+  /** Afterburner: fraction of the burn left while lit (else 0), and fraction of the cool-down left (0 = ready). */
+  boost: number; boostCd: number;
 }
 export interface OwnSnap {
   /** pos(3) quat(4) vel(3) ang(3) throttle(1) */
@@ -217,6 +226,7 @@ export interface OwnSnap {
   hp: number; ammo: number; reload: number; pylons: number[];
   missiles: number; bombs: number; bombRegen: number;
   flares: number; flareCd: number; supply: number;
+  boost: number; boostCd: number;
 }
 export interface Snapshot {
   time: number; tick: number; ack: number;
@@ -227,7 +237,7 @@ export interface Snapshot {
 export interface SnapshotBody { bytes: Uint8Array; planes: number; missiles: number }
 
 const HEADER_BYTES = 16;
-const OWN_BYTES = 72;
+const OWN_BYTES = 74;
 const PLANE_BYTES = 34;
 const MISSILE_BYTES = 22;
 
@@ -283,7 +293,8 @@ export function encodeSnapshot(time: number, tick: number, ack: number, own: Own
     for (let i = 0; i < 4; i++) v.setUint8(o + 6 + i, u8f(own.pylons[i] ?? 0));
     v.setUint8(o + 10, clamp(own.missiles, 0, 255)); v.setUint8(o + 11, clamp(own.bombs, 0, 255)); v.setUint8(o + 12, u8f(own.bombRegen));
     v.setUint8(o + 13, clamp(own.flares, 0, 255)); v.setUint8(o + 14, u8f(own.flareCd)); v.setUint8(o + 15, clamp(own.supply, 0, 255));
-    o += 16;
+    v.setUint8(o + 16, u8f(own.boost)); v.setUint8(o + 17, u8f(own.boostCd));
+    o += 18;
   }
   out.set(body.bytes, o);
   return out;
@@ -311,8 +322,9 @@ export function decodeSnapshot(data: ArrayBuffer | Uint8Array): Snapshot | null 
       f, hp: v.getUint16(o, true), ammo: v.getUint16(o + 2, true), reload: v.getUint8(o + 4) / 255, pylons,
       missiles: v.getUint8(o + 10), bombs: v.getUint8(o + 11), bombRegen: v.getUint8(o + 12) / 255,
       flares: v.getUint8(o + 13), flareCd: v.getUint8(o + 14) / 255, supply: v.getUint8(o + 15),
+      boost: v.getUint8(o + 16) / 255, boostCd: v.getUint8(o + 17) / 255,
     };
-    o += 16;
+    o += 18;
   }
   for (let i = 0; i < np; i++) {
     snap.planes.push({

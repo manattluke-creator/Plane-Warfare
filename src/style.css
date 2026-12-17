@@ -67,7 +67,11 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .cards small { display: block; font-weight: 400; text-transform: none; letter-spacing: 0; opacity: 0.8; font-size: 0.66rem; margin-top: 0.15rem; }
 #aircraft-info h3 { font-size: 1.3rem; font-style: italic; } #aircraft-info p { margin: 0.3rem 0 0.7rem; color: #cfdbe4; font-size: 0.92rem; }
 .stat { display: grid; grid-template-columns: 6rem 1fr; align-items: center; gap: 0.6rem; font-size: 0.75rem; letter-spacing: 0.07em; text-transform: uppercase; margin: 0.3rem 0; }
-.stat i { display: block; height: 0.55rem; background: rgb(255 255 255 / 0.13); } .stat i b { display: block; height: 100%; background: #ffd27a; transition: width 0.25s; }
+.stat i { display: block; position: relative; height: 0.55rem; background: rgb(255 255 255 / 0.13); } .stat i u { position: absolute; top: -0.15rem; bottom: -0.15rem; width: 2px; background: #fff; }
+.cards button.locked { opacity: 0.72; } .cards button.flying { box-shadow: inset 0 -3px 0 #7be08a; } .cards small.tag { color: #ffd27a; opacity: 1; } .cards button.on small.tag { color: #1a242d; }
+#aircraft-info .trait { grid-column: 1 / -1; font-size: 0.8rem; color: #ffd27a; margin: 0 0 0.2rem; } #aircraft-info .nums { grid-column: 1 / -1; font-size: 0.78rem; color: #a9b8c4; margin: 0.25rem 0 0.1rem; } #aircraft-info .nums b { color: #e8eef2; font-weight: 700; } #aircraft-info .nums .up1 { color: #7be08a; } #aircraft-info .nums .dn1 { color: #ff8a7a; }
+.lockbox { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0; padding: 0.5rem 0.6rem; border: 1px solid rgb(255 210 122 / 0.4); background: rgb(255 210 122 / 0.07); } .lockbox button { transform: none !important; }
+#hangar-class { margin-bottom: 0.4rem; } .stat i b { display: block; height: 100%; background: #ffd27a; transition: width 0.25s; }
 
 /* ---- modal ---- */
 #modal { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: rgb(4 10 16 / 0.6); }

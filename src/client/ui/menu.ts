@@ -1,5 +1,6 @@
 /** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
-import { AIRCRAFT, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, cleanLevels, upgradeCost, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
+import { AIRCRAFT, CLASSES, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, classInfo, cleanLevels, flaresOf, ownsAircraft, upgradeCost, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
+import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, probeServer, serverUrl } from '../net.ts';
@@ -71,6 +72,9 @@ export class Menu {
   private capture: ((e: KeyboardEvent) => void) | null = null;
   private conn: Conn = 'connecting';
   private skinPick = 0; private skinFor = '';
+  /** The aircraft on show in the Hangar; it may be one the pilot has not unlocked, unlike `s.aircraft`. */
+  private view = 0;
+  private classFilter = 'all';
   private missions: MissionsView | null = null; private missionsAt = 0; private asked = false;
   private pilots = -1;
   private retryTimer = 0;
@@ -161,6 +165,8 @@ export class Menu {
 
     seg('hangar-tab', 'upgrades', (v) => { $('hangar-upgrades').hidden = v !== 'upgrades'; $('hangar-paint').hidden = v !== 'paint'; this.previewSkin(); });
     $('skin-go').addEventListener('click', () => void this.paint());
+    $('unlock-go').addEventListener('click', () => void this.unlock());
+    $('testfly-go').addEventListener('click', () => this.practice(this.view));
     this.buildAircraft();
     this.buildBinds();
     this.showProfile();
@@ -222,7 +228,7 @@ export class Menu {
     for (const b of this.root.querySelectorAll<HTMLElement>('.nav button[data-panel]')) b.classList.toggle('active', b.dataset.panel === name);
     if (name === 'browser') void this.refreshRooms();
     if (name === 'settings') this.setCamera(String(this.s.camera));
-    if (name === 'aircraft') { this.showUpgrades(); this.showSkins(); }
+    if (name === 'aircraft') this.showAircraft();
     if (name === 'training') this.buildLessons();
     this.accounts?.open(name);
     this.previewSkin();
@@ -302,12 +308,9 @@ export class Menu {
       case 'quick':
         await this.enter('Finding a match…', { t: 'quick', mode: this.s.quickMode });
         break;
-      case 'practice': {
-        const link = new LocalLink(this.pilotName(), this.s.aircraft);
-        this.hide();
-        this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false });
+      case 'practice':
+        this.practice(this.s.aircraft);
         break;
-      }
       case 'resume':
         this.hide();
         this.game.resume();
@@ -500,44 +503,132 @@ export class Menu {
 
   // ---- hangar and settings ----------------------------------------------------------------
 
+  /** Starts Practice Mode in any aircraft: the range is where locked aircraft can be tried before buying. */
+  private practice(aircraft: number): void {
+    if (this.game.session) return;
+    const link = new LocalLink(this.pilotName(), aircraft);
+    this.hide();
+    this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false });
+  }
+
+  private owns(a: AircraftDef): boolean { return ownsAircraft(a, profile()?.air); }
+
   private buildAircraft(): void {
+    const tabs = $('hangar-class');
+    for (const [v, label] of [['all', 'All'], ...CLASSES.map((c) => [c.id, c.plural])] as [string, string][]) {
+      const b = tabs.appendChild(document.createElement('button'));
+      b.dataset.v = v;
+      b.textContent = label;
+    }
+    seg('hangar-class', 'all', (v) => { this.classFilter = v; this.showCards(); });
     const list = $('aircraft-list');
     for (const a of AIRCRAFT) {
       const b = document.createElement('button');
       b.dataset.id = String(a.id);
       b.textContent = a.name;
       b.appendChild(document.createElement('small')).textContent = a.role;
+      b.appendChild(document.createElement('small')).className = 'tag';
       b.addEventListener('click', () => this.pickAircraft(a.id));
       list.appendChild(b);
     }
+    if (!this.owns(AIRCRAFT[this.s.aircraft])) this.s.aircraft = 0;
     this.pickAircraft(this.s.aircraft, true);
   }
 
+  /** Marks every card: which aircraft is on show, which one the pilot flies, and what the locked ones cost. */
+  private showCards(): void {
+    for (const b of $('aircraft-list').querySelectorAll('button')) {
+      const a = AIRCRAFT[Number(b.dataset.id)], own = this.owns(a);
+      b.hidden = this.classFilter !== 'all' && a.cls !== this.classFilter;
+      b.classList.toggle('on', a.id === this.view);
+      b.classList.toggle('locked', !own);
+      b.classList.toggle('flying', a.id === this.s.aircraft);
+      b.querySelector('.tag')!.textContent = a.id === this.s.aircraft ? 'Flying' : own ? '' : `${a.price} coins`;
+    }
+  }
+
   private pickAircraft(id: number, initial = false): void {
-    const a = AIRCRAFT[id];
-    this.s.aircraft = id;
-    for (const b of $('aircraft-list').querySelectorAll('button')) b.classList.toggle('on', b.dataset.id === String(id));
-    $('nav-aircraft').textContent = a.name;
-    this.showUpgrades();
+    const a = AIRCRAFT[id], own = this.owns(a), practising = this.game.session?.practice === true;
+    this.view = id;
+    if (own) this.s.aircraft = id;
+    this.showAircraft();
+    if (initial) return;
+    if (own) saveSettings(this.s);
+    // Online only an unlocked aircraft may be flown; on the practice range anything goes.
+    if (this.game.session && (own || practising)) this.game.session.setAircraft(id);
+    this.previewSkin();
+  }
+
+  /** Everything the Hangar says about the aircraft on show, compared with the one the pilot flies. */
+  private showAircraft(): void {
+    const a = AIRCRAFT[this.view], mine = AIRCRAFT[this.s.aircraft], own = this.owns(a), p = profile(), cls = classInfo(a.cls);
+    const practising = this.game.session?.practice === true;
+    this.showCards();
+    $('nav-aircraft').textContent = mine.name;
     const info = $('aircraft-info');
     info.replaceChildren();
     info.appendChild(document.createElement('h3')).textContent = `${a.name} · ${a.role}`;
+    const trait = info.appendChild(document.createElement('div'));
+    trait.className = 'trait';
+    trait.textContent = `${cls.name} · ${cls.trait}`;
     info.appendChild(document.createElement('p')).textContent =
-      a.blurb + (this.game.session ? ' Your choice applies the next time you respawn.' : '');
-    const stats: [string, number][] = [
-      ['Speed', a.rating.speed], ['Agility', a.rating.agility], ['Armour', a.rating.armor], ['Firepower', a.rating.firepower],
+      a.blurb + (this.game.session && (own || practising) ? ' Your choice applies the next time you respawn.' : '');
+    const stats: [string, number, number][] = [
+      ['Speed', a.rating.speed, mine.rating.speed], ['Agility', a.rating.agility, mine.rating.agility],
+      ['Armour', a.rating.armor, mine.rating.armor], ['Firepower', a.rating.firepower, mine.rating.firepower],
     ];
-    for (const [label, v] of stats) {
+    for (const [label, v, ref] of stats) {
       const row = info.appendChild(document.createElement('div'));
       row.className = 'stat';
       row.appendChild(document.createElement('span')).textContent = label;
-      row.appendChild(document.createElement('i')).appendChild(document.createElement('b')).style.width = `${v * 10}%`;
+      const bar = row.appendChild(document.createElement('i'));
+      bar.appendChild(document.createElement('b')).style.width = `${v * 10}%`;
+      if (a !== mine) { const tick = bar.appendChild(document.createElement('u')); tick.style.left = `${ref * 10}%`; tick.title = mine.name; }
     }
-    if (initial) return;
-    saveSettings(this.s);
-    if (this.game.session) this.game.session.setAircraft(id);
+    // Exact figures with upgrades applied, and the difference from the aircraft being flown.
+    const now = upgradedDef(a, p?.up[a.key]), ref = upgradedDef(mine, p?.up[mine.key]);
+    const nums = info.appendChild(document.createElement('div'));
+    nums.className = 'nums';
+    const figures: [string, number, number, string][] = [
+      ['Top speed', Math.round(now.maxSpeed * 3.6), Math.round(ref.maxSpeed * 3.6), ' km/h'], ['Hull', now.hp, ref.hp, ''],
+      ['Missiles', now.missiles, ref.missiles, ''], ['Bombs', now.bombs, ref.bombs, ''], ['Flares', flaresOf(now), flaresOf(ref), ''],
+    ];
+    figures.forEach(([label, v, r, unit], i) => {
+      if (i > 0) nums.append(' · ');
+      nums.append(`${label} `);
+      nums.appendChild(document.createElement('b')).textContent = `${v}${unit}`;
+      if (a !== mine && v !== r) {
+        const d = nums.appendChild(document.createElement('span'));
+        d.className = v > r ? 'up1' : 'dn1';
+        d.textContent = ` ${v > r ? '+' : '−'}${Math.abs(v - r)}`;
+      }
+    });
+    if (a !== mine) nums.append(`  (white marks and differences: your ${mine.name})`);
+
+    $('aircraft-lock').hidden = own;
+    $('hangar-owned').hidden = !own;
+    if (!own) {
+      const rank = p ? rankIndex(p.stats.xp) : 0, go = $<HTMLButtonElement>('unlock-go');
+      go.textContent = `Unlock · ${a.price} coins`;
+      go.disabled = !p || rank < a.rank || p.coins < a.price;
+      $('testfly-go').hidden = !!this.game.session;
+      $('unlock-info').textContent = !p ? 'Go online once to open your pilot profile.'
+        : rank < a.rank ? `Requires the rank of ${RANKS[a.rank].name} (you are ${RANKS[rank].name}).`
+          : p.coins < a.price ? `You need ${a.price - p.coins} more coins.`
+            : practising ? 'You are test-flying it on the range; unlock it to fly it online.' : `Yours for good once unlocked. Needs ${RANKS[a.rank].name} or higher.`;
+    }
+    this.showUpgrades();
     this.showSkins();
-    this.previewSkin();
+  }
+
+  private async unlock(): Promise<void> {
+    const a = AIRCRAFT[this.view], p = profile();
+    if (!p || this.owns(a)) return;
+    if (!(await this.ask(`Unlock the ${a.name}?
+${classInfo(a.cls).name} · ${a.role}
+Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours for good.`, `Unlock for ${a.price}`))) return;
+    const r = await this.online('Unlocking…', { t: 'unlock', a: a.id }, 'profile');
+    if (r?.t === 'profile' && this.owns(a)) { this.game.sfx.lockOn(); this.pickAircraft(a.id); }
   }
 
   // ---- coins and upgrades -----------------------------------------------------------------
@@ -545,8 +636,9 @@ export class Menu {
   private showProfile(fromServer = false): void {
     const coins = profile()?.coins;
     $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);
-    this.showUpgrades();
-    this.showSkins();
+    // A different pilot signed in on this browser may not own the aircraft that was selected.
+    if (!this.owns(AIRCRAFT[this.s.aircraft])) { this.s.aircraft = 0; saveSettings(this.s); }
+    this.showAircraft();
     if (fromServer) this.showMissions();
   }
 
@@ -608,7 +700,7 @@ export class Menu {
 
   /** Paint schemes for the selected aircraft: click one to see it on the aircraft, then buy or equip it. */
   private showSkins(): void {
-    const box = $('skins'), p = profile(), a = AIRCRAFT[this.s.aircraft];
+    const box = $('skins'), p = profile(), a = AIRCRAFT[this.view];
     if (!box || !a) return;
     const worn = equippedSkin(p?.skins, a.key);
     if (this.skinFor !== a.key) { this.skinFor = a.key; this.skinPick = worn; }
@@ -641,16 +733,16 @@ export class Menu {
   private previewSkin(): void {
     const painting = !$('panel-aircraft').hidden && !$('hangar-paint').hidden;
     if (this.game.session) {
-      if (painting && !this.root.hidden) this.game.setStage(this.s.aircraft, this.skinPick); else this.game.clearStage();
+      if (painting && !this.root.hidden) this.game.setStage(this.view, this.skinPick); else this.game.clearStage();
       return;
     }
     this.game.clearStage();
     this.game.setPreview(painting);
-    this.game.setShowcase(this.s.aircraft, painting ? this.skinPick : equippedSkin(profile()?.skins, AIRCRAFT[this.s.aircraft].key));
+    this.game.setShowcase(this.view, painting ? this.skinPick : equippedSkin(profile()?.skins, AIRCRAFT[this.view].key));
   }
 
   private async paint(): Promise<void> {
-    const a = AIRCRAFT[this.s.aircraft], sk = SKINS[this.skinPick], p = profile();
+    const a = AIRCRAFT[this.view], sk = SKINS[this.skinPick], p = profile();
     if (!p) return;
     if (!ownsSkin(p.skins, a.key, sk.id)
       && !(await this.ask(`Buy the ${sk.name} paint scheme for the ${a.name}?\nIt changes how the aircraft looks, nothing else.\nCost: ${sk.price} coins (you will have ${p.coins - sk.price} left).`, `Buy for ${sk.price}`))) return;
@@ -659,7 +751,7 @@ export class Menu {
   }
 
   private showUpgrades(): void {
-    const box = $('upgrades'), p = profile(), base = AIRCRAFT[this.s.aircraft];
+    const box = $('upgrades'), p = profile(), base = AIRCRAFT[this.view];
     if (!box || !base) return;
     const levels = cleanLevels(p?.up[base.key]), now = upgradedDef(base, levels);
     $('upgrade-note').textContent = !p ? 'Go online once to open your account-free pilot profile.'

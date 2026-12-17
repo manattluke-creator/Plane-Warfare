@@ -3,7 +3,7 @@
  * accounts keep the very same data in the database, plus this day's and this week's tallies for the
  * leaderboards. Everything read from either place is cleaned here before it is trusted.
  */
-import { AIRCRAFT, cleanLevels } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, cleanLevels, cleanOwned } from '../src/shared/aircraft.ts';
 import { cleanMissions, freshMissions, type MissionState } from '../src/shared/missions.ts';
 import type { PlayerStats } from '../src/shared/protocol.ts';
 import { legacyXp } from '../src/shared/ranks.ts';
@@ -18,10 +18,17 @@ export const PERIOD_KEYS = ['xp', 'kills', 'pvp', 'targets', 'wins', 'matches', 
 
 export interface Profile {
   id: string; n: number; coins: number; up: Record<string, number[]>; stats: PlayerStats; m: MissionState; k: SkinState;
+  /** Keys of the aircraft bought with coins; the free aircraft are never listed. */
+  o: string[];
+  /** Per-aircraft records by aircraft key: [kills, deaths, ground targets, XP]. */
+  pa: Record<string, number[]>;
   /** Set for a signed-in account; such a profile is stored in the database rather than the browser. */
   acct?: { id: string; name: string; created: number; /** True once a guest's progress has been moved in (allowed once). */ moved: boolean };
   d?: Period; w?: Period;
 }
+
+/** The figures kept per aircraft, in the order they are stored. */
+export const PA_KEYS = ['kills', 'deaths', 'targets', 'xp'] as const;
 
 export const whole = (v: unknown, max: number): number => Math.min(max, Math.max(0, Math.floor(Number(v) || 0)));
 /** Weeks run Monday to Sunday (UTC). */
@@ -43,7 +50,7 @@ export function freshStats(): PlayerStats {
 }
 
 export function freshProfile(id: string, day: number): Profile {
-  return { id, n: 0, coins: START_COINS, up: {}, stats: freshStats(), m: freshMissions(day), k: {} };
+  return { id, n: 0, coins: START_COINS, up: {}, stats: freshStats(), m: freshMissions(day), k: {}, o: [], pa: {} };
 }
 
 /** Builds a profile from the body of a signed save or of a database row. */
@@ -51,6 +58,8 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
   const u = (d.u ?? {}) as Record<string, unknown>, st = (d.s ?? {}) as Record<string, unknown>;
   const up: Record<string, number[]> = {};
   for (const a of AIRCRAFT) if (u[a.key]) up[a.key] = cleanLevels(u[a.key]);
+  const rec = (d.pa ?? {}) as Record<string, unknown>, pa: Record<string, number[]> = {};
+  for (const a of AIRCRAFT) if (Array.isArray(rec[a.key])) pa[a.key] = PA_KEYS.map((_, i) => whole((rec[a.key] as unknown[])[i], 1e9));
   const kills = whole(st.kills, 1e7), earned = whole(st.earned, 1e9);
   // Saves written before XP and the PvP count existed: every kill then was on a real pilot, and XP is
   // credited from what had been earned, so nobody starts over.
@@ -65,6 +74,7 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
     },
     m: cleanMissions(d.m) ?? freshMissions(day),
     k: cleanSkins(d.k, AIRCRAFT.map((a) => a.key)),
+    o: cleanOwned(d.o), pa,
   };
 }
 
@@ -80,6 +90,9 @@ export function accountFrom(id: string, row: { name: string; created: number; gu
 /** What is signed into a guest's save and stored for an account (which adds the period tallies). */
 export function profileBody(p: Profile): Record<string, unknown> {
   const body: Record<string, unknown> = { n: p.n, c: p.coins, u: p.up, s: p.stats, m: p.m, k: p.k };
+  // Written only once there is something to write, so saves from before these existed stay byte-identical.
+  if (p.o.length > 0) body.o = p.o;
+  if (Object.keys(p.pa).length > 0) body.pa = p.pa;
   if (p.acct) { body.d = p.d; body.w = p.w; }
   return body;
 }
@@ -106,6 +119,11 @@ export function mergeGuest(a: Profile, g: Profile): Profile {
     const mine = (a.k[key] ??= [1, 0]);
     mine[0] |= owned;
     if (mine[1] === 0) mine[1] = worn;
+  }
+  a.o = cleanOwned([...a.o, ...g.o]);
+  for (const [key, rec] of Object.entries(g.pa)) {
+    const mine = (a.pa[key] ??= PA_KEYS.map(() => 0));
+    for (let i = 0; i < mine.length; i++) mine[i] = Math.min(1e9, mine[i] + (rec[i] ?? 0));
   }
   const s = a.stats, t = g.stats;
   for (const key of ['kills', 'deaths', 'assists', 'targets', 'wins', 'matches', 'pvp'] as const) s[key] = Math.min(1e7, s[key] + t[key]);

@@ -25,6 +25,7 @@ export const ACTIONS = [
   ['camera', 'Change camera', 'KeyC'],
   ['mapZoom', 'Minimap zoom', 'KeyM'],
   ['brake', 'Air brake', 'ShiftLeft'],
+  ['boost', 'Afterburner (interceptors)', 'KeyV'],
   ['reload', 'Reload guns', 'KeyR'],
   ['scoreboard', 'Scoreboard (hold)', 'Tab'],
 ] as const;

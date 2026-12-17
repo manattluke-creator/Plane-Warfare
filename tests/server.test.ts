@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
 import test, { after, before } from 'node:test';
 import { Quaternion, Vector3 } from 'three';
-import { aircraftDef } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, aircraftDef } from '../src/shared/aircraft.ts';
 import { createFlightState, steerToward, type FlightInput } from '../src/shared/flight.ts';
 import {
   BTN_FIRE, BTN_MISSILE, NO_TARGET, PROTOCOL_VERSION, RF_OFFLINE, decodeSnapshot, encodeInput, quantizeInput,
@@ -299,7 +299,7 @@ test('malformed and hostile messages do not crash the server', async () => {
   x.ws.send(new Uint8Array(200));
   await sleep(200);
   assert.equal(x.closed, false, 'junk is ignored, not fatal');
-  x.ws.send('x'.repeat(5000)); // over the payload limit: this connection is dropped
+  x.ws.send('x'.repeat(20_000)); // over the payload limit (16 KB since saves grew with the larger roster): this connection is dropped
   await until(() => x.closed, 2000, 'oversized message to close the connection');
   const flood = await new Bot('Flood').connect();
   for (let i = 0; i < 600; i++) flood.ws.send('{"t":"list"}');
@@ -417,6 +417,62 @@ function issue(body: Record<string, unknown>): string {
   const b = Buffer.from(JSON.stringify(body)).toString('base64url');
   return `${b}.${createHmac('sha256', 'test-only-secret').update(b).digest('base64url')}`;
 }
+
+test('aircraft unlocks over the network: rank and coins are checked by the server, locked aircraft cannot be flown or upgraded, big saves still load', { timeout: 30_000 }, async () => {
+  const anvil = AIRCRAFT.find((x) => x.key === 'anvil')!, leviathan = AIRCRAFT.find((x) => x.key === 'leviathan')!;
+  // A new guest: no coins to speak of and no rank.
+  const poor = await new Bot('Poor', anvil.id).connect();
+  assert.deepEqual(poor.profile!.air, []);
+  const no = await poor.ask({ t: 'unlock', a: anvil.id }, 'profile', 'error');
+  assert.ok(no.t === 'error' && /rank/.test(no.msg), 'rank comes first');
+  const up = await poor.ask({ t: 'buy', a: anvil.id, cat: 0 }, 'profile', 'error');
+  assert.ok(up.t === 'error' && /Unlock/.test(up.msg), 'a locked aircraft cannot be upgraded');
+  const paint = await poor.ask({ t: 'skin', a: anvil.id, s: 1 }, 'profile', 'error');
+  assert.ok(paint.t === 'error' && /Unlock/.test(paint.msg), 'or painted');
+  assert.equal(poor.profile!.coins, 200);
+  // Asking to fly it anyway gets the first free aircraft.
+  await poor.enter({ t: 'create', mode: 'ffa', name: 'Locked', pub: false });
+  await until(() => !!poor.me(), 3000, 'roster');
+  assert.equal(poor.me()![3], 0, 'the server put the pilot in a free aircraft');
+  poor.send({ t: 'aircraft', id: leviathan.id });
+  poor.close();
+
+  // A seasoned pilot with coins: ranked for the Anvil (Senior Airman) but not the Leviathan (Squadron Leader).
+  const stats = { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0, pvp: 0, best: 0, xp: 900, multi: 0 };
+  const rich = new Bot('Rich', anvil.id); rich.save = issue({ v: 1, id: 'richpilot0001', n: 5, c: 5000, u: {}, s: stats, k: {} });
+  await rich.connect();
+  const far = await rich.ask({ t: 'unlock', a: leviathan.id }, 'profile', 'error');
+  assert.ok(far.t === 'error' && /Squadron Leader/.test(far.msg));
+  const got = await rich.ask({ t: 'unlock', a: anvil.id }, 'profile', 'error');
+  assert.equal(got.t, 'profile');
+  assert.deepEqual([rich.profile!.coins, rich.profile!.air], [5000 - anvil.price, ['anvil']]);
+  await rich.ask({ t: 'unlock', a: anvil.id }, 'profile', 'error');
+  assert.equal(rich.profile!.coins, 5000 - anvil.price, 'never charged twice');
+  for (const junk of [{ t: 'unlock', a: 0 }, { t: 'unlock', a: 99 }, { t: 'unlock' }, { t: 'unlock', a: 'anvil' }]) rich.send(junk);
+  const bought = await rich.ask({ t: 'buy', a: anvil.id, cat: 4 }, 'profile', 'error');
+  assert.equal(bought.t, 'profile', 'now it can be upgraded');
+  rich.send({ t: 'aircraft', id: anvil.id });
+  await rich.enter({ t: 'create', mode: 'ffa', name: 'Owned', pub: false });
+  await until(() => !!rich.me(), 3000, 'roster');
+  assert.equal(rich.me()![3], anvil.id, 'and flown');
+  const saved = rich.save;
+  rich.close();
+  const back = new Bot('Rich'); back.save = saved;
+  await back.connect();
+  assert.deepEqual([back.profile!.air, back.profile!.up.anvil?.[4]], [['anvil'], 1], 'the unlock is in the signed save');
+  back.close();
+
+  // The largest save a pilot can build up (everything bought, upgraded, painted and flown) is still accepted.
+  const u: Record<string, number[]> = {}, k: Record<string, number[]> = {}, pa: Record<string, number[]> = {};
+  for (const x of AIRCRAFT) { u[x.key] = [5, 5, 5, 5, 5, 5, 5, 5, 5]; k[x.key] = [(1 << SKINS.length) - 1, SKINS.length - 1]; pa[x.key] = [9999999, 9999999, 9999999, 999999999]; }
+  const big = issue({ v: 1, id: 'everything00001', n: 123456, c: 9999999, u, s: { ...stats, kills: 9999999, deaths: 9999999, earned: 999999999, xp: 999999999 }, k, o: AIRCRAFT.filter((x) => x.price > 0).map((x) => x.key), pa });
+  const ace = new Bot('Ace', leviathan.id); ace.save = big;
+  await ace.connect();
+  assert.equal(ace.profile!.coins, 9999999, `a ${big.length}-character save loads`);
+  assert.equal(ace.profile!.air!.length, AIRCRAFT.filter((x) => x.price > 0).length);
+  assert.ok(ace.save.length < 12_000, `re-issued save is ${ace.save.length} characters`);
+  ace.close();
+});
 
 test('daily missions over the network: listed with progress, claimed once, replay-proof, rolled over by the server clock', async () => {
   const day = dayOf(Date.now()), list = dailyMissions(day);
@@ -632,7 +688,7 @@ test('accounts: sessions, recovery and limits protect an account from anyone but
 
   // Hostile requests are refused without harm.
   assert.equal((await fetch(`${HTTP}/api/login`, { method: 'POST', body: '{"username":' })).status, 400);
-  assert.equal((await fetch(`${HTTP}/api/login`, { method: 'POST', body: JSON.stringify({ username: 'a', password: 'x'.repeat(20_000) }) }).catch(() => ({ status: 413 }))).status, 413);
+  assert.equal((await fetch(`${HTTP}/api/login`, { method: 'POST', body: JSON.stringify({ username: 'a', password: 'x'.repeat(40_000) }) }).catch(() => ({ status: 413 }))).status, 413);
   assert.equal((await api('nothing-here', {})).status, 404);
   assert.equal((await api('register', { username: { $ne: 1 }, password: ['x'] })).status, 400);
 });

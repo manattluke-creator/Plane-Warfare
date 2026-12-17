@@ -25,6 +25,16 @@ export const LIVERY: Record<string, [number, number]> = {
   ironhide: [0x6c744a, 0x535a39],
   nightshade: [0x3d434d, 0x2c3138],
   stormcrow: [0x4d6b88, 0x3a536c],
+  sabretooth: [0x7f8fa6, 0x5c6b80],
+  arrowhead: [0xc9ccd1, 0x8d939c],
+  galecutter: [0x5f7f8a, 0x44606a],
+  anvil: [0x7a7f55, 0x5d6140],
+  leviathan: [0x9aa0a6, 0x6f757b],
+  mantaray: [0x4a4f57, 0x363a41],
+  bulldog: [0x66705c, 0x4c5545],
+  marauder: [0xa08a5c, 0x7c6a45],
+  cyclone: [0x8d9aa0, 0x687479],
+  vanguard: [0x6f7f6a, 0x54614f],
 };
 
 /** Geometry for one aircraft, team colour and paint scheme (built on first use, then shared by every instance). */
@@ -105,12 +115,19 @@ interface Airframe {
   body: BufferGeometry[];
   surfaces: SurfaceSpec[];
   nozzles: { pos: V3; r: number; len: number }[];
-  prop: { pos: V3; geo: BufferGeometry } | null;
+  props: { pos: V3; geo: BufferGeometry }[];
+}
+
+/** Propeller: a hub and `n` blades of length `r`, spinning about z. */
+function propeller(n: number, r: number): BufferGeometry {
+  const blades = [prep(new CylinderGeometry(0.22, 0.22, 0.5, 6), DARK, ZERO, [Math.PI / 2, 0, 0])];
+  for (let i = 0; i < n; i++) blades.push(prep(new BoxGeometry(0.26, r, 0.07), DARK, [0, r * 0.56, 0]).applyMatrix4(new Matrix4().makeRotationZ((i * Math.PI * 2) / n)));
+  return mergeGeometries(blades)!;
 }
 
 function airframe(def: AircraftDef, accent: number): Airframe {
   const [main, second] = LIVERY[def.key] ?? LIVERY.skylance;
-  const out: Airframe = { body: [], surfaces: [], nozzles: [], prop: null };
+  const out: Airframe = { body: [], surfaces: [], nozzles: [], props: [] };
   const add = (g: BufferGeometry): void => { out.body.push(g); };
   const box = (w: number, h: number, d: number, color: number, pos: V3): void => add(prep(new BoxGeometry(w, h, d), color, pos));
   const tube = (rFront: number, rBack: number, len: number, color: number, pos: V3, segs = 8): void =>
@@ -226,13 +243,249 @@ function airframe(def: AircraftDef, accent: number): Airframe {
       });
       add(slab([0, 0.5, 4.2], [0, 0.5, 6.2], [0, 2.6, 5.6], [0, 2.6, 6.3], 0.2, 0.1, main, true));
       surf(slab([0, 0.6, 6.2], [0, 0.6, 6.9], [0, 2.5, 6.3], [0, 2.5, 6.75], 0.12, 0.07, second, true), [0, 0.6, 6.2], [0, 2.5, 6.3], [0, 0, 1], 0.4);
-      const blades = [prep(new CylinderGeometry(0.22, 0.22, 0.5, 6), DARK, ZERO, [Math.PI / 2, 0, 0])];
-      for (let i = 0; i < 3; i++) {
-        blades.push(prep(new BoxGeometry(0.26, 1.7, 0.07), DARK, [0, 0.95, 0]).applyMatrix4(new Matrix4().makeRotationZ((i * Math.PI * 2) / 3)));
-      }
-      out.prop = { pos: [0, 0, -6.05], geo: mergeGeometries(blades)! };
+      out.props.push({ pos: [0, 0, -6.05], geo: propeller(3, 1.7) });
       break;
     }
+
+    case 'sabretooth':
+      add(hull([[-7, 0.55], [-5.5, 0.85], [-2, 1.0], [2, 1.0], [5, 0.8], [7.4, 0.3], [8.4, 0]], main, 8, 1.25, 0.85));
+      cone(0.3, 1.1, DARK, [0, 0, -8.6]);
+      canopy([0, 0.7, -4.1], [0.6, 0.75, 2.1]);
+      box(1.5, 0.3, 5.5, second, [0, 0.78, 1.6]);
+      box(2.6, 0.12, 0.5, accent, [0, 0.9, 0.2]);
+      sides((m, side) => {
+        box(0.75, 0.9, 3.0, second, [side * 1.5, -0.05, -1.6]);
+        box(0.65, 0.78, 0.1, DARK, [side * 1.5, -0.05, -3.12]);
+        tube(0.6, 0.52, 1.2, DARK, [side * 0.75, 0, 7.3]);
+        out.nozzles.push({ pos: [side * 0.75, 0, 7.9], r: 0.44, len: 5 });
+        add(slab(m([1.6, 0.35, -1.2]), m([1.6, 0.35, 3.6]), m([6.2, 0.3, 1.8]), m([6.2, 0.3, 3.3]), 0.3, 0.1, main));
+        box(0.14, 0.14, 1.5, accent, [side * 6.26, 0.3, 2.55]);
+        surf(slab(m([3.2, 0.33, 3.6]), m([3.2, 0.33, 4.2]), m([6.0, 0.3, 3.3]), m([6.0, 0.3, 3.8]), 0.12, 0.08, second),
+          m([3.2, 0.33, 3.6]), m([6.0, 0.3, 3.3]), [0, -side, 0]);
+        add(slab(m([1.5, 0.6, 3.6]), m([1.5, 0.6, 6.6]), m([2.1, 3.6, 5.6]), m([2.1, 3.6, 6.9]), 0.2, 0.1, main, true));
+        box(0.16, 0.28, 1.2, accent, [side * 2.12, 3.7, 6.25]);
+        surf(slab(m([1.55, 0.8, 6.6]), m([1.55, 0.8, 7.2]), m([2.05, 3.3, 6.9]), m([2.05, 3.3, 7.3]), 0.12, 0.08, second, true),
+          m([1.55, 0.8, 6.6]), m([2.05, 3.3, 6.9]), [0, 0, 1], 0.4);
+        surf(slab(m([1.3, 0.1, 5.4]), m([1.3, 0.1, 7.6]), m([4.2, 0.1, 6.6]), m([4.2, 0.1, 7.8]), 0.16, 0.07, main),
+          m([1.3, 0.1, 6.4]), m([4.2, 0.1, 7.1]), [-1, 0, 0], 0.3);
+      });
+      break;
+
+    case 'arrowhead':
+      add(hull([[-7.5, 0.6], [-6, 0.75], [-1, 0.8], [3, 0.75], [6.5, 0.5], [9, 0.15], [10, 0]], main, 8, 0.85, 0.85));
+      cone(0.16, 1.5, DARK, [0, 0, -10.4]);
+      canopy([0, 0.5, -5.0], [0.42, 0.52, 1.8]);
+      tube(0.72, 0.72, 0.35, accent, [0, 0, -2.6]);
+      tube(0.7, 0.55, 1.3, DARK, [0, 0, 7.7]);
+      out.nozzles.push({ pos: [0, 0, 8.3], r: 0.55, len: 6.5 });
+      sides((m, side) => {
+        box(0.35, 0.7, 2.2, second, [side * 0.82, -0.1, -1.6]);
+        box(0.3, 0.6, 0.1, DARK, [side * 0.82, -0.1, -2.72]);
+        add(slab(m([0.65, -0.1, 1.0]), m([0.65, -0.1, 4.4]), m([3.9, -0.3, 3.2]), m([3.9, -0.3, 4.4]), 0.22, 0.06, main));
+        box(0.1, 0.1, 1.6, accent, [side * 3.95, -0.3, 3.7]);
+        surf(slab(m([1.6, -0.16, 4.4]), m([1.6, -0.16, 4.95]), m([3.7, -0.29, 4.4]), m([3.7, -0.29, 4.85]), 0.1, 0.06, second),
+          m([1.6, -0.16, 4.4]), m([3.7, -0.29, 4.4]), [0, -side, 0]);
+        surf(slab(m([0.1, 3.3, 5.9]), m([0.1, 3.3, 7.3]), m([2.2, 3.3, 6.8]), m([2.2, 3.3, 7.5]), 0.12, 0.06, second),
+          m([0.1, 3.3, 6.5]), m([2.2, 3.3, 7.1]), [-1, 0, 0], 0.3);
+        add(slab(m([0.3, -0.6, 5.2]), m([0.3, -0.6, 7.0]), m([0.9, -1.5, 6.2]), m([0.9, -1.5, 7.0]), 0.1, 0.06, second, true));
+      });
+      add(slab([0, 0.6, 3.4], [0, 0.6, 7.2], [0, 3.4, 6.0], [0, 3.4, 7.4], 0.22, 0.1, main, true));
+      surf(slab([0, 0.8, 7.2], [0, 0.8, 7.8], [0, 3.0, 7.4], [0, 3.0, 7.85], 0.12, 0.08, second, true), [0, 0.8, 7.2], [0, 3.0, 7.4], [0, 0, 1], 0.4);
+      break;
+
+    case 'galecutter':
+      add(hull([[-6.8, 0.5], [-5.4, 0.8], [-1.5, 0.95], [2.5, 0.95], [5.5, 0.7], [7.6, 0.25], [8.6, 0]], main, 8, 1.1, 0.85));
+      cone(0.28, 1.1, DARK, [0, 0, -8.8]);
+      canopy([0, 0.66, -4.4], [0.55, 0.68, 1.9]);
+      box(1.0, 0.3, 4.6, second, [0, 0.78, 1.6]);
+      tube(1.06, 1.06, 0.35, accent, [0, 0.02, -1.2]);
+      sides((m, side) => {
+        box(0.6, 0.7, 2.8, second, [side * 1.25, -0.25, -0.6]);
+        box(0.5, 0.58, 0.1, DARK, [side * 1.25, -0.25, -2.02]);
+        tube(0.55, 0.48, 1.1, DARK, [side * 0.65, 0, 7.2]);
+        out.nozzles.push({ pos: [side * 0.65, 0, 7.75], r: 0.42, len: 5.2 });
+        // Forward-swept wing: the tips sit ahead of the roots.
+        add(slab(m([1.0, 0.05, 1.2]), m([1.0, 0.05, 4.8]), m([5.6, 0.15, -1.2]), m([5.6, 0.15, 0.2]), 0.3, 0.1, main));
+        box(0.14, 0.12, 1.4, accent, [side * 5.66, 0.15, -0.5]);
+        surf(slab(m([3.2, 0.1, 2.55]), m([3.2, 0.1, 3.1]), m([5.4, 0.14, 0.3]), m([5.4, 0.14, 0.8]), 0.12, 0.07, second),
+          m([3.2, 0.1, 2.55]), m([5.4, 0.14, 0.3]), [0, -side, 0]);
+        surf(slab(m([0.8, 0.25, -3.6]), m([0.8, 0.25, -2.4]), m([2.6, 0.3, -2.9]), m([2.6, 0.3, -2.3]), 0.12, 0.06, second),
+          m([0.8, 0.25, -3.0]), m([2.6, 0.3, -2.6]), [1, 0, 0], 0.3);
+        surf(slab(m([0.9, 0, 5.6]), m([0.9, 0, 7.4]), m([3.0, 0, 6.6]), m([3.0, 0, 7.5]), 0.14, 0.07, main),
+          m([0.9, 0, 6.4]), m([3.0, 0, 7.0]), [-1, 0, 0], 0.3);
+      });
+      add(slab([0, 0.7, 3.6], [0, 0.7, 7.0], [0, 4.0, 6.4], [0, 4.0, 7.4], 0.22, 0.1, main, true));
+      box(0.16, 0.3, 1.0, accent, [0, 4.1, 6.9]);
+      surf(slab([0, 0.9, 7.0], [0, 0.9, 7.6], [0, 3.7, 7.4], [0, 3.7, 7.85], 0.12, 0.08, second, true), [0, 0.9, 7.0], [0, 3.7, 7.4], [0, 0, 1], 0.4);
+      break;
+
+    case 'anvil':
+      add(hull([[-7.6, 0.45], [-5.5, 1.0], [-1, 1.3], [3.5, 1.3], [5.8, 1.1], [6.8, 0.7]], main, 8, 1.0, 1.05));
+      add(prep(new SphereGeometry(0.9, 8, 5), GLASS, [0, 0, -6.9], ZERO, [0.85, 0.85, 1.1]));
+      canopy([0, 1.15, -4.7], [0.7, 0.6, 1.6]);
+      canopy([0, 1.3, 0.8], [0.5, 0.45, 0.5]);
+      box(1.4, 0.3, 4.5, second, [0, -1.3, -0.5]);
+      tube(1.36, 1.36, 0.4, accent, [0, 0, 2.6]);
+      sides((m, side) => {
+        add(slab(m([1.1, 0.5, -2.2]), m([1.1, 0.5, 1.2]), m([9.2, 0.9, -1.2]), m([9.2, 0.9, 0.6]), 0.45, 0.14, main));
+        box(0.16, 0.16, 1.6, accent, [side * 9.26, 0.9, -0.3]);
+        tube(0.85, 0.6, 4.6, second, [side * 3.6, 0.25, -1.2]);
+        tube(0.88, 0.88, 0.4, DARK, [side * 3.6, 0.25, -3.6]);
+        cone(0.35, 0.8, accent, [side * 3.6, 0.25, -4.3]);
+        out.props.push({ pos: [side * 3.6, 0.25, -3.95], geo: propeller(3, 1.8) });
+        surf(slab(m([5.8, 0.74, 0.85]), m([5.8, 0.74, 1.4]), m([9.0, 0.9, 0.6]), m([9.0, 0.9, 1.05]), 0.14, 0.08, second),
+          m([5.8, 0.74, 0.85]), m([9.0, 0.9, 0.6]), [0, -side, 0]);
+        add(slab(m([0.5, 0.6, 5.6]), m([0.5, 0.6, 7.2]), m([3.6, 0.7, 6.0]), m([3.6, 0.7, 7.2]), 0.2, 0.08, main));
+        surf(slab(m([0.5, 0.6, 7.2]), m([0.5, 0.6, 7.8]), m([3.5, 0.7, 7.2]), m([3.5, 0.7, 7.7]), 0.12, 0.07, second),
+          m([0.5, 0.6, 7.2]), m([3.5, 0.7, 7.2]), [-1, 0, 0]);
+        add(slab(m([3.6, -0.5, 6.0]), m([3.6, -0.5, 7.6]), m([3.6, 2.2, 6.4]), m([3.6, 2.2, 7.6]), 0.16, 0.08, main, true));
+        box(0.2, 0.3, 1.0, accent, [side * 3.6, 2.3, 7.05]);
+        surf(slab(m([3.6, -0.3, 7.6]), m([3.6, -0.3, 8.1]), m([3.6, 2.0, 7.6]), m([3.6, 2.0, 8.0]), 0.1, 0.07, second, true),
+          m([3.6, -0.3, 7.6]), m([3.6, 2.0, 7.6]), [0, 0, 1], 0.4);
+      });
+      break;
+
+    case 'leviathan':
+      add(hull([[-9, 0.6], [-7, 1.1], [-2, 1.35], [4, 1.35], [7.5, 1.1], [9.3, 0.5], [10, 0]], main, 8, 1.0, 1.0));
+      cone(0.42, 0.9, DARK, [0, 0, -10.0]);
+      canopy([0, 1.1, -6.7], [0.75, 0.6, 1.6]);
+      box(1.5, 0.3, 7, second, [0, -1.32, 0]);
+      tube(1.4, 1.4, 0.45, accent, [0, 0, 3.4]);
+      sides((m, side) => {
+        add(slab(m([1.2, 0.9, -2.5]), m([1.2, 0.9, 2.0]), m([11, 1.2, 3.0]), m([11, 1.2, 4.6]), 0.5, 0.14, main));
+        box(0.16, 0.16, 1.6, accent, [side * 11.06, 1.2, 3.8]);
+        for (const [x, z] of [[3.8, 0.2], [7.0, 1.9]]) {
+          tube(0.62, 0.55, 3.2, second, [side * x, -0.1, z]);
+          tube(0.64, 0.64, 0.25, DARK, [side * x, -0.1, z - 1.65]);
+          box(0.2, 0.75, 1.6, main, [side * x, 0.55, z + 0.3]);
+          out.nozzles.push({ pos: [side * x, -0.1, z + 1.65], r: 0.42, len: 3 });
+        }
+        surf(slab(m([7.5, 1.1, 3.67]), m([7.5, 1.1, 4.3]), m([10.6, 1.2, 4.49]), m([10.6, 1.2, 5.0]), 0.14, 0.08, second),
+          m([7.5, 1.1, 3.67]), m([10.6, 1.2, 4.49]), [0, -side, 0]);
+        add(slab(m([0.6, 0.9, 7.4]), m([0.6, 0.9, 9.4]), m([4.6, 1.0, 8.8]), m([4.6, 1.0, 9.9]), 0.22, 0.08, main));
+        surf(slab(m([0.6, 0.9, 9.4]), m([0.6, 0.9, 10.0]), m([4.4, 1.0, 9.9]), m([4.4, 1.0, 10.35]), 0.12, 0.07, second),
+          m([0.6, 0.9, 9.4]), m([4.4, 1.0, 9.9]), [-1, 0, 0]);
+      });
+      add(slab([0, 1.0, 5.8], [0, 1.0, 9.6], [0, 5.0, 8.6], [0, 5.0, 10.0], 0.26, 0.1, main, true));
+      box(0.2, 0.35, 1.3, accent, [0, 5.1, 9.3]);
+      surf(slab([0, 1.2, 9.6], [0, 1.2, 10.3], [0, 4.6, 10.0], [0, 4.6, 10.5], 0.12, 0.08, second, true), [0, 1.2, 9.6], [0, 4.6, 10.0], [0, 0, 1], 0.4);
+      break;
+
+    case 'mantaray':
+      add(hull([[-3.9, 0.3], [-2.4, 0.85], [0.5, 1.0], [2.6, 0.7], [3.8, 0]], main, 6, 1.7, 0.55));
+      canopy([0, 0.38, -1.7], [0.6, 0.45, 1.3], 0x4a3f1c);
+      box(1.2, 0.08, 0.5, accent, [0, 0.52, 1.4]);
+      sides((m, side) => {
+        add(slab(m([0.8, 0, -2.8]), m([0.8, 0, 3.2]), m([4.5, 0.05, 0.2]), m([4.5, 0.05, 3.0]), 0.5, 0.14, main));
+        add(slab(m([4.5, 0.05, 0.2]), m([4.5, 0.05, 3.0]), m([9.5, 0.1, 3.4]), m([9.5, 0.1, 4.6]), 0.3, 0.08, main));
+        box(0.14, 0.1, 1.2, accent, [side * 9.55, 0.1, 4.0]);
+        box(0.9, 0.35, 2.6, second, [side * 1.6, 0.42, 0.5]);
+        box(0.8, 0.25, 0.1, DARK, [side * 1.6, 0.45, -0.82]);
+        box(0.8, 0.12, 0.4, DARK, [side * 1.6, 0.28, 3.1]);
+        out.nozzles.push({ pos: [side * 1.6, 0.28, 3.3], r: 0.3, len: 3 });
+        surf(slab(m([1.2, 0, 3.2]), m([1.2, 0, 3.9]), m([4.3, 0.04, 3.0]), m([4.3, 0.04, 3.6]), 0.12, 0.06, second),
+          m([1.2, 0, 3.2]), m([4.3, 0.04, 3.0]), [-1, 0, 0]);
+        surf(slab(m([5.5, 0.06, 3.32]), m([5.5, 0.06, 3.9]), m([9.0, 0.1, 4.44]), m([9.0, 0.1, 4.9]), 0.1, 0.06, second),
+          m([5.5, 0.06, 3.32]), m([9.0, 0.1, 4.44]), [-0.4, -side, 0]);
+      });
+      break;
+
+    case 'bulldog':
+      add(hull([[-7, 0.45], [-5.5, 0.8], [-1, 1.05], [3, 1.05], [5.5, 0.85], [7.2, 0.45], [7.9, 0]], main, 8, 0.95, 1.0));
+      tube(0.24, 0.24, 1.6, DARK, [0, -0.55, -7.6], 6);
+      canopy([0, 0.85, -4.6], [0.62, 0.75, 1.8]);
+      tube(1.08, 1.08, 0.4, accent, [0, 0, -2.4]);
+      sides((m, side) => {
+        add(slab(m([0.8, -0.5, -1.6]), m([0.8, -0.5, 1.6]), m([8.2, -0.1, -0.9]), m([8.2, -0.1, 1.1]), 0.42, 0.16, main));
+        box(0.2, 0.5, 2.0, accent, [side * 8.3, -0.3, 0.1]);
+        tube(0.36, 0.3, 2.6, second, [side * 3.0, -0.78, -0.2], 6);
+        surf(slab(m([5.0, -0.27, 1.33]), m([5.0, -0.27, 1.9]), m([8.0, -0.11, 1.1]), m([8.0, -0.11, 1.6]), 0.14, 0.08, second),
+          m([5.0, -0.27, 1.33]), m([8.0, -0.11, 1.1]), [0, -side, 0]);
+        tube(0.75, 0.68, 3.4, second, [side * 1.6, 1.25, 3.4], 10);
+        tube(0.77, 0.77, 0.3, DARK, [side * 1.6, 1.25, 1.6], 10);
+        tube(0.6, 0.5, 0.5, DARK, [side * 1.6, 1.25, 5.3], 10);
+        box(0.7, 0.5, 2.0, main, [side * 1.0, 0.85, 3.4]);
+        out.nozzles.push({ pos: [side * 1.6, 1.25, 5.6], r: 0.42, len: 3 });
+        add(slab(m([0.4, 0.2, 5.6]), m([0.4, 0.2, 7.4]), m([3.3, 0.2, 5.9]), m([3.3, 0.2, 7.4]), 0.2, 0.08, main));
+        surf(slab(m([0.4, 0.2, 7.4]), m([0.4, 0.2, 8.0]), m([3.2, 0.2, 7.4]), m([3.2, 0.2, 7.9]), 0.12, 0.07, second),
+          m([0.4, 0.2, 7.4]), m([3.2, 0.2, 7.4]), [-1, 0, 0]);
+        add(slab(m([3.3, -0.3, 5.7]), m([3.3, -0.3, 7.5]), m([3.3, 2.3, 6.3]), m([3.3, 2.3, 7.5]), 0.16, 0.08, main, true));
+        box(0.2, 0.3, 1.0, accent, [side * 3.3, 2.4, 6.95]);
+        surf(slab(m([3.3, -0.1, 7.5]), m([3.3, -0.1, 8.0]), m([3.3, 2.1, 7.5]), m([3.3, 2.1, 7.9]), 0.1, 0.07, second, true),
+          m([3.3, -0.1, 7.5]), m([3.3, 2.1, 7.5]), [0, 0, 1], 0.4);
+      });
+      break;
+
+    case 'marauder':
+      add(hull([[-6.8, 0.25], [-5, 0.55], [-1.5, 0.9], [2.5, 1.0], [5.0, 0.95], [6.2, 0.8], [6.5, 0.42]], main, 8, 0.9, 1.1));
+      tube(0.74, 0.74, 0.35, DARK, [0, 0, -6.1]);
+      cone(0.36, 1.0, accent, [0, 0, -6.95]);
+      canopy([0, 0.88, -2.0], [0.55, 0.7, 2.6]);
+      box(0.3, 0.5, 2.4, second, [0, 0.95, 3.4]);
+      tube(0.7, 0.62, 0.4, accent, [0, 0, 4.4]);
+      sides((m, side) => {
+        box(0.14, 0.14, 1.0, DARK, [side * 0.8, 0.1, -4.9]);
+        out.nozzles.push({ pos: [side * 0.86, 0.1, -4.4], r: 0.1, len: 1.2 });
+        add(slab(m([0.7, -0.55, -2.2]), m([0.7, -0.55, 0.9]), m([6.8, 0.1, -1.6]), m([6.8, 0.1, 0.2]), 0.36, 0.12, main));
+        tube(0.3, 0.2, 2.4, accent, [side * 6.9, 0.1, -0.7], 6);
+        tube(0.28, 0.24, 1.8, second, [side * 3.3, -0.62, -0.8], 6);
+        surf(slab(m([4.0, -0.2, 0.55]), m([4.0, -0.2, 1.05]), m([6.5, 0.07, 0.22]), m([6.5, 0.07, 0.68]), 0.12, 0.07, second),
+          m([4.0, -0.2, 0.55]), m([6.5, 0.07, 0.22]), [0, -side, 0]);
+        add(slab(m([0.4, 0.3, 5.0]), m([0.4, 0.3, 6.4]), m([2.9, 0.35, 5.6]), m([2.9, 0.35, 6.4]), 0.16, 0.08, main));
+        surf(slab(m([0.4, 0.3, 6.4]), m([0.4, 0.3, 6.9]), m([2.8, 0.35, 6.4]), m([2.8, 0.35, 6.75]), 0.1, 0.06, second),
+          m([0.4, 0.3, 6.4]), m([2.8, 0.35, 6.4]), [-1, 0, 0]);
+      });
+      add(slab([0, 0.5, 4.0], [0, 0.5, 6.4], [0, 3.2, 5.6], [0, 3.2, 6.5], 0.2, 0.1, main, true));
+      surf(slab([0, 0.6, 6.4], [0, 0.6, 7.1], [0, 3.0, 6.5], [0, 3.0, 6.95], 0.12, 0.07, second, true), [0, 0.6, 6.4], [0, 3.0, 6.5], [0, 0, 1], 0.4);
+      out.props.push({ pos: [0, 0, -6.35], geo: propeller(4, 1.75) });
+      break;
+
+    case 'cyclone':
+      add(hull([[-6.4, 0.5], [-5, 0.75], [-1.5, 0.9], [2, 0.95], [5, 0.7], [7.2, 0.25], [8.2, 0]], main, 8, 1.0, 0.9));
+      cone(0.3, 1.1, DARK, [0, 0, -8.5]);
+      canopy([0, 0.66, -4.0], [0.55, 0.68, 1.8]);
+      box(1.2, 0.6, 2.6, second, [0, -0.95, -2.6]);
+      box(1.05, 0.45, 0.1, DARK, [0, -0.95, -3.92]);
+      tube(0.62, 0.5, 1.0, DARK, [0, 0, 6.85]);
+      tube(0.98, 0.98, 0.35, accent, [0, 0, 1.6]);
+      out.nozzles.push({ pos: [0, 0, 7.35], r: 0.5, len: 5.2 });
+      sides((m, side) => {
+        add(slab(m([0.8, 0, -3.0]), m([0.8, 0, 1.0]), m([2.4, 0, 0.2]), m([2.4, 0, 1.0]), 0.2, 0.1, second));
+        add(slab(m([0.8, -0.05, 0.2]), m([0.8, -0.05, 5.6]), m([5.8, 0, 4.2]), m([5.8, 0, 5.4]), 0.3, 0.08, main));
+        box(0.12, 0.12, 1.2, accent, [side * 5.85, 0, 4.8]);
+        surf(slab(m([1.4, -0.05, 5.6]), m([1.4, -0.05, 6.2]), m([5.4, 0, 5.4]), m([5.4, 0, 5.9]), 0.12, 0.08, second),
+          m([1.4, -0.05, 5.6]), m([5.4, 0, 5.4]), [-1, -side, 0]);
+        add(slab(m([0.9, 0.5, 3.6]), m([0.9, 0.5, 6.2]), m([2.1, 3.0, 5.4]), m([2.1, 3.0, 6.5]), 0.18, 0.08, main, true));
+        box(0.16, 0.26, 1.0, accent, [side * 2.12, 3.1, 5.95]);
+        surf(slab(m([0.95, 0.7, 6.2]), m([0.95, 0.7, 6.7]), m([2.0, 2.8, 6.5]), m([2.0, 2.8, 6.9]), 0.1, 0.07, second, true),
+          m([0.95, 0.7, 6.2]), m([2.0, 2.8, 6.5]), [0, 0, 1], 0.35);
+      });
+      break;
+
+    case 'vanguard':
+      add(hull([[-7.4, 0.6], [-6, 0.9], [-2, 1.1], [2.5, 1.15], [5.5, 0.9], [7.6, 0.35], [8.6, 0]], main, 8, 1.2, 0.9));
+      cone(0.34, 1.2, DARK, [0, 0, -8.9]);
+      canopy([0, 0.8, -4.0], [0.62, 0.75, 2.8]);
+      box(1.1, 0.3, 5.0, second, [0, 0.9, 2.2]);
+      box(2.9, 0.12, 0.5, accent, [0, 1.0, 0.0]);
+      sides((m, side) => {
+        box(0.9, 1.1, 3.4, second, [side * 1.6, -0.1, -1.2]);
+        box(0.8, 0.95, 0.1, DARK, [side * 1.6, -0.1, -2.92]);
+        box(0.5, 0.6, 5.0, second, [side * 1.8, 0.1, 3.0]);
+        tube(0.68, 0.58, 1.3, DARK, [side * 0.8, 0, 7.25]);
+        out.nozzles.push({ pos: [side * 0.8, 0, 7.9], r: 0.5, len: 5 });
+        add(slab(m([1.8, 0.5, -0.8]), m([1.8, 0.5, 3.8]), m([6.6, 0.35, 2.6]), m([6.6, 0.35, 4.0]), 0.32, 0.1, main));
+        box(0.14, 0.14, 1.4, accent, [side * 6.66, 0.35, 3.3]);
+        surf(slab(m([3.6, 0.44, 3.85]), m([3.6, 0.44, 4.45]), m([6.4, 0.36, 4.0]), m([6.4, 0.36, 4.5]), 0.12, 0.08, second),
+          m([3.6, 0.44, 3.85]), m([6.4, 0.36, 4.0]), [0, -side, 0]);
+        surf(slab(m([1.4, 0.1, 5.6]), m([1.4, 0.1, 7.8]), m([4.6, 0, 6.8]), m([4.6, 0, 8.0]), 0.16, 0.07, main),
+          m([1.4, 0.1, 6.6]), m([4.6, 0, 7.3]), [-1, 0, 0], 0.3);
+        add(slab(m([0.9, -0.7, 5.4]), m([0.9, -0.7, 7.2]), m([1.3, -1.5, 6.2]), m([1.3, -1.5, 7.2]), 0.1, 0.06, second, true));
+      });
+      add(slab([0, 0.9, 3.4], [0, 0.9, 7.0], [0, 4.4, 6.2], [0, 4.4, 7.4], 0.24, 0.1, main, true));
+      box(0.18, 0.3, 1.1, accent, [0, 4.5, 6.85]);
+      surf(slab([0, 1.1, 7.0], [0, 1.1, 7.65], [0, 4.1, 7.4], [0, 4.1, 7.9], 0.12, 0.08, second, true), [0, 1.1, 7.0], [0, 4.1, 7.4], [0, 0, 1], 0.4);
+      break;
 
     default: // skylance
       add(hull([[-6.6, 0.55], [-5.5, 0.75], [-2, 0.95], [1.5, 1.0], [4, 0.85], [6, 0.55], [7.6, 0.2], [8.2, 0]], main, 8, 1, 0.95));
@@ -278,7 +531,7 @@ interface Parts {
   lo: BufferGeometry;
   surfaces: { geo: BufferGeometry; pos: Vector3; quat: Quaternion; mix: V3; max: number }[];
   nozzles: Airframe['nozzles'];
-  prop: Airframe['prop'];
+  props: Airframe['props'];
 }
 const cache = new Map<string, Parts>();
 const X_AXIS = new Vector3(1, 0, 0);
@@ -325,7 +578,7 @@ function parts(def: AircraftDef, accent: number, skin = 0): Parts {
   if (skin > 0 && SKINS[skin]) {
     const base = parts(def, accent), sk = SKINS[skin];
     p = {
-      body: repaint(base.body, def, sk), lo: repaint(base.lo, def, sk), nozzles: base.nozzles, prop: base.prop,
+      body: repaint(base.body, def, sk), lo: repaint(base.lo, def, sk), nozzles: base.nozzles, props: base.props,
       surfaces: base.surfaces.map((s) => ({ ...s, geo: repaint(s.geo, def, sk, s.pos, s.quat) })),
     };
     cache.set(key, p);
@@ -336,7 +589,7 @@ function parts(def: AircraftDef, accent: number, skin = 0): Parts {
   // Distant aircraft: everything (surfaces neutral, missiles on) baked into one mesh.
   const loPieces = [body, ...f.surfaces.map((s) => s.geo)];
   for (const py of def.pylons) loPieces.push(missileGeometry.clone().translate(py[0], py[1] - 0.18, py[2]));
-  if (f.prop) loPieces.push(f.prop.geo.clone().translate(...f.prop.pos));
+  for (const pr of f.props) loPieces.push(pr.geo.clone().translate(...pr.pos));
   const lo = mergeGeometries(loPieces)!;
   const surfaces = f.surfaces.map((s) => {
     const pos = new Vector3((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2, (s.a[2] + s.b[2]) / 2);
@@ -345,7 +598,7 @@ function parts(def: AircraftDef, accent: number, skin = 0): Parts {
     const geo = s.geo.clone().applyMatrix4(new Matrix4().compose(pos, q, new Vector3(1, 1, 1)).invert());
     return { geo, pos, quat: q, mix: s.mix, max: s.max };
   });
-  p = { body, lo, surfaces, nozzles: f.nozzles, prop: f.prop };
+  p = { body, lo, surfaces, nozzles: f.nozzles, props: f.props };
   cache.set(key, p);
   return p;
 }
@@ -359,7 +612,7 @@ export class PlaneModel {
   private lo: Mesh;
   private surfaces: { mesh: Mesh; mix: V3; max: number }[] = [];
   private flames: { mesh: Mesh; r: number; len: number }[] = [];
-  private prop: Mesh | null = null;
+  private props: Mesh[] = [];
   private missiles: Mesh[] = [];
   private spin = 0;
 
@@ -384,10 +637,11 @@ export class PlaneModel {
       this.hi.add(mesh);
       this.flames.push({ mesh, r: n.r, len: n.len });
     }
-    if (p.prop) {
-      this.prop = new Mesh(p.prop.geo, planeMaterial);
-      this.prop.position.set(...p.prop.pos);
-      this.hi.add(this.prop);
+    for (const pr of p.props) {
+      const mesh = new Mesh(pr.geo, planeMaterial);
+      mesh.position.set(...pr.pos);
+      this.hi.add(mesh);
+      this.props.push(mesh);
     }
     for (const py of this.def.pylons) {
       const m = new Mesh(missileGeometry, planeMaterial);
@@ -418,9 +672,9 @@ export class PlaneModel {
       f.mesh.visible = power > 0.03;
       f.mesh.scale.set(f.r, f.r, f.len * power);
     }
-    if (this.prop) {
-      this.spin += dt * (15 + throttle * 45);
-      this.prop.rotation.z = this.spin;
+    if (this.props.length > 0) {
+      this.spin += dt * (15 + Math.min(1, throttle) * 45);
+      for (const pr of this.props) pr.rotation.z = this.spin;
     }
     for (let i = 0; i < this.missiles.length; i++) this.missiles[i].visible = ((ready >> i) & 1) === 1;
   }

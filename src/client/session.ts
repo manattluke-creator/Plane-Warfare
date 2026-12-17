@@ -5,14 +5,14 @@
  * every other aircraft and missile is drawn from.
  */
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
+import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import { RANKS } from '../shared/ranks.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_FIRING, PF_PROTECTED, RF_DRONE,
+  BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_FIRING, PF_PROTECTED, RF_DRONE,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
@@ -76,7 +76,7 @@ export class Session {
   private ctl: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
   private aimYaw = 0; private aimPitch = 0; private aim = new Vector3(0, 0, -1);
   private stickX = 0; private stickY = 0; private throttle = 0.8;
-  private wantMissile = false; private wantReload = false; private wantFlare = false;
+  private wantMissile = false; private wantReload = false; private wantFlare = false; private wantBoost = false;
   // Keyboard flight: eased key axes and what the assist is holding.
   private kPitch = 0; private kTurn = 0; private kRoll = 0; private holdPitch = 0; private leveling = false;
   private cmd: KeyCommand = { pitch: 0, turn: 0, roll: 0, levelWings: true, holdPitch: 0 };
@@ -130,6 +130,8 @@ export class Session {
 
   inviteCode(): string { return this.code; }
   setAircraft(id: number): void { this.link.sendJson({ t: 'aircraft', id }); }
+  /** True on the offline practice range, where coins are never earned and any aircraft may be flown. */
+  get practice(): boolean { return this.link instanceof LocalLink; }
   /** Bit i set when airfield i will repair and re-arm this pilot. */
   supplyMask(): number {
     const team = this.roster.get(this.myId)?.[2] ?? -1, mode = this.match?.mode ?? 'ffa';
@@ -282,7 +284,7 @@ export class Session {
   /** Rewinds to the server's authoritative state and replays the inputs it has not processed yet. */
   private reconcile(o: OwnSnap): void {
     this.own = o;
-    const f = o.f, t = this.scratch, def = this.def;
+    const f = o.f, t = this.scratch, def = o.boost > 0 ? boostedDef(this.def) : this.def;
     t.pos.set(f[0], f[1], f[2]); t.quat.set(f[3], f[4], f[5], f[6]); t.vel.set(f[7], f[8], f[9]); t.ang.set(f[10], f[11], f[12]); t.throttle = f[13];
     for (const p of this.pending) { stepFlight(t, p.inp, def, DT); runwayRoll(t, DT); }
     if (!this.alive || this.adopt) {
@@ -462,6 +464,10 @@ export class Session {
     this.throttle = clamp(this.throttle + inp.axis('throttleUp', 'throttleDown') * 0.7 * dt - inp.wheel * 0.08, 0, 1);
     if (inp.mouseHit(2) || inp.actHit('missile')) this.wantMissile = true;
     if (inp.actHit('reload')) this.wantReload = true;
+    if (inp.actHit('boost') && this.def.boost && this.alive) {
+      if ((this.own?.boostCd ?? 0) > 0) g.hud.center('', 'Afterburner cooling down', 1000);
+      else if ((this.own?.boost ?? 0) <= 0) { this.wantBoost = true; g.sfx.burner(); }
+    }
     if (inp.actHit('flare')) {
       if (this.alive && (this.own?.flares ?? 0) <= 0) g.hud.center('', 'No flares left · resupply at a friendly airfield', 1400);
       else this.wantFlare = true;
@@ -535,10 +541,11 @@ export class Session {
       if (this.wantMissile) pkt.buttons |= BTN_MISSILE;
       if (this.wantReload) pkt.buttons |= BTN_RELOAD;
       if (this.wantFlare) pkt.buttons |= BTN_FLARE;
+      if (this.wantBoost) pkt.buttons |= BTN_BOOST;
       // The server tracks the lock itself; this tells it which enemy the pilot means.
       if (this.lockId >= 0) pkt.target = this.lockId;
     }
-    this.wantMissile = this.wantReload = this.wantFlare = false;
+    this.wantMissile = this.wantReload = this.wantFlare = this.wantBoost = false;
     quantizeInput(pkt);
     this.link.sendBin(encodeInput(pkt));
     const fi: FlightInput = { pitch: pkt.pitch, yaw: pkt.yaw, roll: pkt.roll, throttle: pkt.throttle, brake: (pkt.buttons & BTN_BRAKE) !== 0 };
@@ -549,7 +556,7 @@ export class Session {
 
     const def = this.def;
     copyFlightState(this.prev, this.pred);
-    stepFlight(this.pred, fi, def, DT);
+    stepFlight(this.pred, fi, (this.own?.boost ?? 0) > 0 ? boostedDef(def) : def, DT);
     runwayRoll(this.pred, DT);
 
     // Show our own gunfire immediately; the server decides what it actually hits.
@@ -590,9 +597,9 @@ export class Session {
       if (me) {
         let ready = 0;
         this.own?.pylons.forEach((c, i) => { if (c <= 0) ready |= 1 << i; });
-        v.model.update(dt, this.ctl.pitch, this.ctl.yaw, this.ctl.roll, this.pred.throttle, ready, true);
+        v.model.update(dt, this.ctl.pitch, this.ctl.yaw, this.ctl.roll, (this.own?.boost ?? 0) > 0 ? 1.7 : this.pred.throttle, ready, true);
       } else {
-        v.model.update(dt, v.pitch, v.yaw, v.roll, v.throttle, 0xf, near);
+        v.model.update(dt, v.pitch, v.yaw, v.roll, (v.flags & PF_BOOST) !== 0 ? 1.7 : v.throttle, 0xf, near);
         if ((v.flags & PF_FIRING) !== 0) {
           const def = v.model.def;
           v.gunT -= dt;
@@ -838,7 +845,7 @@ export class Session {
         }
         if (dist < 1400 && ang < leadAng) { leadAng = ang; lead = v; }
       }
-      if (best >= 0 && best === this.lockId) this.lockT += dt; else { this.lockId = best; this.lockT = 0; }
+      if (best >= 0 && best === this.lockId) this.lockT += dt * (this.def.lockRate ?? 1); else { this.lockId = best; this.lockT = 0; }
       const target = this.planes.get(this.lockId);
       const lock = target ? Math.min(1, this.lockT / (W.LOCK_TIME * target.model.def.lockTimeMul)) : -1;
       this.lockReady = lock >= 1;
@@ -921,18 +928,18 @@ export class Session {
     const o = this.own, def = this.def;
     if (!o || !this.alive) return 0;
     if (o.hp < def.hp * 0.45 || (o.missiles === 0 && o.flares === 0)) return 2;
-    return o.hp < def.hp * 0.9 || o.missiles < def.missiles || o.flares < W.FLARES || (def.bombs > 0 && o.bombs === 0) ? 1 : 0;
+    return o.hp < def.hp * 0.9 || o.missiles < def.missiles || o.flares < flaresOf(def) || (def.bombs > 0 && o.bombs === 0) ? 1 : 0;
   }
 
   /** The resupply panel: what the ground crew is doing, or why it is not. */
   private supplyStatus(): { line: string; frac: number; on: boolean } {
     const o = this.own, def = this.def, k = this.game.settings.keys;
     if (!o || !this.alive || !o.supply) return { line: '', frac: -1, on: false };
-    const parts = [o.hp / def.hp, o.reload > 0 ? 1 - o.reload : o.ammo / def.gun.ammo, def.missiles ? o.missiles / def.missiles : 1, def.bombs ? o.bombs / def.bombs : 1, o.flares / W.FLARES];
+    const parts = [o.hp / def.hp, o.reload > 0 ? 1 - o.reload : o.ammo / def.gun.ammo, def.missiles ? o.missiles / def.missiles : 1, def.bombs ? o.bombs / def.bombs : 1, o.flares / flaresOf(def)];
     const frac = parts.reduce((a, b) => a + Math.min(1, b), 0) / parts.length;
     switch (o.supply) {
       case SUPPLY_ACTIVE:
-        return { line: `RESUPPLYING ${Math.round(frac * 100)}%  ·  hull ${Math.round((100 * o.hp) / def.hp)}%  ·  missiles ${o.missiles}/${def.missiles}  ·  bombs ${o.bombs}/${def.bombs}  ·  flares ${o.flares}/${W.FLARES}`, frac, on: true };
+        return { line: `RESUPPLYING ${Math.round(frac * 100)}%  ·  hull ${Math.round((100 * o.hp) / def.hp)}%  ·  missiles ${o.missiles}/${def.missiles}  ·  bombs ${o.bombs}/${def.bombs}  ·  flares ${o.flares}/${flaresOf(def)}`, frac, on: true };
       case SUPPLY_FAST: return { line: `RESUPPLY ZONE  ·  TOO FAST: slow below ${Math.round(S.SUPPLY_SPEED * 3.6)} km/h (${keyName(k.throttleDown)} throttle down, ${keyName(k.brake)} air brake)`, frac, on: false };
       case SUPPLY_HIGH: return { line: `RESUPPLY ZONE BELOW  ·  descend to under ${Math.round(AIRFIELDS[Math.max(0, this.supplyNear)].elev + S.SUPPLY_ALT)} m and slow down`, frac, on: false };
       case SUPPLY_COMBAT: return { line: 'RESUPPLY PAUSED  ·  no service while you are firing or being hit', frac, on: false };
@@ -958,7 +965,7 @@ export class Session {
     const fly = s.control === 'keyboard'
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
       : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
-    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.flare)} flare · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
+    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.flare)} flare${this.def.boost ? ` · ${n(k.boost)} afterburner` : ''} · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
   }
 
   private updateStatus(dt: number): void {
@@ -1018,6 +1025,7 @@ export class Session {
       scoreLine, timer, note,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
       flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(g.settings.keys.flare),
+      boost: def.boost ? this.own?.boost ?? 0 : -1, boostCd: this.own?.boostCd ?? 0, boostKey: keyName(g.settings.keys.boost),
       supplyLine: supply.line, supplyFrac: supply.frac, supplyOn: supply.on,
       spec, specKeys: spec ? `${g.settings.control === 'keyboard' ? `${keyName(g.settings.keys.turnLeft)} / ${keyName(g.settings.keys.turnRight)}` : 'Click / right-click, or ← / →'}: next or previous pilot${m?.mode === 'tdm' ? '  ·  your team only' : ''}` : '',
       target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,

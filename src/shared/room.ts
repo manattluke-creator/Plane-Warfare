@@ -3,7 +3,7 @@
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
 import { Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef, upgradedDef, type AircraftDef } from './aircraft.ts';
+import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
   AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, TARGET_KINDS, spawnPoints, terrainHeight,
@@ -11,7 +11,7 @@ import {
 } from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
+  BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, SUPPLY_NONE,
   decodeInput, encodeBody, encodeSnapshot,
   type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
@@ -19,7 +19,7 @@ import {
 } from './protocol.ts';
 import * as W from './weapons.ts';
 import * as S from './supply.ts';
-import { BOT_FILL, BOT_NAMES, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
+import { BOT_FILL, BOT_NAMES, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
 import { SKINS, equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
@@ -51,8 +51,8 @@ export interface RoomOptions {
 }
 export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
 
-interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number; seek: number }
-interface Bomb { id: number; owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
+interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number; seek: number; /** Damage multiplier against ground targets. */ gnd: number }
+interface Bomb { id: number; owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; /** Blast radius multiplier. */ blast: number }
 interface TargetState { hp: number; alive: boolean; respawnAt: number; cd: number }
 interface Missile { id: number; owner: number; team: number; target: number; pos: Vector3; dir: Vector3; speed: number; ttl: number; age: number; decoy: number }
 interface Flare { id: number; owner: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number }
@@ -87,6 +87,8 @@ export class Player {
   upgrades: Record<string, number[]> | null = null;
   missiles = 0; bombs = 0; bombRegen = 0; bombCd = 0; wantTarget = NO_TARGET;
   flares = 0; flareCd = 0;
+  /** Afterburner: seconds of burn left, then seconds of cool-down left. */
+  boost = 0; boostCd = 0;
   /** Airfield resupply: state code shown to the pilot, loading timer, fractional rounds, and when the pilot was last hit or last used a weapon. */
   /** Ground targets destroyed by this pilot's bombs in the current bombing run, and when the last one fell. */
   run = 0; runAt = -1e9;
@@ -273,7 +275,7 @@ export class GameRoom {
     if (!p || !p.alive || this.mode !== 'practice') return;
     const def = p.def;
     p.hp = clamp(hull, 0.05, 1) * def.hp;
-    p.missiles = clamp(Math.round(missiles), 0, def.missiles); p.bombs = clamp(Math.round(bombs), 0, def.bombs); p.flares = clamp(Math.round(flares), 0, W.FLARES);
+    p.missiles = clamp(Math.round(missiles), 0, def.missiles); p.bombs = clamp(Math.round(bombs), 0, def.bombs); p.flares = clamp(Math.round(flares), 0, flaresOf(def));
     p.pylons = def.pylons.map(() => 0); p.flareCd = 0; p.bombCd = 0;
     p.ammo = def.gun.ammo; p.reloadLeft = 0;
     p.hurtAt = p.shotAt = -1e9;
@@ -382,7 +384,7 @@ export class GameRoom {
     while (bots.length < want) {
       const used = new Set(bots.map((b) => b.name));
       const name = `Bot ${BOT_NAMES.find((n) => !used.has(`Bot ${n}`)) ?? ++this.botSeq}`;
-      const p = this.addPlayer(name, Math.floor(this.rng() * AIRCRAFT.length), true);
+      const p = this.addPlayer(name, botAircraft(this.rng()), true);
       if (!p) break;
       p.bot = newBot(this.rng);
       if (this.mode === 'tdm') p.team = size(0) - Number(p.team === 0) <= size(1) - Number(p.team === 1) ? 0 : 1;
@@ -459,7 +461,13 @@ export class GameRoom {
   private stepPlayer(p: Player, buttons: number, pressed: number, target: number): void {
     const def = p.def;
     p.input.brake = (buttons & BTN_BRAKE) !== 0;
-    stepFlight(p.state, p.input, def, DT);
+    // Afterburner: counted per input step, exactly as the client predicts it.
+    if (def.boost) {
+      if ((pressed & BTN_BOOST) !== 0 && p.boost <= 0 && p.boostCd <= 0 && this.phase !== 'ended') p.boost = def.boost.secs;
+      else if (p.boost > 0) { if ((p.boost -= DT) <= 0) { p.boost = 0; p.boostCd = def.boost.cd; } }
+      else if (p.boostCd > 0) p.boostCd = Math.max(0, p.boostCd - DT);
+    }
+    stepFlight(p.state, p.input, p.boost > 0 ? boostedDef(def) : def, DT);
     p.landed = runwayRoll(p.state, DT);
     const live = this.phase !== 'ended';
     p.gunCd -= DT;
@@ -520,7 +528,7 @@ export class GameRoom {
     vf.normalize().multiplyScalar(W.BULLET_SPEED).add(s.vel);
     this.bullets.push({
       owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z,
-      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.bot ? W.BOT_DAMAGE : p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek,
+      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.bot ? W.BOT_DAMAGE : p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek, gnd: def.groundGun ?? 1,
     });
   }
 
@@ -553,7 +561,7 @@ export class GameRoom {
     const s = p.state;
     va.set(0, -1.6, 0).applyQuaternion(s.quat).add(s.pos);
     this.bombId = (this.bombId % 60000) + 1;
-    this.bombs.push({ id: this.bombId, owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
+    this.bombs.push({ id: this.bombId, owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z, blast: def.blast ?? 1 });
     if (p.bombs === def.bombs) p.bombRegen = def.bombReload;
     p.bombs--; p.bombCd = W.BOMB_CD; p.protectUntil = 0; p.shotAt = this.time;
     this.events.push({ k: 'bomb', id: this.bombId, o: p.id, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
@@ -627,7 +635,8 @@ export class GameRoom {
     const pos = p.state.pos, def = p.def;
     const a = this.phase === 'ended' ? null : S.supplyField(pos.x, pos.z);
     if (!a || pos.y - a.elev > S.SUPPLY_NOTICE_ALT || !S.fieldOpen(this.mode, p.team, a)) { p.supply = SUPPLY_NONE; return; }
-    const full = p.hp >= def.hp && p.ammo >= def.gun.ammo && p.reloadLeft <= 0 && p.missiles >= def.missiles && p.bombs >= def.bombs && p.flares >= W.FLARES;
+    const flares = flaresOf(def);
+    const full = p.hp >= def.hp && p.ammo >= def.gun.ammo && p.reloadLeft <= 0 && p.missiles >= def.missiles && p.bombs >= def.bombs && p.flares >= flares;
     const high = pos.y - a.elev > S.SUPPLY_ALT, hot = this.time - p.hurtAt < S.SUPPLY_QUIET_MS || this.time - p.shotAt < S.SUPPLY_FIRE_MS;
     const fast = p.state.vel.length() > S.SUPPLY_SPEED;
     // Nothing needed: say so only to a pilot who is actually in the pattern, not to one racing past.
@@ -636,7 +645,7 @@ export class GameRoom {
     if (hot) { p.supply = SUPPLY_COMBAT; return; }
     if (fast) { p.supply = SUPPLY_FAST; return; }
     p.supply = SUPPLY_ACTIVE;
-    const k = (p.landed && pos.y <= a.elev + GEAR_HEIGHT + 0.5 ? S.SUPPLY_LANDED : 1) * DT;
+    const k = (p.landed && pos.y <= a.elev + GEAR_HEIGHT + 0.5 ? S.SUPPLY_LANDED : 1) * (def.supplyRate ?? 1) * DT;
     p.hp = Math.min(def.hp, p.hp + def.hp * S.SUPPLY_HULL * k);
     if (p.reloadLeft > 0) p.reloadLeft = Math.max(0.001, p.reloadLeft - 2 * k);
     else if (p.ammo < def.gun.ammo) {
@@ -649,7 +658,7 @@ export class GameRoom {
       p.supT = 0;
       if (p.missiles < def.missiles) p.missiles++;
       if (p.bombs < def.bombs) p.bombs++;
-      if (p.flares < W.FLARES) p.flares++;
+      if (p.flares < flares) p.flares++;
     }
   }
 
@@ -669,7 +678,7 @@ export class GameRoom {
     }
     // The pilot's selected target wins over whichever enemy happens to be nearest the nose.
     if (wanted) best = p.wantTarget;
-    if (best >= 0 && best === p.lockId) p.lockTime += DT;
+    if (best >= 0 && best === p.lockId) p.lockTime += DT * (p.def.lockRate ?? 1);
     else { p.lockId = best; p.lockTime = 0; }
   }
 
@@ -689,7 +698,7 @@ export class GameRoom {
     p.alive = true; p.hp = def.hp; p.ammo = def.gun.ammo; p.reloadLeft = 0; p.gunCd = 0;
     p.pylons = def.pylons.map(() => 0);
     p.missiles = def.missiles; p.bombs = def.bombs; p.bombRegen = def.bombReload; p.bombCd = 0;
-    p.flares = W.FLARES; p.flareCd = 0;
+    p.flares = flaresOf(def); p.flareCd = 0; p.boost = 0; p.boostCd = 0;
     p.run = 0; p.runAt = -1e9;
     p.supply = SUPPLY_NONE; p.supT = 0; p.ammoAcc = 0; p.hurtAt = p.shotAt = -1e9; p.landed = false;
     p.protectUntil = this.time + W.SPAWN_PROTECT_MS;
@@ -825,7 +834,7 @@ export class GameRoom {
         if (!this.targets[i].alive || Math.abs(g.x - b.x) > 60 || Math.abs(g.z - b.z) > 60 || !this.canHitTarget(b.team, g)) continue;
         const kind = TARGET_KINDS[g.type];
         if (segSphere(x0, y0, z0, b.x, b.y, b.z, g.x, g.y + kind.radius * 0.4, g.z, kind.radius) < 0) continue;
-        this.damageTarget(i, b.dmg * kind.gun, b.owner, 'gun');
+        this.damageTarget(i, b.dmg * kind.gun * b.gnd, b.owner, 'gun');
         return true;
       }
     }
@@ -892,15 +901,15 @@ export class GameRoom {
       for (let k = 0; k < GROUND_TARGETS.length; k++) {
         const g = GROUND_TARGETS[k];
         if (!this.targets[k].alive || !this.canHitTarget(b.team, g)) continue;
-        const d = Math.hypot(g.x - b.x, g.z - b.z) - TARGET_KINDS[g.type].radius * 0.5;
-        if (d < W.BOMB_BLAST) this.damageTarget(k, W.BOMB_DAMAGE * (1 - 0.7 * clamp(d / W.BOMB_BLAST, 0, 1)), b.owner, 'bomb');
+        const d = Math.hypot(g.x - b.x, g.z - b.z) - TARGET_KINDS[g.type].radius * 0.5, blast = W.BOMB_BLAST * b.blast;
+        if (d < blast) this.damageTarget(k, W.BOMB_DAMAGE * (1 - 0.7 * clamp(d / blast, 0, 1)), b.owner, 'bomb');
       }
       for (const p of this.players.values()) {
         if (!p.alive || p.id === b.owner || (b.team >= 0 && p.team === b.team)) continue;
         const d = Math.hypot(p.state.pos.x - b.x, p.state.pos.y - ground, p.state.pos.z - b.z);
         if (d < W.BOMB_PLANE_BLAST) this.damage(p, W.BOMB_PLANE_DAMAGE * (1 - d / W.BOMB_PLANE_BLAST), b.owner, 'bomb', b.x, ground, b.z);
       }
-      this.events.push({ k: 'boom', x: b.x, y: ground, z: b.z, s: 1.5 });
+      this.events.push({ k: 'boom', x: b.x, y: ground, z: b.z, s: 1.5 * b.blast });
       bs[i] = bs[bs.length - 1]; bs.pop();
     }
   }
@@ -941,7 +950,7 @@ export class GameRoom {
       const hit = this.rng() < chance, miss = hit ? 6 : 30, c = near.state.pos;
       const x = c.x + (this.rng() - 0.5) * miss, y = c.y + (this.rng() - 0.5) * miss, z = c.z + (this.rng() - 0.5) * miss;
       this.events.push({ k: 'flak', x, y, z });
-      if (hit) this.damage(near, W.AA_DAMAGE, -1, 'aa', x, y, z);
+      if (hit) this.damage(near, W.AA_DAMAGE * (near.def.aaTaken ?? 1), -1, 'aa', x, y, z);
     }
   }
 
@@ -1157,7 +1166,7 @@ export class GameRoom {
       const s = p.state;
       planes.push({
         id: p.id, aircraft: p.aircraft,
-        flags: (p.firing ? PF_FIRING : 0) | (this.time < p.protectUntil ? PF_PROTECTED : 0) | (p.input.brake ? PF_BRAKE : 0),
+        flags: (p.firing ? PF_FIRING : 0) | (this.time < p.protectUntil ? PF_PROTECTED : 0) | (p.input.brake ? PF_BRAKE : 0) | (p.boost > 0 ? PF_BOOST : 0),
         x: s.pos.x, y: s.pos.y, z: s.pos.z, qx: s.quat.x, qy: s.quat.y, qz: s.quat.z, qw: s.quat.w,
         vx: s.vel.x, vy: s.vel.y, vz: s.vel.z, hp: p.hp / p.def.hp,
         throttle: s.throttle, pitch: p.input.pitch, yaw: p.input.yaw, roll: p.input.roll,
@@ -1177,6 +1186,7 @@ export class GameRoom {
         hp: p.hp, ammo: p.ammo, reload: p.reloadLeft / def.gun.reload, pylons: p.pylons.map((c) => c / def.missileReload),
         missiles: p.missiles, bombs: p.bombs, bombRegen: p.bombs < def.bombs ? p.bombRegen / def.bombReload : 0,
         flares: p.flares, flareCd: p.flareCd / W.FLARE_CD, supply: p.supply,
+        boost: def.boost ? p.boost / def.boost.secs : 0, boostCd: def.boost ? p.boostCd / def.boost.cd : 0,
       } : null;
       this.send(p.id, encodeSnapshot(this.time, this.tickN, p.lastSeq, own, body));
     }

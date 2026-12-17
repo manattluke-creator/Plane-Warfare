@@ -94,6 +94,8 @@ export class Sfx {
   missile(gain = 0.35): void { this.burst('bandpass', 1400, 250, 0.9, gain); }
   /** `dist` in metres; far explosions are quieter. */
   explosion(dist: number, size: number): void { this.burst('lowpass', 700, 50, 1.3, (0.9 * size) / (1 + dist / 350)); }
+  /** An afterburner lighting: a low roar that fades over a second. */
+  burner(): void { this.burst('lowpass', 500, 160, 1.4, 0.5); }
   /** A flare leaving the aircraft: a short bright hiss. */
   flare(gain = 0.3): void { this.burst('highpass', 3200, 900, 0.35, gain); }
   /** Rising notes for a multi-target bonus; a bigger bonus plays more of them. */
