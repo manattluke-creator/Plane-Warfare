@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vector3 } from 'three';
-import { keyboardControls, type KeyCommand } from '../src/client/flyByWire.ts';
+import { DIVE_KEEP, diveHold, keyboardControls, type DiveHold, type KeyCommand } from '../src/client/flyByWire.ts';
 import { AIRCRAFT, aircraftDef } from '../src/shared/aircraft.ts';
-import { createFlightState, stepFlight, type FlightInput } from '../src/shared/flight.ts';
+import { createFlightState, steerToward, stepFlight, type FlightInput } from '../src/shared/flight.ts';
 import { BTN_MISSILE, NO_TARGET, encodeInput, quantizeInput, type InputPacket } from '../src/shared/protocol.ts';
 import { DT, GameRoom, type Player } from '../src/shared/room.ts';
 import * as W from '../src/shared/weapons.ts';
@@ -28,12 +28,85 @@ function pilot(id: number) {
       const q = quantizeInput({ seq: 0, viewTime: 0, pitch: inp.pitch, yaw: inp.yaw, roll: inp.roll, throttle: 0.8, buttons: 0, target: 0 });
       inp.pitch = q.pitch; inp.yaw = q.yaw; inp.roll = q.roll;
       stepFlight(s, inp, def, 1 / 30);
-      if (cmd.pitch !== 0) cmd.holdPitch = read().pitch;
+      if (cmd.pitch !== 0 || cmd.roll !== 0) cmd.holdPitch = read().pitch;
     }
     return read();
   };
-  return { def, fly, read };
+  return { def, fly, read, up: () => new Vector3(0, 1, 0).applyQuaternion(s.quat).y };
 }
+
+test('keyboard flight: a dive is never pulled back up, whether pushed into, rolled into or nearly vertical; the level key recovers', () => {
+  const TICK = 1 / 30;
+  for (const a of AIRCRAFT) {
+    // Pushed into, then hands off.
+    let p = pilot(a.id);
+    while (p.read().pitch > -0.7) p.fly(TICK, { pitch: -1 });
+    let top = -9;
+    for (let i = 0; i < 150; i++) top = Math.max(top, p.fly(TICK).pitch);
+    assert.ok(top < -0.6, `${a.name}: a dive is kept after the key is released (nose rose to ${top.toFixed(2)})`);
+    assert.ok(p.read().alt < 1200, `${a.name}: and the aircraft goes on down`);
+    const level = p.fly(5, { holdPitch: 0 });
+    assert.ok(Math.abs(level.pitch) < 0.06 && Math.abs(level.bank) < 0.06, `${a.name}: the level key flattens out of the dive`);
+
+    // Rolled onto its back and pulled through: the stabiliser used to turn this into a climb.
+    p = pilot(a.id);
+    while (p.up() > -0.9) p.fly(TICK, { roll: 1 });
+    while (p.read().pitch > -0.75) p.fly(TICK, { pitch: 1 });
+    top = -9;
+    for (let i = 0; i < 150; i++) top = Math.max(top, p.fly(TICK).pitch);
+    assert.ok(top < -0.6, `${a.name}: rolling over and pulling down gives a dive that is kept (nose rose to ${top.toFixed(2)})`);
+
+    // Nearly straight down, and rolled while there.
+    p = pilot(a.id);
+    while (p.read().pitch > -1.4) p.fly(TICK, { pitch: -1 });
+    p.fly(0.5, { roll: 1 });
+    top = -9;
+    for (let i = 0; i < 150; i++) top = Math.max(top, p.fly(TICK).pitch);
+    assert.ok(top < -1.1, `${a.name}: a near-vertical dive is kept through a roll (nose rose to ${top.toFixed(2)})`);
+  }
+});
+
+test('keyboard flight: ordinary stabilisation is unchanged (level flight holds, a turn levels itself, a roll comes back upright)', () => {
+  for (const a of AIRCRAFT) {
+    const p = pilot(a.id);
+    p.fly(1.2, { roll: 1 });
+    const after = p.fly(4);
+    assert.ok(Math.abs(after.bank) < 0.06 && Math.abs(after.pitch) < 0.12, `${a.name}: wings come level after a roll`);
+    assert.ok(Math.abs(after.alt - 1500) < 60, `${a.name}: and no height is lost to it`);
+  }
+});
+
+test('pointer flight: a dive flown with the pitch keys is kept until the pointer, a pitch key or the level key takes it back', () => {
+  const def = aircraftDef(0), s = createFlightState(), out: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
+  const hold: DiveHold = { on: false, pitch: 0, ref: 0 }, f = new Vector3(), aim = new Vector3();
+  s.pos.set(0, 3000, 0); s.vel.set(0, 0, -def.maxSpeed * 0.75);
+  const nose = (): number => Math.asin(f.set(0, 0, -1).applyQuaternion(s.quat).y);
+  /** One second of pointer flight as the client flies it: the pointer's height is the climb angle, a pitch key overrides it. */
+  const fly = (seconds: number, key: number, py: number, level = false): number => {
+    for (let i = 0; i < seconds * 30; i++) {
+      const pitch = diveHold(hold, key, nose(), py, level && i === 0) ?? -py * 0.8;
+      f.set(0, 0, -1).applyQuaternion(s.quat);
+      const yaw = Math.atan2(-f.x, -f.z);
+      steerToward(s, aim.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)), out);
+      if (key !== 0) out.pitch = key;
+      stepFlight(s, out, def, 1 / 30);
+    }
+    return nose();
+  };
+  assert.ok(Math.abs(fly(2, 0, 0)) < 0.03, 'pointer in the middle flies level');
+  const dive = fly(1, -1, 0);
+  assert.ok(dive < -0.6, 'the pitch key pushes into a steep dive');
+  let top = -9;
+  for (let i = 0; i < 120; i++) top = Math.max(top, fly(1 / 30, 0, 0));
+  assert.ok(top < dive + 0.15, `the dive is kept with the key released (nose rose to ${top.toFixed(2)} from ${dive.toFixed(2)})`);
+  assert.ok(Math.abs(fly(4, 0, 0, true)) < 0.05, 'the level key gives the aircraft back to the pointer');
+  fly(1.4, -1, 0);
+  assert.ok(fly(4, 0, -0.5) > 0.3, 'moving the pointer takes over again');
+  // A small correction near level is ordinary flight: the pointer keeps the aircraft.
+  const h2: DiveHold = { on: false, pitch: 0, ref: 0 };
+  assert.equal(diveHold(h2, -1, DIVE_KEEP + 0.05, 0, false), null);
+  assert.equal(diveHold(h2, 0, DIVE_KEEP + 0.05, 0, false), null);
+});
 
 test('keyboard flight: hands off, every aircraft flies straight and level', () => {
   for (const a of AIRCRAFT) {

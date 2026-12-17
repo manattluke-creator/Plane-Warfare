@@ -17,7 +17,7 @@ export const HARD_LIMIT = MAP_HALF + 1500;
 
 export interface Island { x: number; z: number; r: number; h: number; px: number; pz: number; seed: number }
 /**
- * Runways run north–south (along z). team: 0 = Red base, 1 = Blue base, -1 = neutral (Team Deathmatch).
+ * Runways run north–south (along z). team: 0 = west base, 1 = east base, -1 = neutral (Team Deathmatch).
  * side: which team holds the field in Ground War (-1 = open to both). apron: the side the hangars stand on.
  */
 export interface Airfield { x: number; z: number; elev: number; length: number; width: number; team: number; side?: number; apron?: number }
@@ -200,7 +200,7 @@ export const TARGET_KINDS: Record<TargetType, TargetKind> = {
 };
 /** Afloat: stands on the water, never on land. A warship's guns defend its group like an anti-aircraft battery. */
 const afloat = (t: TargetType): boolean => t === 'ship' || t === 'boat';
-/** team: 0 = Red, 1 = Blue, -1 = neutral. side: the team that holds it in Ground War. site: index into SITES. */
+/** team: 0 = west, 1 = east, -1 = neutral. side: the team that holds it in Ground War. site: index into SITES. */
 export interface GroundTarget { id: number; type: TargetType; x: number; y: number; z: number; team: number; side: number; rot: number; site: number }
 export interface Site {
   id: number; kind: SiteKind; name: string; x: number; y: number; z: number; r: number; hx: number; hz: number; team: number; side: number; rot: number;

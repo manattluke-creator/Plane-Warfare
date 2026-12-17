@@ -10,6 +10,7 @@ import { Minimap } from './minimap.ts';
 import { streakRank } from '../../shared/weapons.ts';
 import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow, MODE_NAME, isTeamMode } from '../../shared/protocol.ts';
 import { tagged } from '../../shared/social.ts';
+import { SIDE_NAME, relation, sideOrder } from '../sides.ts';
 
 export interface HudStatus {
   alive: boolean;
@@ -119,7 +120,7 @@ export class Hud {
     this.score = el('div', 'hud-score', top);
     this.gwEl = el('div', 'hud-gw', top);
     this.gwEl.hidden = true;
-    for (const t of [0, 1]) { const bar = el('div', `hud-gw-bar t${t}`, this.gwEl); this.gwFill.push(el('i', '', bar)); this.gwText.push(el('b', '', bar)); }
+    for (const side of ['friend', 'enemy']) { const bar = el('div', `hud-gw-bar ${side}`, this.gwEl); this.gwFill.push(el('i', '', bar)); this.gwText.push(el('b', '', bar)); }
     this.timer = el('div', 'hud-timer', top);
     this.note = el('div', 'hud-note', top);
     this.feedEl = el('div', 'hud-feed', root);
@@ -564,10 +565,11 @@ export class Hud {
     if (gwKey !== this.gwKey) {
       this.gwKey = gwKey;
       this.gwEl.hidden = !s.gw;
-      if (s.gw) for (const t of [0, 1]) {
-        this.gwFill[t].style.width = `${s.gw.s[t]}%`;
-        this.gwText[t].textContent = `${t === 0 ? 'RED' : 'BLUE'}${t === s.gw.mine ? ' (YOU)' : ''} ${s.gw.s[t]}%${s.gw.open[t] ? ' · HQ EXPOSED' : ''}`;
-      }
+      // The pilot's own side is always the left, blue bar; the enemy's the right, red one.
+      if (s.gw) sideOrder(s.gw.mine).forEach((t, i) => {
+        this.gwFill[i].style.width = `${s.gw!.s[t]}%`;
+        this.gwText[i].textContent = `${i === 0 ? 'YOUR SIDE' : 'ENEMY'} ${s.gw!.s[t]}%${s.gw!.open[t] ? ' · HQ EXPOSED' : ''}`;
+      });
     }
     this.text(this.timer, s.timer);
     this.text(this.note, s.note);
@@ -630,10 +632,12 @@ export class Hud {
       const mode = `${MODE_NAME[match.mode]} · ${MAP_INFO[match.map ?? 0]?.name ?? ''}`;
       el('div', 'hud-board-sub', this.board, `${match.name} · ${mode}${match.code && match.mode !== 'practice' ? ` · Code ${match.code}` : ''}`);
     }
-    const teams = isTeamMode(match?.mode) ? [0, 1] : [-2];
+    const mine = rows.find((r) => r[0] === myId)?.[2] ?? -1;
+    const teams = isTeamMode(match?.mode) ? sideOrder(mine) : [-2];
     for (const team of teams) {
       const list = rows.filter((r) => team === -2 || r[2] === team).sort((a, b) => b[7] - a[7] || b[4] - a[4]);
-      if (team >= 0) el('div', `hud-board-team t${team}`, this.board, `${team === 0 ? 'RED TEAM' : 'BLUE TEAM'}  ${match?.teamScores[team] ?? 0}${match?.gw ? ` points · strength ${match.gw.s[team]}%` : ''}`);
+      const rel = relation(mine, team);
+      if (team >= 0) el('div', `hud-board-team ${rel}`, this.board, `${SIDE_NAME[rel]}  ${match?.teamScores[team] ?? 0}${match?.gw ? ` points · strength ${match.gw.s[team]}%` : ''}`);
       const table = el('table', 'hud-table', this.board);
       const head = el('tr', '', table);
       for (const h of ['Pilot', 'Aircraft', 'Score', 'K', 'D', 'A', 'Ping']) el('th', '', head, h);

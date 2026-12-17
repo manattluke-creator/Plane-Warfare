@@ -100,7 +100,7 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .hud-score { font-size: 1.05rem; font-weight: 700; color: #fff; }
 .hud-gw { display: flex; gap: 6px; justify-content: center; margin: 3px 0 2px; } .hud-gw[hidden] { display: none; }
 .hud-gw-bar { position: relative; width: 168px; height: 18px; font-size: 0; line-height: 0; background: rgb(0 0 0 / 0.5); border: 1px solid rgb(255 255 255 / 0.28); overflow: hidden; }
-.hud-gw-bar i { position: absolute; top: 0; bottom: 0; transition: width 0.4s; } .hud-gw-bar.t0 i { right: 0; background: #b8392f; } .hud-gw-bar.t1 i { left: 0; background: #2f6fb8; }
+.hud-gw-bar i { position: absolute; top: 0; bottom: 0; transition: width 0.4s; } .hud-gw-bar.friend i { right: 0; background: #2f6fb8; } .hud-gw-bar.enemy i { left: 0; background: #b8392f; }
 .hud-gw-bar b { position: relative; display: block; text-align: center; font-size: 0.66rem; line-height: 18px; color: #fff; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; }
 .hud-vote { position: absolute; right: 14px; top: 150px; width: 13.5rem; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; background: rgb(8 16 24 / 0.82); padding: 8px 10px; border: 1px solid rgb(255 255 255 / 0.2); max-width: min(46rem, 96vw); } .hud-vote[hidden] { display: none; }
 @media (max-width: 1100px) { .hud-vote { right: auto; left: 50%; top: auto; bottom: 44px; transform: translateX(-50%); width: auto; flex-direction: row; flex-wrap: wrap; justify-content: center; } }
@@ -142,7 +142,7 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 .hud-board-title { font-size: 1.6rem; font-weight: 900; font-style: italic; text-align: center; letter-spacing: 0.06em; }
 .hud-board-sub { text-align: center; color: #a9b8c4; font-size: 0.85rem; margin-bottom: 0.5rem; }
 .hud-board-team { font-weight: 800; letter-spacing: 0.08em; margin-top: 0.6rem; padding: 0.2rem 0.5rem; }
-.hud-board-team.t0 { background: rgb(216 67 47 / 0.55); } .hud-board-team.t1 { background: rgb(47 111 216 / 0.55); }
+.hud-board-team.enemy { background: rgb(216 67 47 / 0.55); } .hud-board-team.friend { background: rgb(47 111 216 / 0.55); } .hud-board-team.none { background: rgb(255 255 255 / 0.14); }
 .hud-table tr.me td { background: rgb(255 210 122 / 0.18); font-weight: 700; }
 
 @media (max-width: 900px), (max-height: 720px) {

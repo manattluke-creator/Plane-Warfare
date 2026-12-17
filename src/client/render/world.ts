@@ -15,7 +15,7 @@ import { LAND_HALF, planFor, terrainGeometries } from './terrain.ts';
 import { clamp, mulberry32 } from '../../shared/math.ts';
 import { SUPPLY_HALF_WIDTH, SUPPLY_OVERRUN } from '../../shared/supply.ts';
 import type { QualityPreset } from '../settings.ts';
-import { TEAM_BLUE, TEAM_NONE, TEAM_RED, prep } from './models.ts';
+import { TEAM_NONE, prep } from './models.ts';
 
 const tmpColor = new Color();
 
@@ -41,7 +41,9 @@ function oceanGeometry(segs: number): BufferGeometry {
  * (see `paving`) and the three never flicker against each other or the terrain, however far away.
  */
 function airfieldGeometry(a: Airfield, slabs: BufferGeometry[], paint: BufferGeometry[], solid: BufferGeometry[]): void {
-  const accent = a.team === 0 ? TEAM_RED : a.team === 1 ? TEAM_BLUE : TEAM_NONE;
+  // The trim is the same on every field: whose field it is depends on who is looking, and the bands round the
+  // sites, the markers and the minimap say that (blue for the pilot's own side, red for the other).
+  const accent = TEAM_NONE;
   // The buildings stand on the side with more land behind them.
   const side = airfieldSide(a);
   const flat = (into: BufferGeometry[], w: number, d: number, color: number, x: number, y: number, z: number): void => {

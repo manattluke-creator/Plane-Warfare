@@ -4,6 +4,12 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Dive and team-colour fixes (client only, protocol still v8)
+
+- **Stabilisation pulling out of dives.** Three causes, all in the client's flight assist. (1) Keyboard flight read the pitch keys relative to the horizon even while the pilot was rolling by hand or on their back, so rolling over and pulling down into a dive was turned into a climb. Now a manual roll, or a pitch key held while inverted, is plain stick, and the attitude to hold afterwards follows the nose. (2) Near the vertical the nose-hold used the elevator with the wrong sign when the aircraft was on its back and pushed it through the vertical; it now uses whichever of elevator and rudder moves the nose. (3) Pointer and mouse-aim flight steer to the pointer, so a dive flown with the pitch keys was pulled back up on release; the dive is now kept (`diveHold` in `flyByWire.ts`) until the pointer moves, a pitch key is used or the level key is pressed. Ordinary flight is unchanged and the level key recovers in every mode.
+- **Wrong team / wrong base.** The server was not at fault: a simulation of every spawn across four maps, both team modes, joins, parties, drops, reconnects, new rounds and map changes found none away from the pilot's own spawn points, and no pilot changing sides in mid-air. The client mixed two colour rules: markers, minimap and site bands were relative (own side blue, enemy red) while aircraft trim, airfield trim, the scoreboard, the Ground War bars and the result banner were absolute (side 0 red, side 1 blue). A pilot put on side 0 therefore saw a "RED TEAM" label and red trim on their own side while everything marked red was the enemy. Every colour and team name now goes through `relation()` in `src/client/sides.ts`: own side blue and listed first as YOUR TEAM, the other side red as ENEMY TEAM. Airfield trim is neutral. Free-for-All is unchanged.
+- Tests: `tests/teams.test.ts` (3), three new tests in `tests/controls.test.ts`. Browser, two clients on a local server: Team Deathmatch and Ground War on all four maps, both sides correct on each; dives kept in WASD, arrow-key and pointer flight.
+
 ### Account welcome prompt (client only, protocol still v8)
 
 - First load, not signed in: a popup offers Create Account, Log In or Continue as Guest. The first two open the existing Account panel on the matching tab; nothing about accounts or the guest save changed.

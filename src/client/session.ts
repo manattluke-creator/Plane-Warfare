@@ -20,7 +20,8 @@ import {
 import { DT } from '../shared/room.ts';
 import * as W from '../shared/weapons.ts';
 import * as S from '../shared/supply.ts';
-import { keyboardControls, type KeyCommand } from './flyByWire.ts';
+import { SIDE_NAME, relation } from './sides.ts';
+import { DIVE_KEEP, diveHold, keyboardControls, type DiveHold, type KeyCommand } from './flyByWire.ts';
 import type { Game } from './game.ts';
 import { LocalLink, type Incoming, type Link } from './net.ts';
 import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
@@ -81,6 +82,8 @@ export class Session {
   // Keyboard flight: eased key axes and what the assist is holding.
   private kPitch = 0; private kTurn = 0; private kRoll = 0; private holdPitch = 0; private leveling = false;
   private cmd: KeyCommand = { pitch: 0, turn: 0, roll: 0, levelWings: true, holdPitch: 0 };
+  /** Pointer flight: a dive flown with the pitch keys, kept after the key is released. */
+  private dive: DiveHold = { on: false, pitch: 0, ref: 0 };
   // Ground targets (health percent, 0 = destroyed), bombing aid and earnings.
   private targetHp: number[] = GROUND_TARGETS.map(() => 100);
   /** Kills in a row this life, as counted by the server. */
@@ -257,9 +260,10 @@ export class Session {
   /** Who holds a site or one of its structures: a side in Ground War, the home bases in Team Deathmatch. */
   private holder(s: { team: number; side: number }): number { return this.match?.mode === 'gw' ? s.side : s.team; }
 
+  /** Trim colour of an aircraft: blue for this pilot's side, red for the other, as on every marker. */
   private accentFor(id: number): number {
-    const team = this.roster.get(id)?.[2] ?? -1;
-    return team === 0 ? TEAM_RED : team === 1 ? TEAM_BLUE : TEAM_NONE;
+    const rel = relation(this.roster.get(this.myId)?.[2] ?? -1, this.roster.get(id)?.[2] ?? -1);
+    return rel === 'friend' ? TEAM_BLUE : rel === 'enemy' ? TEAM_RED : TEAM_NONE;
   }
 
   private onSnapshot(s: Snapshot): void {
@@ -335,7 +339,7 @@ export class Session {
       this.stickX = this.stickY = 0;
       this.throttle = 0.8;
       this.lockId = -1; this.oob = 0;
-      this.kPitch = this.kTurn = this.kRoll = 0; this.leveling = false;
+      this.kPitch = this.kTurn = this.kRoll = 0; this.leveling = false; this.dive.on = false;
       this.holdPitch = this.aimPitch;
       this.camQ.copy(t.quat);
       return;
@@ -480,9 +484,14 @@ export class Session {
       g.hud.center('', `${CAMERAS[s.camera]} camera`, 900);
     }
     const k = 0.0016 * s.sensitivity, inv = s.invertY ? -1 : 1;
+    const level = inp.actHit('level');
     if (s.control === 'mouseAim') {
       this.aimYaw -= inp.mouseX * k;
       this.aimPitch = clamp(this.aimPitch - inp.mouseY * k * inv, -1.5, 1.5);
+      // A dive pushed into with the pitch keys takes the aim point with it, so letting go does not pull the nose back up.
+      const f = va.copy(FWD).applyQuaternion(this.pred.quat);
+      if (this.alive && inp.axis('pitchUp', 'pitchDown') !== 0 && f.y < DIVE_KEEP) { this.aimYaw = Math.atan2(-f.x, -f.z); this.aimPitch = Math.asin(clamp(f.y, -1, 1)); }
+      if (level) this.aimPitch = 0;
     } else if (s.control === 'pointer' && this.alive) {
       // Pointer steering. Left and right: the aim point sits off the nose by an angle that grows with the pointer's
       // distance from the screen centre, so the turn tightens the farther out it is and the centre flies straight.
@@ -490,7 +499,7 @@ export class Session {
       const shape = (v: number): number => { const a = Math.max(0, Math.abs(v) - 0.06) / 0.94; return Math.sign(v) * a * (0.6 + 0.4 * a); };
       const f = va.copy(FWD).applyQuaternion(this.pred.quat), gain = clamp(s.sensitivity, 0.5, 1.6);
       this.aimYaw = Math.atan2(-f.x, -f.z) - shape(inp.px) * 0.28 * gain;
-      this.aimPitch = -shape(inp.py) * 0.8 * inv;
+      this.aimPitch = diveHold(this.dive, inp.axis('pitchUp', 'pitchDown'), Math.asin(clamp(f.y, -1, 1)), inp.py, level) ?? -shape(inp.py) * 0.8 * inv;
     } else if (s.control === 'direct') {
       const ease = Math.exp(-1.6 * dt);
       this.stickX = clamp(this.stickX + inp.mouseX * k * 2.2, -1, 1) * ease;
@@ -511,7 +520,7 @@ export class Session {
     }
     if (inp.actHit('target')) this.cycleTarget();
     if (inp.actHit('objective')) this.cycleObjective();
-    if (inp.actHit('level')) { this.leveling = true; this.holdPitch = 0; }
+    if (level) { this.leveling = true; this.holdPitch = 0; }
     // Waiting to respawn: step through the aircraft that may be watched. None of this reaches the server.
     if (!this.alive) {
       if (inp.actHit('turnRight') || inp.hit('ArrowRight') || inp.mouseHit(0)) this.stepSpectate(1);
@@ -557,8 +566,8 @@ export class Session {
         c.pitch = Math.abs(this.kPitch) < 0.03 ? 0 : this.kPitch;
         c.turn = Math.abs(this.kTurn) < 0.03 ? 0 : this.kTurn;
         c.roll = Math.abs(this.kRoll) < 0.03 ? 0 : this.kRoll;
-        // While the pilot is pitching, the attitude to hold afterwards follows the nose.
-        if (c.pitch !== 0) this.holdPitch = Math.asin(clamp(va.copy(FWD).applyQuaternion(this.pred.quat).y, -1, 1));
+        // While the pilot is pitching or rolling by hand, the attitude to hold afterwards follows the nose.
+        if (c.pitch !== 0 || c.roll !== 0) this.holdPitch = Math.asin(clamp(va.copy(FWD).applyQuaternion(this.pred.quat).y, -1, 1));
         c.holdPitch = this.holdPitch;
         c.levelWings = s.autoLevel || this.leveling;
         keyboardControls(this.pred, this.def, c, this.ctl);
@@ -1071,7 +1080,7 @@ export class Session {
     if (!m || m.winner < 0) return 'DRAW';
     if (isTeamMode(m.mode)) {
       const won = this.roster.get(this.myId)?.[2] === m.winner;
-      return `${m.winner === 0 ? 'RED' : 'BLUE'} TEAM WINS${m.gw ? ' THE GROUND WAR' : ''} · ${won ? 'VICTORY' : 'DEFEAT'}`;
+      return `${SIDE_NAME[won ? 'friend' : 'enemy']} WINS${m.gw ? ' THE GROUND WAR' : ''} · ${won ? 'VICTORY' : 'DEFEAT'}`;
     }
     return m.winner === this.myId ? 'VICTORY' : `${this.name(m.winner).toUpperCase()} WINS`;
   }

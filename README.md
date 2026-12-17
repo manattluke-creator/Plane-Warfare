@@ -48,6 +48,10 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 **Steering with the arrow keys.** `↑` climbs, `↓` descends, `←` and `→` turn, and `W` / `S` become the throttle; every other key stays where it is, and the aircraft banks and levels itself exactly as in WASD mode. Arrow-key flight has its own set of keys in **Controls**, so changing one set never disturbs the other.
 
+**Dives.** The flight assist holds the nose wherever you leave it, however steep, so a dive is never pulled back up; the level key (X) recovers. Rolling onto your back and pulling takes you down into a dive.
+
+**Sides.** Your own side is always blue and listed first as YOUR TEAM; the enemy is always red, on aircraft, markers, the minimap, bases and the scoreboard alike.
+
 **Finding targets.** Every site has a pointer in the sky above it: red for a target, blue for friendly, with its name, distance and how much is still standing. Headquarters, airfields, harbours and fleets have a larger pointer. The site being tracked has white corner marks, and an arrow at the edge of the screen points to it when it is out of view; `O` tracks the next site out. On the ground, sites stand on a contrasting compound with a red or blue band round it. *Settings > Objective markers* chooses All nearby, Key objectives or Off.
 
 **Steering with the trackpad or mouse.** The main menu has a *Steer with* switch: **WASD keys** or **Trackpad / mouse**. In trackpad mode the aircraft flies toward the pointer: left and right of centre turns (tighter the farther out), above and below centre climbs and dives, and the centre flies straight and level. The pointer is never captured. Click fires, right click launches a missile, and every other key still works. **Settings** also keeps the two captured-mouse modes (mouse aim and virtual stick).
