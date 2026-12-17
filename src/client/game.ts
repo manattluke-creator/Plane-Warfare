@@ -2,7 +2,7 @@
  * Owns the renderer, the scene and the frame loop. Outside a match it flies the selected aircraft
  * behind the menu; during one it hands each frame to the Session.
  */
-import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, WebGLRenderer } from 'three';
+import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, WebGLRenderer, type Object3D } from 'three';
 import { aircraftDef } from '../shared/aircraft.ts';
 import type { ServerMessage } from '../shared/protocol.ts';
 import { Sfx } from './audio.ts';
@@ -11,11 +11,12 @@ import { LocalLink, type Link } from './net.ts';
 import { Effects } from './render/effects.ts';
 import { PlaneModel, TEAM_NONE } from './render/models.ts';
 import { TargetsView } from './render/targets.ts';
-import { SUN_DIR, World } from './render/world.ts';
+import { GROUND_LIGHT, SKY_LIGHT, SKY_POWER, SUN_DIR, SUN_LIGHT, SUN_POWER } from './render/light.ts';
+import { World } from './render/world.ts';
 import { MAP, keepEveryMap, useMap } from '../shared/map.ts';
 import { Session } from './session.ts';
 import { Tutorial } from './tutorial.ts';
-import { PRESETS, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
+import { PRESETS, activeKeys, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
 import { Hud } from './ui/hud.ts';
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -24,7 +25,8 @@ export class Game {
   readonly settings: Settings;
   readonly renderer: WebGLRenderer;
   readonly scene = new Scene();
-  readonly camera = new PerspectiveCamera(70, 1, 1, 10000);
+  /** The near plane sits 3 m out (1 m in the cockpit, see Session): three times the depth precision of 1 m, which is what stops distant paving and shorelines shimmering. */
+  readonly camera = new PerspectiveCamera(70, 1, 3, 10000);
   readonly hud: Hud;
   readonly input: Input;
   readonly sfx = new Sfx();
@@ -56,9 +58,11 @@ export class Game {
   private stats = $('stats');
   private last = performance.now();
   private cullT = 0;
+  /** Set when scenery has been (re)built: the next frame compiles and uploads all of it at once. */
+  private cold = true;
   private frames = 0; private statT = 0; private worst = 0; private cpu = 0;
   // Auto quality: resolution scale that follows the measured frame rate.
-  private scale = 1; private slow = 0; private fast = 0; private probe = 0; private probeFps = 0; private holdUntil = 0;
+  private scale = 1; private slow = 0; private fast = 0; private probe = 0; private probeFps = 0; private holdUntil = 0; private holdMs = 60_000;
 
   constructor(settings: Settings) {
     this.settings = settings;
@@ -68,12 +72,12 @@ export class Game {
     keepEveryMap(false); // one match at a time: only its map is kept in memory
     this.scene.background = new Color(MAP.look.skyHorizon);
     this.scene.fog = this.fog;
-    this.scene.add(new HemisphereLight(0xe6f1ff, 0x5b6a4c, 1.9));
-    const sun = new DirectionalLight(0xfff1d6, 2.4);
+    this.scene.add(new HemisphereLight(SKY_LIGHT, GROUND_LIGHT, SKY_POWER));
+    const sun = new DirectionalLight(SUN_LIGHT, SUN_POWER);
     sun.position.copy(SUN_DIR);
     this.scene.add(sun, this.targets.group);
     this.hud = new Hud($('hud'), this.camera);
-    this.input = new Input(canvas, this.settings.keys);
+    this.input = new Input(canvas, activeKeys(this.settings));
     // Mouse flight pauses when the pointer is released; keyboard flight never captures it (Esc pauses instead).
     this.input.onLockChange = (locked) => { if (!locked && this.input.wantLock) this.pause(); };
     this.applySettings();
@@ -91,6 +95,7 @@ export class Game {
       if (this.fx) { this.scene.remove(this.fx.group); this.fx.dispose(); }
       this.fx = new Effects(this.quality.particles);
       this.scene.add(this.fx.group);
+      this.cold = true;
       this.buildWorld();
       this.fog.near = this.quality.viewDist * 0.3;
       this.fog.far = this.quality.viewDist * 0.92;
@@ -98,6 +103,7 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
     if (s.quality !== 'auto') this.scale = 1;
+    this.input.setBinds(activeKeys(s));
     this.input.wantLock = s.control === 'mouseAim' || s.control === 'direct';
     this.sfx.setLevels(s.sfxVol, s.engineOn, s.engineVol);
     if (!this.input.wantLock) this.input.unlock();
@@ -115,6 +121,27 @@ export class Game {
     this.scene.add(this.world.group);
     (this.scene.background as Color).set(MAP.look.skyHorizon);
     this.fog.color.set(MAP.look.skyHorizon);
+    this.cold = true;
+  }
+
+  /**
+   * Draws everything in the scene once into a single pixel, including what is hidden or out of view. That
+   * compiles every shader and uploads every buffer now, while the map is loading, so none of it is left to
+   * cause a hitch the first time a pilot turns towards a mountain or meets the boundary curtain.
+   */
+  private warm(): void {
+    const hidden: Object3D[] = [], culled: Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (!o.visible) { hidden.push(o); o.visible = true; }
+      if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+    });
+    const r = this.renderer;
+    r.setScissor(0, 0, 1, 1); r.setScissorTest(true);
+    r.render(this.scene, this.camera);
+    r.setScissorTest(false);
+    for (const o of hidden) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
+    this.cold = false;
   }
 
   /** Switches to another battle map: its terrain, sites and sky replace the previous map's, which is freed. */
@@ -127,6 +154,7 @@ export class Game {
     this.targets = new TargetsView();
     this.scene.add(this.targets.group);
     this.hud.map.reset();
+    this.cold = true;
   }
 
   private resize(): void {
@@ -276,6 +304,7 @@ export class Game {
     this.input.enabled = false;
     this.input.clear();
     this.input.unlock();
+    this.camera.near = 3;
     this.onSessionEnd?.(reason);
   }
 
@@ -297,6 +326,7 @@ export class Game {
     this.world.update(this.camera.position, this.session?.focus() ?? null, this.session?.supplyMask() ?? 0, this.session?.supplyPulse() ?? 0);
     if ((this.cullT -= dt) <= 0) { this.cullT = 0.5; this.targets.cull(this.camera.position, this.quality.viewDist); }
     if (this.stageOn && this.paused) this.drawStage(raw);
+    if (this.cold) this.warm();
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
     this.cpu += performance.now() - now;
@@ -346,7 +376,9 @@ export class Game {
     const now = performance.now();
     if (this.probe > 0) {
       if (--this.probe > 0) return;
-      if (fps < this.probeFps * 1.1) { this.setScale(this.scale + 0.15); this.holdUntil = now + 60_000; }
+      // No gain: put the resolution back, and wait twice as long before trying again (a device that is simply slow should not be blurred every minute).
+      if (fps < this.probeFps * 1.1) { this.setScale(this.scale + 0.15); this.holdUntil = now + this.holdMs; this.holdMs = Math.min(960_000, this.holdMs * 2); }
+      else this.holdMs = 60_000;
       return;
     }
     this.slow = fps < 40 ? this.slow + 1 : 0;

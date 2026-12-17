@@ -4,8 +4,14 @@ import { validMap } from '../shared/map.ts';
 
 export type Quality = 'auto' | 'low' | 'medium' | 'high';
 export type QualityLevel = Exclude<Quality, 'auto'>;
-/** keyboard: WASD flight. pointer: the aircraft flies toward the trackpad/mouse pointer. mouseAim/direct: captured mouse. */
-export type ControlMode = 'keyboard' | 'pointer' | 'mouseAim' | 'direct';
+/**
+ * keyboard: WASD flight. arrows: the same assisted flight on the arrow keys, with the throttle on W and S.
+ * pointer: the aircraft flies toward the trackpad/mouse pointer. mouseAim/direct: captured mouse.
+ */
+export type ControlMode = 'keyboard' | 'arrows' | 'pointer' | 'mouseAim' | 'direct';
+export const CONTROL_MODES: readonly ControlMode[] = ['keyboard', 'arrows', 'pointer', 'mouseAim', 'direct'];
+/** The two modes flown entirely from the keyboard, with the turn, climb and wing-levelling assist. */
+export const keyFlight = (mode: ControlMode): boolean => mode === 'keyboard' || mode === 'arrows';
 
 /** Every bindable action: id, label shown in the controls screen, default key (KeyboardEvent.code). */
 export const ACTIONS = [
@@ -22,6 +28,7 @@ export const ACTIONS = [
   ['bomb', 'Drop bomb', 'KeyB'],
   ['flare', 'Release flare', 'KeyG'],
   ['target', 'Next target', 'KeyT'],
+  ['objective', 'Track next objective', 'KeyO'],
   ['level', 'Level the aircraft', 'KeyX'],
   ['camera', 'Change camera', 'KeyC'],
   ['mapZoom', 'Minimap zoom', 'KeyM'],
@@ -33,6 +40,15 @@ export const ACTIONS = [
 export type Action = (typeof ACTIONS)[number][0];
 export type KeyMap = Record<Action, string>;
 export const defaultKeys = (): KeyMap => Object.fromEntries(ACTIONS.map(([id, , code]) => [id, code])) as KeyMap;
+/**
+ * Arrow-key flight keeps its own set of keys, so nothing has to be shared with the WASD set: the arrows
+ * fly, W and S take over the throttle that the arrows give up, and every other key is where it was.
+ */
+export const defaultArrowKeys = (): KeyMap => ({
+  ...defaultKeys(), pitchUp: 'ArrowUp', pitchDown: 'ArrowDown', turnLeft: 'ArrowLeft', turnRight: 'ArrowRight', throttleUp: 'KeyW', throttleDown: 'KeyS',
+});
+/** The keys in force for the selected flight controls. */
+export const activeKeys = (s: Pick<Settings, 'control' | 'keys' | 'arrowKeys'>): KeyMap => (s.control === 'arrows' ? s.arrowKeys : s.keys);
 
 /** Short label for a key code, for buttons and on-screen hints. */
 export function keyName(code: string): string {
@@ -50,7 +66,9 @@ export interface Settings {
   aircraft: number;
   quality: Quality;
   control: ControlMode;
+  /** Keys for WASD flight and the mouse modes, and the separate set used by arrow-key flight. */
   keys: KeyMap;
+  arrowKeys: KeyMap;
   /** Keyboard flight: roll back to wings-level when the turn keys are released. */
   autoLevel: boolean;
   sensitivity: number;
@@ -72,20 +90,26 @@ export interface Settings {
   quickMode: 'any' | 'tdm' | 'ffa' | 'gw';
   /** The battle map Practice Mode is flown over (index into MAP_INFO). */
   practiceMap: number;
+  /** Markers over military sites: every nearby site, only the ones that decide a battle, or none. */
+  objMarkers: ObjectiveMarkers;
 }
+export type ObjectiveMarkers = 'all' | 'key' | 'off';
 
 const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
-  v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), autoLevel: true, sensitivity: 1, invertY: false,
-  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0,
+  v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), arrowKeys: defaultArrowKeys(), autoLevel: true, sensitivity: 1, invertY: false,
+  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0, objMarkers: 'all',
 };
 
 export function loadSettings(): Settings {
   let saved: Partial<Settings> = {};
   try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}; } catch { /* corrupted or blocked storage */ }
-  const s: Settings = { ...DEFAULTS, ...saved, keys: { ...defaultKeys(), ...(saved.keys ?? {}) } };
+  const s: Settings = { ...DEFAULTS, ...saved, keys: { ...defaultKeys(), ...(saved.keys ?? {}) }, arrowKeys: { ...defaultArrowKeys(), ...(saved.arrowKeys ?? {}) } };
   // Version 2 introduced keyboard flight as the standard control scheme.
   if (saved.v !== 2) { s.v = 2; s.control = 'keyboard'; }
+  // A pilot's chosen controls are kept exactly as saved; only a value this version does not know falls back to the keyboard.
+  if (!CONTROL_MODES.includes(s.control)) s.control = 'keyboard';
+  if (s.objMarkers !== 'key' && s.objMarkers !== 'off') s.objMarkers = 'all';
   if (!AIRCRAFT[s.aircraft]) s.aircraft = 0;
   s.practiceMap = validMap(s.practiceMap);
   if (!(s.camera >= 0 && s.camera < CAMERAS.length)) s.camera = 0;
@@ -102,8 +126,10 @@ export interface QualityPreset {
   /** Render resolution as a multiple of CSS pixels (before the device-pixel-ratio cap). */
   pixelRatio: number;
   viewDist: number;
-  /** Terrain grid cell size in metres; larger = fewer triangles. */
-  cell: number;
+  /** Triangles spent on the ground, placed where the terrain is roughest. */
+  terrain: number;
+  /** Metres the drawn ground may be raised so the ground an aircraft collides with never stands above it. */
+  lift: number;
   trees: number;
   houses: number;
   clouds: number;
@@ -114,9 +140,9 @@ export interface QualityPreset {
 }
 
 export const PRESETS: Record<QualityLevel, QualityPreset> = {
-  low: { level: 'low', pixelRatio: 0.75, viewDist: 5000, cell: 52, trees: 260, houses: 110, clouds: 14, particles: 0.5, lodDist: 500 },
-  medium: { level: 'medium', pixelRatio: 1, viewDist: 7000, cell: 36, trees: 700, houses: 240, clouds: 28, particles: 1, lodDist: 900 },
-  high: { level: 'high', pixelRatio: 1.5, viewDist: 9500, cell: 26, trees: 1400, houses: 400, clouds: 44, particles: 1.6, lodDist: 1500 },
+  low: { level: 'low', pixelRatio: 0.75, viewDist: 5000, terrain: 50000, lift: 6, trees: 260, houses: 110, clouds: 14, particles: 0.5, lodDist: 500 },
+  medium: { level: 'medium', pixelRatio: 1, viewDist: 7000, terrain: 100000, lift: 6, trees: 700, houses: 240, clouds: 28, particles: 1, lodDist: 900 },
+  high: { level: 'high', pixelRatio: 1.5, viewDist: 9500, terrain: 165000, lift: 4, trees: 1400, houses: 400, clouds: 44, particles: 1.6, lodDist: 1500 },
 };
 
 /** Chooses a preset from what the browser reveals about the hardware; unknown hardware gets Low. */

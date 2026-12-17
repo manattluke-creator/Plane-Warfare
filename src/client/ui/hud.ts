@@ -48,7 +48,29 @@ export interface HudStatus {
   streak: number;
 }
 
-const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', HUDC = '#a8ffb8';
+const ENEMY = '#ff5a4d', FRIEND = '#5ac8ff', HUDC = '#a8ffb8', GONE = '#9aa4ad';
+const FONT = '12px ui-monospace, Menlo, monospace', BOLD = 'bold 13px ui-monospace, Menlo, monospace', BIG = 'bold 15px ui-monospace, Menlo, monospace';
+/** Pixel sizes of the three label fonts above. */
+const SIZE = [12, 13, 15];
+const km = (d: number): string => (d < 1000 ? `${Math.round(d / 10) * 10}m` : `${(d / 1000).toFixed(1)}km`);
+
+/** One military site as the pilot is shown it. */
+export interface ObjectiveMark {
+  name: string; dist: number;
+  /** Share of its structures still standing, 0..1. */
+  frac: number;
+  friend: boolean;
+  /** A headquarters, airfield or other site that decides a battle: drawn larger. */
+  major: boolean;
+  /** The site the pilot is tracking: highlighted, and pointed to when out of view. */
+  tracked: boolean;
+  /** Extra words under the name ('Headquarters', 'HQ EXPOSED'), or ''. */
+  note: string;
+  /** Pointer and name only (a distant or low-priority site). */
+  brief: boolean;
+  /** Point to it from the edge of the screen when it is out of view. */
+  edge: boolean;
+}
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent: HTMLElement, text = ''): HTMLElementTagNameMap[K] => {
@@ -69,6 +91,11 @@ export class Hud {
   private sx = 0; private sy = 0;
   private hitT = 0; private hurtT = 0; private statusT = 0;
   private centerUntil = 0;
+  /** Where objective labels have been drawn this frame, so two never sit on top of each other. */
+  private taken: number[] = [];
+  private sprites = new Map<string, HTMLCanvasElement>();
+  /** Last text written to each read-out: the page is only touched when a value actually changes. */
+  private shownText = new Map<HTMLElement, string>();
   private score: HTMLElement; private timer: HTMLElement; private note: HTMLElement;
   private gwEl: HTMLElement; private gwFill: HTMLElement[] = []; private gwText: HTMLElement[] = []; private gwKey = '';
   private voteEl: HTMLElement; private voteKey = '';
@@ -184,8 +211,9 @@ export class Hud {
     const g = this.g;
     g.clearRect(0, 0, this.w, this.h);
     g.lineWidth = 2;
-    g.font = '12px ui-monospace, Menlo, monospace';
+    g.font = FONT;
     g.textAlign = 'center';
+    this.taken.length = 0;
   }
 
   /** Where the guns are pointing. */
@@ -209,17 +237,43 @@ export class Hud {
     g.stroke();
   }
 
-  /** Text with a dark outline so it stays readable over sky, sea and terrain. */
-  private label(text: string, x: number, y: number, color: string, bold = false): void {
-    const g = this.g;
-    g.font = `${bold ? 'bold 13px' : '12px'} ui-monospace, Menlo, monospace`;
-    g.lineWidth = 3;
-    g.strokeStyle = 'rgba(0,0,0,0.65)';
-    g.strokeText(text, x, y);
+  /**
+   * Text over the picture, with a dark edge so it reads against sky and ground alike. Drawing text is by far
+   * the dearest thing on this canvas (three passes a label cost a slow machine a fifth of its frame rate), and
+   * most labels say the same thing for many frames, so each is drawn once into a small bitmap and copied from
+   * then on. `tail` is the part that changes (a distance): kept as a bitmap of its own, it is shared by every
+   * label that shows the same distance, so the set of bitmaps stays small however the names and distances combine.
+   */
+  private label(text: string, x: number, y: number, color: string, bold = false, big = false, tail = ''): void {
+    const style = big ? 2 : bold ? 1 : 0, a = this.sprite(text, color, style), top = Math.round(y) - SIZE[style] - 2;
+    if (!tail) { this.g.drawImage(a, Math.round(x - a.width / 2), top); return; }
+    const b = this.sprite(tail, color, style), w = a.width + b.width + 8, left = Math.round(x - w / 2);
+    this.g.drawImage(a, left, top);
+    this.g.drawImage(b, left + a.width + 8, top);
+  }
+
+  private sprite(text: string, color: string, style: number): HTMLCanvasElement {
+    const key = `${style}${color}${text}`;
+    let c = this.sprites.get(key);
+    if (c) return c;
+    // Enough for every label on screen many times over; the oldest goes first.
+    if (this.sprites.size >= 320) this.sprites.delete(this.sprites.keys().next().value!);
+    c = document.createElement('canvas');
+    const font = style === 2 ? BIG : style === 1 ? BOLD : FONT, base = SIZE[style] + 2;
+    let g = c.getContext('2d')!;
+    g.font = font;
+    c.width = Math.ceil(g.measureText(text).width) + 4;
+    c.height = SIZE[style] + 8;
+    g = c.getContext('2d')!; // sizing a canvas resets its state
+    g.font = font;
+    g.textAlign = 'center';
+    g.fillStyle = 'rgba(0,0,0,0.8)';
+    g.fillText(text, c.width / 2 + 1, base + 1);
+    g.fillText(text, c.width / 2 - 1, base + 1);
     g.fillStyle = color;
-    g.fillText(text, x, y);
-    g.lineWidth = 2;
-    g.font = '12px ui-monospace, Menlo, monospace';
+    g.fillText(text, c.width / 2, base);
+    this.sprites.set(key, c);
+    return c;
   }
 
   /** Health bar centred on x: dark backing, coloured fill, thin outline. */
@@ -261,8 +315,7 @@ export class Hud {
     g.stroke();
     g.lineWidth = 2;
     if (dist < 3500) {
-      const range = dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`;
-      this.label(`${selected ? '▶ ' : ''}${name}  ${range}`, x, y - s - (selected ? 15 : 8), selected ? '#ffffff' : color, selected || dist < 1200);
+      this.label(`${selected ? '▶ ' : ''}${name}`, x, y - s - (selected ? 15 : 8), selected ? '#ffffff' : color, selected || dist < 1200, false, km(dist));
       // Half as wide and tall again as the original bar, and never narrower than 36 px.
       if (!friend) this.bar(x, y + s + 5, Math.max(36, s * 3), 5, hp, color);
     }
@@ -289,28 +342,69 @@ export class Hud {
   }
 
   /** Ground target diamond; `frac` is its remaining health, `label` is drawn when given. */
-  groundMarker(p: Vector3, label: string, frac: number, friend: boolean): void {
+  groundMarker(p: Vector3, label: string, dist: number, frac: number, friend: boolean): void {
     if (!this.project(p) || this.sx < 20 || this.sx > this.w - 20 || this.sy < 20 || this.sy > this.h - 20) return;
-    const g = this.g, x = this.sx, y = this.sy, r = label ? 9 : 6, color = friend ? FRIEND : '#ffb347';
+    const g = this.g, x = this.sx, y = this.sy, r = label ? 9 : 6, color = friend ? FRIEND : ENEMY;
     g.strokeStyle = color;
     g.beginPath();
     g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
     g.stroke();
-    if (label) this.label(label, x, y - r - 6, color);
+    if (label) this.label(label, x, y - r - 6, color, false, false, km(dist));
     if (!friend && (label || frac < 1)) this.bar(x, y + r + 4, label ? 44 : 30, 5, frac, color);
   }
 
-  /** A whole military site seen from a distance: name, what is left of it, and how far away. */
-  siteMarker(p: Vector3, name: string, frac: number, dist: number, friend: boolean, note = ''): void {
-    if (!this.project(p) || this.sx < 60 || this.sx > this.w - 60 || this.sy < 40 || this.sy > this.h - 40) return;
-    const g = this.g, x = this.sx, y = this.sy, color = friend ? FRIEND : frac > 0 ? '#ffb347' : '#9aa4ad';
-    g.strokeStyle = color;
+  /**
+   * A military site, pointed out from the air: a pointer above it (red for an enemy site, blue for a friendly
+   * one, larger for a headquarters or airfield) with its name, distance and the share of its structures still
+   * standing. A site out of view that matters is pointed to from the edge of the screen instead.
+   * Call in order of importance: a label that would land on an earlier one is left out, pointer only.
+   */
+  objective(p: Vector3, o: ObjectiveMark): void {
+    const g = this.g, front = this.project(p), gone = o.frac <= 0;
+    const color = gone ? GONE : o.friend ? FRIEND : ENEMY, line = o.tracked ? '#ffffff' : 'rgba(0,0,0,0.75)';
+    if (!front || this.sx < 64 || this.sx > this.w - 64 || this.sy < 52 || this.sy > this.h - 46) {
+      if (!o.edge || gone) return;
+      // Out of view: an arrow on the edge of the screen, in the direction to turn.
+      // The arrows ride an ellipse inside the screen, which keeps them clear of the panels in its corners.
+      const dx = this.sx - this.w / 2, dy = this.sy - this.h / 2, rx = this.w / 2 - 64, ry = this.h / 2 - 112;
+      const k = 1 / Math.max(1e-6, Math.hypot(dx / rx, dy / ry));
+      const x = this.w / 2 + dx * k, y = this.h / 2 + dy * k, ang = Math.atan2(dy, dx), r = o.major || o.tracked ? 17 : 13;
+      g.beginPath();
+      g.moveTo(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+      g.lineTo(x + Math.cos(ang + 2.45) * r, y + Math.sin(ang + 2.45) * r);
+      g.lineTo(x - Math.cos(ang) * r * 0.3, y - Math.sin(ang) * r * 0.3);
+      g.lineTo(x + Math.cos(ang - 2.45) * r, y + Math.sin(ang - 2.45) * r);
+      g.closePath();
+      g.fillStyle = color; g.fill();
+      g.strokeStyle = line; g.stroke();
+      const tx = Math.max(110, Math.min(this.w - 110, x - Math.cos(ang) * 30)), ty = y + (Math.sin(ang) > 0.5 ? -24 : 30);
+      for (let i = 0; i < this.taken.length; i += 2) if (Math.abs(this.taken[i] - tx) < 170 && Math.abs(this.taken[i + 1] - ty) < 34) return;
+      this.taken.push(tx, ty);
+      this.label(o.name, tx, ty, color, true, false, km(o.dist));
+      return;
+    }
+    const x = this.sx, y = this.sy, r = o.major ? 12 : o.brief ? 6 : 8, top = y - r * 1.7;
+    // The pointer: a filled wedge with its tip on the site. A major site has a bar across the top, like a banner.
     g.beginPath();
-    g.moveTo(x - 7, y + 6); g.lineTo(x - 7, y - 8); g.lineTo(x + 6, y - 4); g.lineTo(x - 7, y);
-    g.stroke();
-    this.label(`${name}  ${(dist / 1000).toFixed(1)}km`, x, y - 14, color);
-    if (!friend) { this.bar(x, y + 11, 54, 5, frac, color); this.label(frac > 0 ? `${Math.round(frac * 100)}%${note ? ` · ${note}` : ''}` : 'DESTROYED', x, y + 30, color); }
-    else if (note) this.label(note, x, y + 14, color);
+    g.moveTo(x, y); g.lineTo(x - r, top); g.lineTo(x + r, top); g.closePath();
+    g.fillStyle = color; g.fill();
+    g.strokeStyle = line; g.stroke();
+    if (o.major) { g.fillStyle = color; g.fillRect(x - r - 4, top - 6, r * 2 + 8, 4); g.strokeRect(x - r - 4, top - 6, r * 2 + 8, 4); }
+    if (o.tracked) {
+      const s = r + 9, c = 6;
+      g.beginPath();
+      for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { g.moveTo(x + sx * s, y - r + sy * (s - c)); g.lineTo(x + sx * s, y - r + sy * s); g.lineTo(x + sx * (s - c), y - r + sy * s); }
+      g.stroke();
+    }
+    // Leave the words out where they would cover an earlier (more important) label.
+    const ly = top - (o.major ? 12 : 8);
+    for (let i = 0; i < this.taken.length; i += 2) if (Math.abs(this.taken[i] - x) < 150 && Math.abs(this.taken[i + 1] - ly) < 40) return;
+    this.taken.push(x, ly);
+    const head = `${o.tracked ? '▶ ' : ''}${o.name}`, far = km(o.dist);
+    if (o.brief) { this.label(head, x, ly, color, false, false, far); return; }
+    this.label(gone ? 'DESTROYED' : `${Math.round(o.frac * 100)}% standing${o.note ? ` · ${o.note}` : ''}`, x, ly, color);
+    if (!gone) this.bar(x, ly - 23, o.major ? 76 : 56, 5, o.frac, color);
+    this.label(head, x, ly - 28, color, true, o.major || o.tracked, far);
   }
 
   /**
@@ -344,7 +438,7 @@ export class Hud {
     g.moveTo(x - 7, y); g.lineTo(x + 7, y); g.moveTo(x, y - 7); g.lineTo(x, y + 7);
     g.stroke();
     g.lineWidth = 2;
-    this.label(`RESUPPLY  ${dist < 1000 ? `${Math.round(dist / 10) * 10}m` : `${(dist / 1000).toFixed(1)}km`}`, x, y - 14, color, urgent);
+    this.label('RESUPPLY', x, y - 14, color, urgent, false, km(dist));
   }
 
   /** Pixels per radian at the centre of the view, for drawing things of a given angular size. */
@@ -455,10 +549,17 @@ export class Hud {
     setTimeout(() => line.remove(), 3200);
   }
 
+  /** Writes a read-out only when its text has changed, so an unchanged HUD costs the page no layout work. */
+  private text(e: HTMLElement, v: string): void {
+    if (this.shownText.get(e) === v) return;
+    this.shownText.set(e, v);
+    e.textContent = v;
+  }
+
   status(s: HudStatus, dt: number): void {
     if ((this.statusT -= dt) > 0) return;
     this.statusT = 0.1;
-    this.score.textContent = s.scoreLine;
+    this.text(this.score, s.scoreLine);
     const gwKey = s.gw ? `${s.gw.s}|${s.gw.open}|${s.gw.mine}` : '';
     if (gwKey !== this.gwKey) {
       this.gwKey = gwKey;
@@ -468,44 +569,44 @@ export class Hud {
         this.gwText[t].textContent = `${t === 0 ? 'RED' : 'BLUE'}${t === s.gw.mine ? ' (YOU)' : ''} ${s.gw.s[t]}%${s.gw.open[t] ? ' · HQ EXPOSED' : ''}`;
       }
     }
-    this.timer.textContent = s.timer;
-    this.note.textContent = s.note;
-    this.spd.textContent = String(Math.round(s.speed * 3.6));
-    this.alt.textContent = String(Math.max(0, Math.round(s.alt)));
-    this.thr.textContent = s.brake ? 'BRK' : String(Math.round(s.throttle * 100));
+    this.text(this.timer, s.timer);
+    this.text(this.note, s.note);
+    this.text(this.spd, String(Math.round(s.speed * 3.6)));
+    this.text(this.alt, String(Math.max(0, Math.round(s.alt))));
+    this.text(this.thr, s.brake ? 'BRK' : String(Math.round(s.throttle * 100)));
     this.thrBar.style.width = `${Math.round(s.throttle * 100)}%`;
     this.thrBar.classList.toggle('warn', s.brake);
     const frac = s.maxHp > 0 ? s.hp / s.maxHp : 0;
-    this.hp.textContent = s.alive ? String(Math.ceil(s.hp)) : '0';
+    this.text(this.hp, s.alive ? String(Math.ceil(s.hp)) : '0');
     this.hpBar.style.width = `${Math.round(frac * 100)}%`;
     this.hpBar.classList.toggle('warn', s.alive && s.damage >= 2);
     this.hpBar.parentElement!.classList.toggle('crit', s.alive && s.damage >= 3);
-    this.ammo.textContent = s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo);
-    this.msl.textContent = s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY';
+    this.text(this.ammo, s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo));
+    this.text(this.msl, s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY');
     this.burnRow.hidden = s.boost < 0;
     if (s.boost >= 0) {
-      this.burn.textContent = s.boost > 0 ? `LIT ${Math.ceil(s.boost * 100)}%` : s.boostCd > 0 ? `COOL ${Math.round((1 - s.boostCd) * 100)}%` : `READY [${s.boostKey}]`;
+      this.text(this.burn, s.boost > 0 ? `LIT ${Math.ceil(s.boost * 100)}%` : s.boostCd > 0 ? `COOL ${Math.round((1 - s.boostCd) * 100)}%` : `READY [${s.boostKey}]`);
       this.burnRow.classList.toggle('hud-ready', s.boost > 0);
     }
-    this.bmb.textContent = s.bombMax > 8 ? `${s.bombs}/${s.bombMax}${s.bombRegen > 0 ? ` · ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–';
-    this.flr.textContent = s.flares > 0 ? `${'✦'.repeat(Math.min(s.flares, 8))}${s.flareCd > 0 ? ` ${Math.round((1 - s.flareCd) * 100)}%` : ` [${s.flareKey}]`}` : 'EMPTY';
+    this.text(this.bmb, s.bombMax > 8 ? `${s.bombs}/${s.bombMax}${s.bombRegen > 0 ? ` · ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : s.bombMax > 0 ? `${'●'.repeat(s.bombs)}${'○'.repeat(Math.max(0, s.bombMax - s.bombs))}${s.bombRegen > 0 ? ` ${Math.round((1 - s.bombRegen) * 100)}%` : ''}` : '–');
+    this.text(this.flr, s.flares > 0 ? `${'✦'.repeat(Math.min(s.flares, 8))}${s.flareCd > 0 ? ` ${Math.round((1 - s.flareCd) * 100)}%` : ` [${s.flareKey}]`}` : 'EMPTY');
     this.flr.parentElement!.classList.toggle('hud-ready', s.missileWarn && s.flares > 0 && s.flareCd <= 0);
     this.coinRow.hidden = s.coins < 0;
-    this.coinEl.textContent = `+${s.coins}`;
+    this.text(this.coinEl, `+${s.coins}`);
     this.streakRow.hidden = s.streak < 2;
-    if (s.streak >= 2) this.streakEl.textContent = `×${s.streak}${streakRank(s.streak) ? ` ${streakRank(s.streak)!.name.toUpperCase()}` : ''}`;
+    if (s.streak >= 2) this.text(this.streakEl, `×${s.streak}${streakRank(s.streak) ? ` ${streakRank(s.streak)!.name.toUpperCase()}` : ''}`);
     this.specEl.hidden = !s.spec;
-    if (s.spec) { this.specText.textContent = s.spec; this.specKeys.textContent = s.specKeys; }
+    if (s.spec) { this.text(this.specText, s.spec); this.text(this.specKeys, s.specKeys); }
     this.supplyEl.hidden = !s.supplyLine;
     if (s.supplyLine) {
-      this.supplyText.textContent = s.supplyLine;
+      this.text(this.supplyText, s.supplyLine);
       this.supplyEl.classList.toggle('on', s.supplyOn);
       this.supplyBar.parentElement!.hidden = s.supplyFrac < 0;
       this.supplyBar.style.width = `${Math.round(clamp01(s.supplyFrac) * 100)}%`;
     }
-    this.targetEl.textContent = s.target;
+    this.text(this.targetEl, s.target);
     this.targetEl.hidden = !s.target;
-    this.help.textContent = s.help;
+    this.text(this.help, s.help);
     this.help.hidden = !s.help;
     let warn = '';
     if (!s.alive) warn = s.respawnIn > 0 ? `RESPAWN IN ${Math.ceil(s.respawnIn)}` : '';
@@ -515,7 +616,7 @@ export class Hud {
     else if (s.stall) warn = 'STALL';
     else if (s.damage >= 3) warn = 'CRITICAL DAMAGE';
     else if (s.shield) warn = 'SPAWN SHIELD';
-    this.warn.textContent = warn;
+    this.text(this.warn, warn);
     this.warn.classList.toggle('soft', warn === 'SPAWN SHIELD' || warn.startsWith('RESPAWN'));
   }
 

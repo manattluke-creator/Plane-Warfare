@@ -21,7 +21,7 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 
 ## Controls
 
-Keyboard flight is the default and needs no mouse. Every key can be changed in **Controls**.
+Keyboard flight is the default and needs no mouse. Every key can be changed in **Controls**. There are three ways to steer, chosen with *Steer with* on the main menu or in Settings (also from the pause menu): **WASD** (the table below), **Arrow keys** and **Trackpad / mouse**.
 
 | Action | Key |
 | --- | --- |
@@ -34,6 +34,7 @@ Keyboard flight is the default and needs no mouse. Every key can be changed in *
 | Drop bomb | `B` |
 | Release flare (decoys a homing missile) | `G` |
 | Select next enemy | `T` |
+| Track the next enemy site | `O` |
 | Level the aircraft | `X` |
 | Camera: chase, cockpit, bomb sight | `C` |
 | Minimap zoom | `M` |
@@ -44,6 +45,10 @@ Keyboard flight is the default and needs no mouse. Every key can be changed in *
 | While waiting to respawn: watch the next / previous pilot | `D` / `A` |
 
 The aircraft holds the nose angle you leave it at and levels its wings when no turn key is held (this can be switched off).
+
+**Steering with the arrow keys.** `↑` climbs, `↓` descends, `←` and `→` turn, and `W` / `S` become the throttle; every other key stays where it is, and the aircraft banks and levels itself exactly as in WASD mode. Arrow-key flight has its own set of keys in **Controls**, so changing one set never disturbs the other.
+
+**Finding targets.** Every site has a pointer in the sky above it: red for a target, blue for friendly, with its name, distance and how much is still standing. Headquarters, airfields, harbours and fleets have a larger pointer. The site being tracked has white corner marks, and an arrow at the edge of the screen points to it when it is out of view; `O` tracks the next site out. On the ground, sites stand on a contrasting compound with a red or blue band round it. *Settings > Objective markers* chooses All nearby, Key objectives or Off.
 
 **Steering with the trackpad or mouse.** The main menu has a *Steer with* switch: **WASD keys** or **Trackpad / mouse**. In trackpad mode the aircraft flies toward the pointer: left and right of centre turns (tighter the farther out), above and below centre climbs and dives, and the centre flies straight and level. The pointer is never captured. Click fires, right click launches a missile, and every other key still works. **Settings** also keeps the two captured-mouse modes (mouse aim and virtual stick).
 

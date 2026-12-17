@@ -22,7 +22,7 @@
         </label>
         <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins <span id="rank-line" class="rank-line"></span></p>
         <div class="field steer">Steer with
-          <div class="seg" id="steer"><button data-v="keyboard">WASD keys</button><button data-v="pointer">Trackpad / mouse</button></div>
+          <div class="seg" id="steer"><button data-v="keyboard">WASD</button><button data-v="arrows">Arrow keys</button><button data-v="pointer">Trackpad / mouse</button></div>
         </div>
         <nav id="nav-main" class="nav">
           <button data-act="quick" class="primary">Quick Play</button>
@@ -191,8 +191,12 @@
             <span id="quality-note" class="muted"></span>
           </div>
           <div class="field">Flight controls
-            <div class="seg" id="set-control"><button data-v="keyboard">WASD keys</button><button data-v="pointer">Trackpad pointer</button><button data-v="mouseAim">Mouse aim</button><button data-v="direct">Mouse stick</button></div>
-            <span class="muted">Keys need no mouse at all. Trackpad pointer: the aircraft flies toward wherever the pointer is on screen. Mouse aim and mouse stick capture the mouse.</span>
+            <div class="seg wrap" id="set-control"><button data-v="keyboard">WASD keys</button><button data-v="arrows">Arrow keys</button><button data-v="pointer">Trackpad pointer</button><button data-v="mouseAim">Mouse aim</button><button data-v="direct">Mouse stick</button></div>
+            <span class="muted">WASD and Arrow keys need no mouse at all and fly the same way: with Arrow keys the arrows climb, descend and turn, and W and S are the throttle. Trackpad pointer: the aircraft flies toward wherever the pointer is on screen. Mouse aim and mouse stick capture the mouse. It can be changed here at any time, also from the pause menu.</span>
+          </div>
+          <div class="field">Objective markers
+            <div class="seg" id="set-objectives"><button data-v="all">All nearby</button><button data-v="key">Key objectives</button><button data-v="off">Off</button></div>
+            <span class="muted">Red markers stand over enemy bases, camps, towns and airfields, blue ones over your own, each with its name, distance and how much is left standing. Arrows at the edge of the screen point to the important ones out of view.</span>
           </div>
           <div class="field">Camera
             <div class="seg" id="set-camera"><button data-v="0">Chase</button><button data-v="1">Cockpit</button><button data-v="2">Bomb sight</button></div>
@@ -213,9 +217,11 @@
         <section class="panel" id="panel-controls" hidden>
           <header><h2>Controls</h2></header>
           <p class="muted">Everything can be flown from the keyboard. Click a key to change it, then press the new key (Esc cancels).</p>
+          <p class="muted" id="binds-scheme"></p>
           <div id="binds" class="binds"></div>
           <div class="row"><button id="binds-reset" class="small">Reset keys to defaults</button><span class="muted">Esc opens the pause menu.</span></div>
           <ul class="tips">
+            <li><b>Three ways to fly:</b> choose WASD, Arrow keys or Trackpad / mouse under “Steer with” on the main menu, or in Settings (also from the pause menu). WASD: W and S climb and dive, A and D turn, ↑ and ↓ are the throttle. Arrow keys: ↑ climbs, ↓ descends, ← and → turn, W and S are the throttle. In both, Q and E roll, Space fires the guns, F launches a missile, B drops bombs and G releases a flare.</li>
             <li><b>Flying:</b> hold a turn key and the aircraft banks and turns by itself; let go and it levels out and keeps its heading. Climb or dive, then release: it holds that angle. The level key returns to straight and level flight.</li>
             <li><b>Missiles:</b> press the target key to pick an enemy, keep it near your nose until the diamond reads LOCK, then fire. Each aircraft carries a limited number per life.</li>
             <li><b>Being hunted:</b> when MISSILE flashes, turn hard across the missile's path. A late, tight break makes it overshoot.</li>
@@ -223,6 +229,7 @@
             <li><b>Coins:</b> earned in online matches for kills, assists, ground targets and finishing matches. Spend them in the Hangar.</li>
             <li><b>Guns:</b> a green box marks where to aim so the rounds meet the enemy. Put the crosshair inside it and fire: aim assist guides the rounds while it stays there. It can be switched off in Settings.</li>
             <li><b>Ground attack:</b> camps, towns, airbases and depots hold many separate targets. Each one pays coins, and destroying a whole enemy site pays a bonus shared between everyone who helped.</li>
+            <li><b>Finding targets:</b> every site has a marker in the sky above it: red for the enemy's, blue for your own, with its name, distance and the share of its structures still standing. Headquarters and airfields have the larger markers. The objective key tracks the next site, and an arrow at the edge of the screen points to a tracked or important site that is out of view. On the ground, a painted band in the same colours rings each site.</li>
             <li><b>Trackpad or mouse steering:</b> choose it on the main menu. The aircraft flies toward the pointer; click fires, right click launches a missile. The keys for throttle, bombs and targets still work.</li>
           </ul>
         </section>

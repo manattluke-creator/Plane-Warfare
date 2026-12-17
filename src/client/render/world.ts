@@ -10,76 +10,14 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AIRFIELDS, ISLANDS, MAP, MAP_CEILING, MAP_HALF, SITES, airfieldSide, inSite, noise2, terrainHeight, type Airfield } from '../../shared/map.ts';
+import { FLAT_LIGHT, SUN_DIR, bakeDaylight } from './light.ts';
+import { LAND_HALF, planFor, terrainGeometries } from './terrain.ts';
 import { clamp, mulberry32 } from '../../shared/math.ts';
 import { SUPPLY_HALF_WIDTH, SUPPLY_OVERRUN } from '../../shared/supply.ts';
 import type { QualityPreset } from '../settings.ts';
 import { TEAM_BLUE, TEAM_NONE, TEAM_RED, prep } from './models.ts';
 
-export const SUN_DIR = new Vector3(0.45, 0.75, 0.35).normalize();
-/** How far the modelled ground of a land map reaches; beyond it a plain runs to the horizon. */
-const LAND_HALF = 5900;
-
 const tmpColor = new Color();
-const hues = new Map<number, Color>();
-const hue = (hex: number): Color => { let c = hues.get(hex); if (!c) hues.set(hex, (c = new Color(hex))); return c; };
-
-/** Ground colour by height and steepness, from the current map's palette. */
-function landColor(h: number, ny: number, x: number, z: number): Color {
-  const L = MAP.look;
-  let c = h < L.shoreAt ? L.shore : ny < 0.72 && h > 30 ? L.rock : h > L.peakAt ? L.peak : h > L.rockAt ? L.rock : h > L.uplandAt ? L.upland : L.ground;
-  // A frozen lake is a level sheet of ice.
-  for (const l of MAP.lakes) if (Math.abs(h - l.level) < 1.5 && Math.hypot(x - l.x, z - l.z) < l.r) { c = L.ice; break; }
-  return tmpColor.copy(hue(c)).multiplyScalar(0.9 + 0.12 * noise2(x * 0.011, z * 0.011));
-}
-
-/**
- * One rectangle of terrain as flat-shaded triangles. `skirt` adds a wall hanging from the edges, so
- * neighbouring patches of different resolution never show a gap between them.
- */
-function patchGeometry(x0: number, z0: number, w: number, d: number, cell: number, skirt = 0): BufferGeometry {
-  const nx = Math.max(1, Math.ceil(w / cell)), nz = Math.max(1, Math.ceil(d / cell));
-  const sx = w / nx, sz = d / nz;
-  const hs = new Float32Array((nx + 1) * (nz + 1));
-  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) hs[j * (nx + 1) + i] = terrainHeight(x0 + i * sx, z0 + j * sz);
-  const pos: number[] = [], col: number[] = [];
-  const tri = (ax: number, az: number, ah: number, bx: number, bz: number, bh: number, cx: number, cz: number, ch: number): void => {
-    if (ah < -3 && bh < -3 && ch < -3) return; // fully under water
-    // Flat-shading normal, used to paint steep faces as rock.
-    const ux = bx - ax, uy = bh - ah, uz = bz - az, vx = cx - ax, vy = ch - ah, vz = cz - az;
-    const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
-    const c = landColor((ah + bh + ch) / 3, fy / Math.hypot(fx, fy, fz), (ax + bx + cx) / 3, (az + bz + cz) / 3);
-    pos.push(ax, ah, az, bx, bh, bz, cx, ch, cz);
-    for (let k = 0; k < 3; k++) col.push(c.r, c.g, c.b);
-  };
-  for (let j = 0; j < nz; j++) {
-    for (let i = 0; i < nx; i++) {
-      const xa = x0 + i * sx, xb = xa + sx, za = z0 + j * sz, zb = za + sz;
-      const a = hs[j * (nx + 1) + i], b = hs[j * (nx + 1) + i + 1], c = hs[(j + 1) * (nx + 1) + i], e = hs[(j + 1) * (nx + 1) + i + 1];
-      tri(xa, za, a, xa, zb, c, xb, za, b);
-      tri(xb, za, b, xa, zb, c, xb, zb, e);
-    }
-  }
-  if (skirt > 0) {
-    const wall = (ax: number, az: number, ah: number, bx: number, bz: number, bh: number): void => {
-      const c = landColor((ah + bh) / 2, 1, (ax + bx) / 2, (az + bz) / 2);
-      pos.push(ax, ah, az, bx, bh, bz, ax, ah - skirt, az, bx, bh, bz, bx, bh - skirt, bz, ax, ah - skirt, az);
-      for (let k = 0; k < 6; k++) col.push(c.r, c.g, c.b);
-    };
-    for (let i = 0; i < nx; i++) {
-      wall(x0 + (i + 1) * sx, z0, hs[i + 1], x0 + i * sx, z0, hs[i]);
-      wall(x0 + i * sx, z0 + d, hs[nz * (nx + 1) + i], x0 + (i + 1) * sx, z0 + d, hs[nz * (nx + 1) + i + 1]);
-    }
-    for (let j = 0; j < nz; j++) {
-      wall(x0, z0 + j * sz, hs[j * (nx + 1)], x0, z0 + (j + 1) * sz, hs[(j + 1) * (nx + 1)]);
-      wall(x0 + w, z0 + (j + 1) * sz, hs[(j + 1) * (nx + 1) + nx], x0 + w, z0 + j * sz, hs[j * (nx + 1) + nx]);
-    }
-  }
-  const g = new BufferGeometry();
-  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  return g;
-}
 
 function oceanGeometry(segs: number): BufferGeometry {
   const g = new PlaneGeometry(MAP_HALF * 2.8, MAP_HALF * 2.8, segs, segs).rotateX(-Math.PI / 2);
@@ -89,27 +27,37 @@ function oceanGeometry(segs: number): BufferGeometry {
   for (let i = 0; i < p.count; i++) {
     const t = clamp((terrainHeight(p.getX(i), p.getZ(i)) + 60) / 58, 0, 1);
     tmpColor.copy(deep).lerp(shallow, t * t);
-    col[i * 3] = tmpColor.r; col[i * 3 + 1] = tmpColor.g; col[i * 3 + 2] = tmpColor.b;
+    col[i * 3] = tmpColor.r * FLAT_LIGHT.r; col[i * 3 + 1] = tmpColor.g * FLAT_LIGHT.g; col[i * 3 + 2] = tmpColor.b * FLAT_LIGHT.b;
   }
   g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
   return g;
 }
 
-function airfieldGeometry(a: Airfield): BufferGeometry {
-  const g: BufferGeometry[] = [];
+/**
+ * One airfield in three layers: the paved slabs, the paint on them, and everything that stands up.
+ * Slabs and paint lie almost in the plane of the ground, so each is drawn with its own depth offset
+ * (see `paving`) and the three never flicker against each other or the terrain, however far away.
+ */
+function airfieldGeometry(a: Airfield, slabs: BufferGeometry[], paint: BufferGeometry[], solid: BufferGeometry[]): void {
   const accent = a.team === 0 ? TEAM_RED : a.team === 1 ? TEAM_BLUE : TEAM_NONE;
   // The buildings stand on the side with more land behind them.
   const side = airfieldSide(a);
-  const box = (w: number, h: number, d: number, color: number, x: number, y: number, z: number): void => {
-    g.push(prep(new BoxGeometry(w, h, d), color, [a.x + x, a.elev + y, a.z + z]));
+  const flat = (into: BufferGeometry[], w: number, d: number, color: number, x: number, y: number, z: number): void => {
+    into.push(prep(new PlaneGeometry(w, d), color, [a.x + x, a.elev + y, a.z + z], [-Math.PI / 2, 0, 0]));
   };
+  const box = (w: number, h: number, d: number, color: number, x: number, y: number, z: number): void => {
+    solid.push(prep(new BoxGeometry(w, h, d), color, [a.x + x, a.elev + y, a.z + z]));
+  };
+  // The runway keeps its 0.6 m kerb (aircraft roll on its top); taxiway and apron are paint-thin.
   box(a.width, 0.6, a.length, 0x3a3c40, 0, 0.3, 0);
-  for (let z = -a.length / 2 + 70; z < a.length / 2 - 60; z += 60) box(1.4, 0.1, 26, 0xe8e8e8, 0, 0.62, z);
-  for (const end of [-1, 1]) for (let i = -3; i <= 3; i++) if (i !== 0) box(2.6, 0.1, 30, 0xe8e8e8, (i * a.width) / 9, 0.62, end * (a.length / 2 - 28));
-  box(20, 0.4, a.length * 0.8, 0x4a4c50, side * 62, 0.2, 0);
-  box(120, 0.4, 230, 0x55585c, side * 132, 0.2, 0);
+  for (let z = -a.length / 2 + 70; z < a.length / 2 - 60; z += 60) flat(paint, 1.4, 26, 0xe8e8e8, 0, 0.62, z);
+  for (const end of [-1, 1]) for (let i = -3; i <= 3; i++) if (i !== 0) flat(paint, 2.6, 30, 0xe8e8e8, (i * a.width) / 9, 0.62, end * (a.length / 2 - 28));
+  flat(slabs, 20, a.length * 0.8, 0x4a4c50, side * 62, 0.2, 0);
+  flat(slabs, 120, 230, 0x55585c, side * 132, 0.2, 0);
   for (let i = -1; i <= 1; i++) {
-    g.push(prep(new CylinderGeometry(16, 16, 44, 10, 1, false, 0, Math.PI), 0x7c8270, [a.x + side * 170, a.elev, a.z + i * 72], [0, 0, Math.PI / 2]));
+    solid.push(prep(new CylinderGeometry(16, 16, 44, 10, 1, false, 0, Math.PI), 0x7c8270, [a.x + side * 170, a.elev, a.z + i * 72], [0, 0, Math.PI / 2]));
     box(0.6, 11, 20, 0x2e3136, side * 147.8, 5.5, i * 72);
     box(44.6, 0.6, 4, accent, side * 170, 15.9, i * 72);
   }
@@ -117,10 +65,26 @@ function airfieldGeometry(a: Airfield): BufferGeometry {
   box(9, 24, 9, 0xb9b4a6, side * 95, 12, tz);
   box(13, 5, 13, 0x1d2a36, side * 95, 26.5, tz);
   box(14, 0.8, 14, accent, side * 95, 29.4, tz);
-  for (let i = 0; i < 3; i++) g.push(prep(new CylinderGeometry(7, 7, 9, 10), 0xd9d9d4, [a.x + side * 215, a.elev + 4.5, a.z - tz + i * 18]));
-  g.push(prep(new CylinderGeometry(1.2, 1.6, 14, 6), 0x8a8f96, [a.x + side * 100, a.elev + 7, a.z - tz]));
+  for (let i = 0; i < 3; i++) solid.push(prep(new CylinderGeometry(7, 7, 9, 10), 0xd9d9d4, [a.x + side * 215, a.elev + 4.5, a.z - tz + i * 18]));
+  solid.push(prep(new CylinderGeometry(1.2, 1.6, 14, 6), 0x8a8f96, [a.x + side * 100, a.elev + 7, a.z - tz]));
   box(10, 6, 1.2, 0xd0d4d8, side * 100, 17, -tz);
-  return mergeGeometries(g)!;
+}
+
+/**
+ * Material for things painted on the ground. `layer` 1 lies on the terrain, 2 on top of layer 1, and so on:
+ * the depth offset grows with the layer and scales with distance, which a fixed height above the ground cannot.
+ * Unlit: what is drawn with it carries the daylight in its colours (`bakeDaylight`).
+ */
+export const paving = (layer: number): MeshBasicMaterial =>
+  new MeshBasicMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2 * layer, polygonOffsetUnits: -6 * layer });
+
+/** A flat frame from the inner half-width out to `outer`: the plain (or open sea) beyond the modelled ground, with nothing lying underneath the map itself. */
+function apronGeometry(inner: number, outer: number): BufferGeometry {
+  const w = outer - inner, strip = (cx: number, cz: number, sx: number, sz: number): BufferGeometry => new PlaneGeometry(sx, sz).rotateX(-Math.PI / 2).translate(cx, 0, cz);
+  return mergeGeometries([
+    strip(0, -(inner + w / 2), outer * 2, w), strip(0, inner + w / 2, outer * 2, w),
+    strip(-(inner + w / 2), 0, w, inner * 2), strip(inner + w / 2, 0, w, inner * 2),
+  ])!;
 }
 
 /** True on the level ice of a frozen lake. */
@@ -180,6 +144,8 @@ function scatter(
   accept: (x: number, z: number, h: number) => boolean,
   size: (rnd: () => number) => [number, number],
   tint: (rnd: () => number, out: Color) => void,
+  /** Height of the drawn ground, which is what the scenery has to stand on. */
+  surface: (x: number, z: number) => number,
 ): InstancedMesh | null {
   if (count <= 0) return null;
   const rnd = mulberry32(seed);
@@ -190,7 +156,7 @@ function scatter(
     const h = terrainHeight(x, z);
     if (!accept(x, z, h)) continue;
     const [w, tall] = size(rnd);
-    mesh.setMatrixAt(n, m4.compose(p4.set(x, h - 0.4, z), q4.setFromAxisAngle(UP, rnd() * Math.PI), s4.set(w, tall, w)));
+    mesh.setMatrixAt(n, m4.compose(p4.set(x, Math.min(h, surface(x, z)) - 0.4, z), q4.setFromAxisAngle(UP, rnd() * Math.PI), s4.set(w, tall, w)));
     tint(rnd, tmpColor);
     mesh.setColorAt(n, tmpColor);
     n++;
@@ -259,54 +225,54 @@ export class World {
   private radius: number;
 
   constructor(q: QualityPreset) {
-    const land = new MeshLambertMaterial({ vertexColors: true }), look = MAP.look, sc = SCENERY[look.scenery];
+    // `ground` is for what never moves and carries its daylight in its colours; `land` is lit, for the scattered scenery.
+    const land = new MeshLambertMaterial({ vertexColors: true }), ground = new MeshBasicMaterial({ vertexColors: true }), look = MAP.look, sc = SCENERY[look.scenery];
     const flat = (x: number, z: number, h: number, d: number, by: number): boolean => Math.abs(terrainHeight(x + d, z) - h) < by && Math.abs(terrainHeight(x, z + d) - h) < by;
     const houseOk = (x: number, z: number, h: number): boolean => h > 4 && h < 400 && !nearAirfield(x, z) && flat(x, z, h, 12, 3) && !onIce(x, z, h);
     const treeOk = (x: number, z: number, h: number): boolean => h > 5 && h < sc.maxTree && !nearAirfield(x, z) && Math.abs(terrainHeight(x + 8, z) - h) < 7 && !onIce(x, z, h);
     const add = (m: InstancedMesh | null): void => { if (m) this.group.add(m); };
+    // The ground: one plan for the whole map, drawn as a few meshes that are culled region by region.
+    const plan = planFor(q), on = plan.surface;
+    for (const g of terrainGeometries(plan)) this.group.add(new Mesh(g, ground));
     if (MAP.sea) {
       const area = ISLANDS.reduce((s, is) => s + is.r * is.r, 0);
       for (const is of ISLANDS) {
-        const ext = is.r * 1.3;
-        this.group.add(new Mesh(patchGeometry(is.x - ext, is.z - ext, ext * 2, ext * 2, q.cell), land));
         const share = (is.r * is.r) / area;
         const pick = (rnd: () => number): [number, number] => { const ang = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * is.r; return [is.x + Math.cos(ang) * r, is.z + Math.sin(ang) * r]; };
-        add(scatter(pick, Math.round(q.houses * share), is.seed * 77, sc.house, land, (x, z, h) => houseOk(x, z, h) && h < 120, (rnd) => [9 + rnd() * 8, 11 + rnd() * 6], sc.houseTint));
-        add(scatter(pick, Math.round(q.trees * share * sc.trees), is.seed * 131, sc.tree, land, treeOk, sc.treeSize, sc.treeTint));
+        add(scatter(pick, Math.round(q.houses * share), is.seed * 77, sc.house, land, (x, z, h) => houseOk(x, z, h) && h < 120, (rnd) => [9 + rnd() * 8, 11 + rnd() * 6], sc.houseTint, on));
+        add(scatter(pick, Math.round(q.trees * share * sc.trees), is.seed * 131, sc.tree, land, treeOk, sc.treeSize, sc.treeTint, on));
       }
-      this.group.add(new Mesh(oceanGeometry(q.level === 'low' ? 56 : 96), land));
+      const ocean = new Mesh(oceanGeometry(q.level === 'low' ? 56 : 96), ground);
+      ocean.renderOrder = 1; // after the land, which hides most of it
+      this.group.add(ocean);
     } else {
-      // Land from edge to edge: a grid of patches, coarser where the ground is nearly level. Each is culled on its own.
-      const N = 4, size = (LAND_HALF * 2) / N;
-      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-        const x0 = -LAND_HALF + i * size, z0 = -LAND_HALF + j * size;
-        let lo = Infinity, hi = -Infinity;
-        for (let a = 0; a <= 8; a++) for (let b = 0; b <= 8; b++) { const h = terrainHeight(x0 + (a / 8) * size, z0 + (b / 8) * size); lo = Math.min(lo, h); hi = Math.max(hi, h); }
-        this.group.add(new Mesh(patchGeometry(x0, z0, size, size, q.cell * (hi - lo < 70 ? 2.6 : 1.5), 45), land));
-      }
       // Homes gather round the towns and bases; trees and rocks are spread over four quarters of the map.
       const towns = SITES.filter((s) => s.kind === 'town' || s.kind === 'airbase' || s.kind === 'camp' || s.kind === 'supply');
       towns.forEach((t, i) => {
         const pick = (rnd: () => number): [number, number] => { const ang = rnd() * Math.PI * 2, r = t.r + 40 + Math.sqrt(rnd()) * (t.kind === 'town' ? 620 : 380); return [t.x + Math.cos(ang) * r, t.z + Math.sin(ang) * r]; };
-        add(scatter(pick, Math.round((q.houses * (t.kind === 'town' ? 2.2 : 0.6)) / towns.length), 900 + i * 77, sc.house, land, houseOk, (rnd) => [10 + rnd() * 9, 11 + rnd() * 6], sc.houseTint));
+        add(scatter(pick, Math.round((q.houses * (t.kind === 'town' ? 2.2 : 0.6)) / towns.length), 900 + i * 77, sc.house, land, houseOk, (rnd) => [10 + rnd() * 9, 11 + rnd() * 6], sc.houseTint, on));
       });
       for (let k = 0; k < 4; k++) {
         const qx = k % 2 ? 0 : -MAP_HALF, qz = k < 2 ? -MAP_HALF : 0;
         const pick = (rnd: () => number): [number, number] => [qx + rnd() * MAP_HALF, qz + rnd() * MAP_HALF];
         // Woods and scrub grow in drifts, not evenly.
-        add(scatter(pick, Math.round((q.trees * sc.trees) / 4), 3000 + k * 131, sc.tree, land, (x, z, h) => treeOk(x, z, h) && noise2(x * 0.0017 + 40, z * 0.0017) > -0.15, sc.treeSize, sc.treeTint));
+        add(scatter(pick, Math.round((q.trees * sc.trees) / 4), 3000 + k * 131, sc.tree, land, (x, z, h) => treeOk(x, z, h) && noise2(x * 0.0017 + 40, z * 0.0017) > -0.15, sc.treeSize, sc.treeTint, on));
       }
     }
-    for (const a of AIRFIELDS) this.group.add(new Mesh(airfieldGeometry(a), land));
+    // Every airfield together: three draw calls for the lot.
+    const slabs: BufferGeometry[] = [], marks: BufferGeometry[] = [], solid: BufferGeometry[] = [];
+    for (const a of AIRFIELDS) airfieldGeometry(a, slabs, marks, solid);
+    this.group.add(new Mesh(bakeDaylight(mergeGeometries(slabs)!), paving(1)), new Mesh(bakeDaylight(mergeGeometries(marks)!), paving(2)), new Mesh(bakeDaylight(mergeGeometries(solid)!), ground));
     for (const a of AIRFIELDS) {
       const zone = new Mesh(supplyGeometry(a), this.supplyMat);
       zone.visible = false;
       this.supply.push(zone);
       this.group.add(zone);
     }
-    // A plain apron of deep water, sand or snow out to the horizon.
-    const far = new Mesh(new PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), new MeshLambertMaterial({ color: look.far }));
+    // Deep water, sand or snow out to the horizon. It is a frame round the map, not a sheet under it: nothing lies just below the ground to flicker through.
+    const far = new Mesh(apronGeometry(MAP.sea ? MAP_HALF * 1.38 : LAND_HALF - 12, 30000), new MeshBasicMaterial({ color: tmpColor.set(look.far).multiply(FLAT_LIGHT as Color) }));
     far.position.y = MAP.sea ? -3 : terrainHeight(9000, 9000) - 1.5;
+    far.renderOrder = 2;
     this.group.add(far);
 
     const rnd = mulberry32(4242);
@@ -322,7 +288,8 @@ export class World {
     this.group.add(clouds);
 
     // Sky dome with a horizon-to-zenith gradient; it follows the camera.
-    this.radius = q.viewDist * 0.95;
+    // Drawn after everything solid, so only the pixels left uncovered are filled.
+    this.radius = q.viewDist * 1.03;
     const dome = new SphereGeometry(1, 20, 10);
     const dp = dome.getAttribute('position');
     const horizon = new Color(look.skyHorizon), zenith = new Color(look.skyZenith);
@@ -334,11 +301,11 @@ export class World {
     dome.setAttribute('color', new Float32BufferAttribute(dc, 3));
     this.sky = new Mesh(dome, new MeshBasicMaterial({ vertexColors: true, side: BackSide, fog: false, depthWrite: false }));
     this.sky.scale.setScalar(this.radius);
-    this.sky.renderOrder = -2;
+    this.sky.renderOrder = 8;
     this.sky.frustumCulled = false;
     this.sun = new Mesh(new CircleGeometry(1, 20), new MeshBasicMaterial({ color: 0xfff3c8, fog: false, depthWrite: false }));
     this.sun.scale.setScalar(this.radius * 0.045);
-    this.sun.renderOrder = -1;
+    this.sun.renderOrder = 9;
     this.sun.frustumCulled = false;
     this.group.add(this.sky, this.sun);
 

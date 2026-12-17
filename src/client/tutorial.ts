@@ -11,7 +11,7 @@ import { FLARES } from '../shared/weapons.ts';
 import type { Game } from './game.ts';
 import type { LocalLink } from './net.ts';
 import type { Session } from './session.ts';
-import { CAMERAS, keyName } from './settings.ts';
+import { CAMERAS, activeKeys, keyFlight, keyName } from './settings.ts';
 
 const KEY = 'planeWarfare.tutorial.v1';
 
@@ -37,6 +37,8 @@ interface Ctx {
   t: number;
   k: (action: Parameters<typeof keyOf>[1]) => string;
   pointer: boolean; keyboard: boolean;
+  /** Arrow-key flight (a kind of keyboard flight). */
+  arrows: boolean;
 }
 interface Step {
   text: (c: Ctx) => string;
@@ -49,7 +51,7 @@ interface Step {
 }
 export interface Lesson { id: string; name: string; blurb: string; setup: (c: Ctx) => void; steps: Step[] }
 
-function keyOf(game: Game, a: keyof Game['settings']['keys']): string { return keyName(game.settings.keys[a]); }
+function keyOf(game: Game, a: keyof Game['settings']['keys']): string { return keyName(activeKeys(game.settings)[a]); }
 const turned = (from: number, to: number): number => { let d = to - from; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; };
 const dist2 = (c: Ctx, x: number, z: number): number => Math.hypot(c.v.pos.x - x, c.v.pos.z - z);
 const mine = (c: Ctx, f: (e: GameEvent) => boolean): boolean => c.ev.some(f);
@@ -91,7 +93,7 @@ export const LESSONS: Lesson[] = [
     steps: [
       {
         text: (c) => (c.keyboard
-          ? `Welcome to Flight School. You are flying with the keyboard: ${c.k('pitchUp')} and ${c.k('pitchDown')} raise and lower the nose, ${c.k('turnLeft')} and ${c.k('turnRight')} turn. Let go and the wings level themselves while the nose stays where you left it.`
+          ? `Welcome to Flight School. You are flying with the ${c.arrows ? 'arrow keys' : 'keyboard'}: ${c.k('pitchUp')} and ${c.k('pitchDown')} raise and lower the nose, ${c.k('turnLeft')} and ${c.k('turnRight')} turn. Let go and the wings level themselves while the nose stays where you left it.`
           : c.pointer ? 'Welcome to Flight School. You are steering with the trackpad or mouse: the aircraft flies towards the pointer. Keep the pointer in the middle of the screen to fly straight and level.'
             : 'Welcome to Flight School. The aircraft follows your mouse; the keyboard keys work as well.')
           + ' You can change how you steer on the main menu at any time.',
@@ -210,7 +212,7 @@ export const LESSONS: Lesson[] = [
     setup: (c) => { const s = site('Outpost Alpha'); c.room.drillClear(); c.room.drillPlace(c.me.id, s.x + 3000, s.y + 420, s.z, Math.PI / 2, 140); c.room.drillStores(c.me.id, 1, 99, 99, 99); },
     steps: [
       {
-        text: () => 'Camps, towns, factories and outposts are marked with flags showing their name, distance and how much is still standing. An outpost is straight ahead. Fly towards its marker; stay at about this height.',
+        text: (c) => `Every camp, town, airfield and outpost has a red pointer in the sky above it with its name, its distance and how much of it is still standing, and a red band painted round it on the ground. An arrow at the edge of the screen points to the one you are tracking when it is out of view; ${c.k('objective')} tracks the next. An outpost is straight ahead. Fly towards its marker; stay at about this height.`,
         done: (c) => dist2(c, site('Outpost Alpha').x, site('Outpost Alpha').z) < 1500,
       },
       {
@@ -330,7 +332,7 @@ export class Tutorial {
     const g = this.game, control = g.settings.control;
     return {
       game: g, room: this.room, me: this.me, v: this.session.tutor(), ev: this.ev, m: this.m, t: this.t,
-      k: (a) => keyOf(g, a), pointer: control === 'pointer', keyboard: control === 'keyboard',
+      k: (a) => keyOf(g, a), pointer: control === 'pointer', keyboard: keyFlight(control), arrows: control === 'arrows',
     };
   }
 

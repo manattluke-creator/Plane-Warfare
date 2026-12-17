@@ -1,16 +1,25 @@
 /**
- * Military sites: every destructible structure is an instance of one mesh per target type, so the
- * whole map costs one draw call per type plus two for roads and scenery. Structures darken when
- * badly damaged, collapse into a scorched wreck when destroyed, and sites beyond the view distance
- * are skipped entirely.
+ * Military sites. Each site is one mesh holding all of its structures, so a site costs one draw call
+ * when it is in view and nothing at all when it is behind the camera or beyond the view distance (one
+ * mesh per kind of structure, spread over the whole map, could never be culled and sent every structure
+ * to the graphics chip every frame). Structures never move, so their daylight is worked out when they
+ * are built and they are drawn unlit. A structure that is damaged or destroyed has its own stretch of
+ * the site's vertices rewritten: darker when badly damaged, a scorched, flattened wreck when destroyed.
+ *
+ * A site is made to stand out from the country round it: it stands on a cleared compound whose colour
+ * contrasts with the map's ground, a painted band rings it in the colour of whoever holds it (blue for
+ * the pilot's own side, red for the enemy, amber for anyone's), headquarters and airbases fly a banner
+ * from a tall mast, and structures keep more of their colour through the haze than the terrain does.
  */
 import {
-  BoxGeometry, CircleGeometry, Color, ConeGeometry, CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshLambertMaterial, PlaneGeometry,
-  Quaternion, SphereGeometry, Vector3, type BufferGeometry,
+  BoxGeometry, BufferAttribute, BufferGeometry, CircleGeometry, Color, ConeGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial, PlaneGeometry,
+  RingGeometry, SphereGeometry, type Material, type Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { GROUND_TARGETS, SITES, type GroundTarget, type TargetType } from '../../shared/map.ts';
-import { planeMaterial, prep } from './models.ts';
+import { GROUND_TARGETS, MAP, SITES, type TargetType } from '../../shared/map.ts';
+import { prep } from './models.ts';
+import { FLAT_LIGHT, bakeDaylight, daylight } from './light.ts';
+import { paving } from './world.ts';
 
 const NAVY = 0x7f8a94, CONCRETE = 0x8f9189, OLIVE = 0x5f6b45, DARK = 0x3c4238, STEEL = 0x9aa1a8, WHITE = 0xdedcd2, CRATE = 0x8a6b43, CANVAS = 0x76804f, ROOF = 0x6b4a3a;
 const H = Math.PI / 2;
@@ -121,95 +130,178 @@ const GEOMETRY: Record<TargetType, BufferGeometry> = {
 };
 
 const SHED = mergeGeometries([prep(new BoxGeometry(10, 5, 9), 0xffffff, [0, 2.5, 0]), prism(11.5, 3.2, 10, 0x9a6a55, 5)])!;
-const KEEP = new Set<BufferGeometry>([...Object.values(GEOMETRY), SHED]);
-const TINT = [new Color(1.25, 0.82, 0.78), new Color(0.8, 0.9, 1.3), new Color(1, 1, 1)];
+/** Who holds a site, as the pilot sees it. */
+export const HELD_ENEMY = 0, HELD_FRIEND = 1, HELD_OPEN = 2;
+const TINT = [new Color(1.42, 0.74, 0.68), new Color(0.72, 0.9, 1.36), new Color(1, 1, 1)];
+// A site anyone may attack is banded red like an enemy's, to match its marker on the HUD: red is a target, blue is not.
+const BAND = [new Color(0xe5392b), new Color(0x2f8fe8), new Color(0xe5392b)], BAND_GONE = new Color(0x6f7479);
 const WRECK = new Color(0.16, 0.15, 0.14);
-const UP = new Vector3(0, 1, 0);
+/** Metres past the view distance a site already in view is kept. */
+export const CULL_SLACK = 300;
+/** Sites that decide a battle: they fly a banner. */
+const MAJOR = new Set(['hq', 'airbase', 'harbor']);
 
-/** Roads and the worn ground of every site, merged into one mesh. */
-function groundGeometry(): BufferGeometry {
-  const parts: BufferGeometry[] = [];
+/**
+ * Structures share one unlit material. Haze takes them later than it takes the terrain (it starts 60%
+ * farther out and is complete only where sites stop being drawn), so a base is a dark, distinct shape on
+ * a hazy hillside instead of fading into it.
+ */
+export const siteMaterial = new MeshBasicMaterial({ vertexColors: true });
+siteMaterial.onBeforeCompile = (shader) => {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `#ifdef USE_FOG
+	float fogFactor = smoothstep( fogNear * 1.6, fogFar * 1.085, vFogDepth );
+	gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+#endif`);
+};
+
+/** Perceived brightness of a colour, 0..1. */
+const brightness = (hex: number): number => (0.299 * ((hex >> 16) & 255) + 0.587 * ((hex >> 8) & 255) + 0.114 * (hex & 255)) / 255;
+/** On pale ground (sand, snow) compounds are dark and buildings light; on dark ground the other way round. */
+const paleGround = (): boolean => brightness(MAP.look.ground) > 0.6;
+
+/** The cleared ground every site stands on, merged into one mesh. */
+function floorGeometry(): BufferGeometry | null {
+  const parts: BufferGeometry[] = [], color = paleGround() ? 0x5d5a52 : 0xb7af94;
   for (const s of SITES) {
-    if (s.kind === 'fleet') continue; // ships need no roads
-    const strip = (len: number, turn: number, off = 0): void => {
-      parts.push(prep(new PlaneGeometry(9, len), 0x55534c, [s.x + off * Math.cos(s.rot), s.y + 0.3, s.z + off * Math.sin(s.rot)], [-H, 0, -(s.rot + turn)]));
-    };
+    if (s.kind === 'fleet') continue;
+    if (s.hx) parts.push(prep(new PlaneGeometry(s.hx * 2 + 12, s.hz * 2 + 32), color, [s.x, s.y + 0.1, s.z], [-H, 0, 0]));
+    else parts.push(prep(new CircleGeometry(s.r - 2, 28), color, [s.x, s.y + 0.1, s.z], [-H, 0, 0]));
+  }
+  return parts.length ? bakeDaylight(mergeGeometries(parts)!) : null;
+}
+
+/**
+ * Roads, the band painted round each site and the banners of the major ones, as one mesh. `spans` lists,
+ * per site, the vertices that take the holder's colour.
+ */
+function marksGeometry(spans: [number, number][]): BufferGeometry | null {
+  const parts: BufferGeometry[] = [], road = paleGround() ? 0x3f3d39 : 0x55534c;
+  let n = 0;
+  const add = (g: BufferGeometry): void => { parts.push(g); n += g.getAttribute('position').count; };
+  for (const s of SITES) {
+    spans[s.id] = [n, n];
+    if (s.kind === 'fleet') continue;
+    const y = s.y + 0.2;
+    // The holder's colour first, so it is one run of vertices.
+    if (s.hx) {
+      const w = s.hx + 9, d = s.hz + 19;
+      for (const sz of [-1, 1]) add(prep(new PlaneGeometry(w * 2 + 6, 6), 0xffffff, [s.x, y, s.z + sz * d], [-H, 0, 0]));
+      for (const sx of [-1, 1]) add(prep(new PlaneGeometry(6, d * 2 - 6), 0xffffff, [s.x + sx * w, y, s.z], [-H, 0, 0]));
+    } else add(prep(new RingGeometry(s.r - 10, s.r - 2.5, 40), 0xffffff, [s.x, y, s.z], [-H, 0, 0]));
+    if (MAJOR.has(s.kind)) add(prep(new BoxGeometry(17, 9.5, 0.9), 0xffffff, [s.x, s.y + 41, s.z + 9], [0, H, 0]));
+    spans[s.id][1] = n;
+    if (MAJOR.has(s.kind)) add(prep(new BoxGeometry(1.3, 47, 1.3), 0xd9dde0, [s.x, s.y + 23.5, s.z]));
+    const strip = (len: number, turn: number): void => { add(prep(new PlaneGeometry(9, len), road, [s.x, y, s.z], [-H, 0, -(s.rot + turn)])); };
     if (s.hx) {
       strip(s.hz * 2 + 30, 0);
-      for (const f of [-0.5, 0, 0.5]) parts.push(prep(new PlaneGeometry(s.hx * 2 + 10, 8), 0x55534c, [s.x, s.y + 0.3, s.z + f * s.hz * 1.6], [-H, 0, 0]));
+      for (const f of [-0.5, 0, 0.5]) add(prep(new PlaneGeometry(s.hx * 2 + 10, 8), road, [s.x, y, s.z + f * s.hz * 1.6], [-H, 0, 0]));
     } else {
-      parts.push(prep(new CircleGeometry(s.r - 6, 18), 0x8f8662, [s.x, s.y + 0.15, s.z], [-H, 0, 0]));
       strip(s.r * 2 - 30, 0);
       strip(s.r * 2 - 30, H);
     }
   }
-  return mergeGeometries(parts)!;
+  // Daylight goes into the colours here; the holder's colours are lit the same way when they are painted in.
+  return parts.length ? bakeDaylight(mergeGeometries(parts)!) : null;
 }
+
+const lit = { r: 0, g: 0, b: 0 };
 
 export class TargetsView {
   readonly group = new Group();
-  /** Target id -> [mesh, instance index]. */
-  private slot: [InstancedMesh, number][] = [];
+  /** Per site: its mesh and the vertex arrays behind it. */
+  private sites: { mesh: Mesh; pos: Float32Array; col: Float32Array }[] = [];
+  /** Target id -> first vertex of that structure in its site's mesh. */
+  private first: number[] = [];
   /** 2 = intact, 1 = badly damaged, 0 = destroyed. */
   private state: number[] = GROUND_TARGETS.map(() => 2);
   private shown: boolean[] = SITES.map(() => true);
-  private dirty = new Set<InstancedMesh>();
-  /** Ground War: every site belongs to one side or the other, and is tinted for it. */
-  private sides = false;
-  private m = new Matrix4(); private q = new Quaternion(); private p = new Vector3(); private s = new Vector3(); private c = new Color();
+  /** Ground War: every site belongs to one side or the other. `team` is the pilot's own, or -1 where there are no sides. */
+  private sides = false; private team = -1;
+  private standing: number[] = SITES.map((s) => s.targets.length);
+  private spans: [number, number][] = []; private marks: Mesh | null = null;
+  private c = new Color();
 
   constructor() {
-    for (const type of Object.keys(GEOMETRY) as TargetType[]) {
-      const list = GROUND_TARGETS.filter((g) => g.type === type);
-      if (!list.length) continue;
-      const mesh = new InstancedMesh(GEOMETRY[type], planeMaterial, list.length);
-      mesh.frustumCulled = false; // instances are spread over the whole map
-      list.forEach((g, i) => { this.slot[g.id] = [mesh, i]; });
+    const shedN = SHED.getAttribute('position').count, k = paleGround() ? 1.25 : 1;
+    for (const s of SITES) {
+      let n = 0;
+      for (const id of s.targets) { this.first[id] = n; n += GEOMETRY[GROUND_TARGETS[id].type].getAttribute('position').count; }
+      const pos = new Float32Array((n + s.decor.length * shedN) * 3), col = new Float32Array(pos.length), geo = new BufferGeometry();
+      geo.setAttribute('position', new BufferAttribute(pos, 3));
+      geo.setAttribute('color', new BufferAttribute(col, 3));
+      const mesh = new Mesh(geo, siteMaterial);
+      this.sites[s.id] = { mesh, pos, col };
+      for (const id of s.targets) this.apply(id);
+      // Sheds and huts that cannot be destroyed.
+      s.decor.forEach((d, i) => {
+        if (s.kind === 'town') this.c.setRGB(0.86 * k, 0.8 * k, 0.68 * k); else this.c.setRGB(0.5 * k, 0.52 * k, 0.46 * k);
+        this.put(s.id, n + i * shedN, SHED, d[0], s.y - 0.2, d[1], d[2], 1, this.c);
+      });
+      geo.computeBoundingSphere();
       this.group.add(mesh);
     }
-    for (const g of GROUND_TARGETS) this.apply(g.id);
-    this.flush();
-
-    const ground = new Mesh(groundGeometry(), new MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
-    ground.frustumCulled = false;
-    this.group.add(ground);
-    const decor = SITES.flatMap((s) => s.decor.map((d) => ({ s, d })));
-    const sheds = new InstancedMesh(SHED, planeMaterial, decor.length);
-    sheds.frustumCulled = false;
-    decor.forEach(({ s, d }, i) => {
-      sheds.setMatrixAt(i, this.m.compose(this.p.set(d[0], s.y - 0.2, d[1]), this.q.setFromAxisAngle(UP, d[2]), this.s.set(1, 1, 1)));
-      sheds.setColorAt(i, s.kind === 'town' ? this.c.setRGB(0.86, 0.8, 0.68) : this.c.setRGB(0.5, 0.52, 0.46));
-    });
-    this.group.add(sheds);
+    // Compound, then its markings, each a layer above the terrain (see `paving`): one draw call apiece.
+    const floor = floorGeometry(), marks = marksGeometry(this.spans);
+    if (floor) { const m = new Mesh(floor, paving(1)); m.frustumCulled = false; this.group.add(m); }
+    if (marks) { this.marks = new Mesh(marks, paving(2)); this.marks.frustumCulled = false; this.group.add(this.marks); this.paint(); }
   }
 
-  private apply(id: number): void {
-    const g = GROUND_TARGETS[id], [mesh, i] = this.slot[id], st = this.state[id];
-    const scale = this.shown[g.site] ? 1 : 0;
-    this.m.compose(this.p.set(g.x, g.y - 0.3, g.z), this.q.setFromAxisAngle(UP, g.rot), this.s.set(scale, st === 0 ? 0.25 * scale : scale, scale));
-    mesh.setMatrixAt(i, this.m);
-    if (st === 0) this.c.copy(WRECK);
-    else { const own = this.owner(g); this.c.copy(TINT[own === 0 ? 0 : own === 1 ? 1 : 2]); if (st === 1) this.c.multiplyScalar(0.5); }
-    mesh.setColorAt(i, this.c);
-    this.dirty.add(mesh);
-  }
-
-  private flush(): void {
-    for (const mesh of this.dirty) {
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  /**
+   * Writes one building into a site's vertices: `shape` turned by `rot` about the vertical, squashed to `sy` of
+   * its height, standing at (x, y, z), its colours multiplied by `tint` and by the daylight on each face.
+   */
+  private put(site: number, first: number, shape: BufferGeometry, x: number, y: number, z: number, rot: number, sy: number, tint: Color): void {
+    const { pos, col, mesh } = this.sites[site];
+    const sp = shape.getAttribute('position').array as Float32Array, sc = shape.getAttribute('color').array as Float32Array, c = Math.cos(rot), sn = Math.sin(rot);
+    for (let i = 0, o = first * 3; i < sp.length; i += 9, o += 9) {
+      for (let v = 0; v < 9; v += 3) {
+        const lx = sp[i + v], lz = sp[i + v + 2];
+        pos[o + v] = x + lx * c + lz * sn; pos[o + v + 1] = y + sp[i + v + 1] * sy; pos[o + v + 2] = z - lx * sn + lz * c;
+      }
+      const ux = pos[o + 3] - pos[o], uy = pos[o + 4] - pos[o + 1], uz = pos[o + 5] - pos[o + 2], vx = pos[o + 6] - pos[o], vy = pos[o + 7] - pos[o + 1], vz = pos[o + 8] - pos[o + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, len = Math.hypot(nx, ny, nz) || 1;
+      daylight(nx / len, ny / len, nz / len, lit);
+      for (let v = 0; v < 9; v += 3) { col[o + v] = sc[i + v] * tint.r * lit.r; col[o + v + 1] = sc[i + v + 1] * tint.g * lit.g; col[o + v + 2] = sc[i + v + 2] * tint.b * lit.b; }
     }
-    this.dirty.clear();
+    mesh.geometry.getAttribute('position').needsUpdate = true;
+    mesh.geometry.getAttribute('color').needsUpdate = true;
   }
 
-  private owner(g: GroundTarget): number { return this.sides ? g.side : g.team; }
+  /** HELD_FRIEND, HELD_ENEMY or HELD_OPEN for whoever owns `g`, from the pilot's point of view. */
+  private held(g: { team: number; side: number }): number {
+    const own = this.sides ? g.side : g.team;
+    return own < 0 || this.team < 0 ? HELD_OPEN : own === this.team ? HELD_FRIEND : HELD_ENEMY;
+  }
 
-  /** Switches between Team Deathmatch ownership (home bases only) and Ground War ownership (everything has a side). */
-  setSides(on: boolean): void {
-    if (this.sides === on) return;
-    this.sides = on;
+  /** Colours every site's band and banner for its holder; a site with nothing left standing goes grey. */
+  private paint(): void {
+    if (!this.marks) return;
+    const col = this.marks.geometry.getAttribute('color') as BufferAttribute;
+    for (const s of SITES) {
+      const [from, to] = this.spans[s.id], c = this.standing[s.id] > 0 ? BAND[this.held(s)] : BAND_GONE;
+      // The band lies flat and the banner is lit as if it did: a holder's colour should read the same everywhere.
+      for (let i = from; i < to; i++) col.setXYZ(i, c.r * FLAT_LIGHT.r, c.g * FLAT_LIGHT.g, c.b * FLAT_LIGHT.b);
+    }
+    col.needsUpdate = true;
+  }
+
+  /** Rewrites structure `id` in its current state. */
+  private apply(id: number): void {
+    const g = GROUND_TARGETS[id], st = this.state[id];
+    if (st === 0) this.c.copy(WRECK);
+    else this.c.copy(TINT[this.held(g)]).multiplyScalar(st === 1 ? 0.5 : paleGround() ? 1.22 : 1);
+    this.put(g.site, this.first[id], GEOMETRY[g.type], g.x, g.y - 0.3, g.z, g.rot, st === 0 ? 0.25 : 1, this.c);
+  }
+
+  /**
+   * Who holds what, as this pilot sees it. `sides`: Ground War, where everything has a side (otherwise only the
+   * home bases do). `team`: the pilot's team, or -1 when there are no teams and every site is anyone's target.
+   */
+  setSides(sides: boolean, team = -1): void {
+    if (this.sides === sides && this.team === team) return;
+    this.sides = sides; this.team = team;
     for (const g of GROUND_TARGETS) this.apply(g.id);
-    this.flush();
+    this.paint();
   }
 
   /** Frees everything; the view belongs to one map and is rebuilt for the next. */
@@ -217,9 +309,8 @@ export class TargetsView {
     this.group.traverse((o) => {
       const mesh = o as Mesh;
       if (!mesh.isMesh) return;
-      if (!KEEP.has(mesh.geometry)) mesh.geometry.dispose();
-      if (mesh.material !== planeMaterial) (mesh.material as MeshLambertMaterial).dispose();
-      if (mesh instanceof InstancedMesh) mesh.dispose();
+      mesh.geometry.dispose();
+      if (mesh.material !== siteMaterial) (mesh.material as Material).dispose();
     });
   }
 
@@ -228,27 +319,33 @@ export class TargetsView {
   /** `hp` is the remaining health in percent; 0 shows the wreck. */
   setHp(id: number, hp: number): void {
     const st = hp <= 0 ? 0 : hp < 50 ? 1 : 2;
-    if (this.state[id] === st || !GROUND_TARGETS[id]) return;
+    const g = GROUND_TARGETS[id];
+    if (!g || this.state[id] === st) return;
+    const fell = (this.state[id] > 0 ? 1 : 0) - (st > 0 ? 1 : 0);
     this.state[id] = st;
     this.apply(id);
-    this.flush();
+    if (fell) { const was = this.standing[g.site]; this.standing[g.site] -= fell; if ((was > 0) !== (this.standing[g.site] > 0)) this.paint(); }
   }
 
   set(id: number, alive: boolean): void { this.setHp(id, alive ? 100 : 0); }
 
   reset(): void {
     for (const g of GROUND_TARGETS) if (this.state[g.id] !== 2) { this.state[g.id] = 2; this.apply(g.id); }
-    this.flush();
+    this.standing = SITES.map((s) => s.targets.length);
+    this.paint();
   }
 
-  /** Hides the structures of sites farther than `viewDist` from the camera (call a few times a second). */
+  /**
+   * Hides the sites beyond `viewDist` (call a few times a second). A site that has come into range stays
+   * until it is a good way out again, so one on the edge of the view never flickers in and out.
+   */
   cull(cam: Vector3, viewDist: number): void {
     for (const s of SITES) {
-      const show = Math.hypot(s.x - cam.x, s.z - cam.z) < viewDist + s.r;
-      if (show === this.shown[s.id]) continue;
-      this.shown[s.id] = show;
-      for (const id of s.targets) this.apply(id);
+      const d = Math.hypot(s.x - cam.x, s.z - cam.z) - s.r - viewDist;
+      this.sites[s.id].mesh.visible = this.shown[s.id] = this.shown[s.id] ? d < CULL_SLACK : d < 0;
     }
-    if (this.dirty.size) this.flush();
   }
+
+  /** Sites whose structures are being drawn (for tests). */
+  shownSites(): number { return this.shown.filter(Boolean).length; }
 }

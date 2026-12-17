@@ -25,7 +25,7 @@ import type { Game } from './game.ts';
 import { LocalLink, type Incoming, type Link } from './net.ts';
 import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
 import { profile } from './profile.ts';
-import { CAMERAS, keyName, saveSettings } from './settings.ts';
+import { CAMERAS, activeKeys, keyFlight, keyName, saveSettings } from './settings.ts';
 import { spectateList, spectatePick, spectateStep } from './spectate.ts';
 import { Track } from './track.ts';
 
@@ -86,7 +86,9 @@ export class Session {
   /** Kills in a row this life, as counted by the server. */
   private streak = 0;
   private near: GroundTarget[] = []; private nearT = 0;
-  private siteAlive: number[] = SITES.map((s) => s.targets.length); private nearSite: Site | null = null; private farSites: Site[] = [];
+  private siteAlive: number[] = SITES.map((s) => s.targets.length); private nearSite: Site | null = null;
+  /** Sites marked on the HUD, most important first, and the one being tracked (`objSel` = the pilot's own choice, -1 = the nearest enemy site). */
+  private objs: { s: Site; major: boolean; tracked: boolean; edge: boolean }[] = []; private objSel = -1;
   // Gun aiming: smoothed lead offset to the enemy being aimed at, and the aim-assist state shown on the HUD.
   private lead = new Vector3(); private leadId = -1; private leadHalf = 0; private assistState = 0;
   private impact = new Vector3(); private impactOk = false; private impactT = 0;
@@ -205,13 +207,14 @@ export class Session {
         for (const r of m.p) this.roster.set(r[0], r);
         for (const [id, v] of this.planes) if (!this.roster.has(id)) { this.game.scene.remove(v.model.root); this.planes.delete(id); }
         this.rosterDirty = true;
+        this.showSides();
         break;
       case 'match':
         if (m.phase !== 'playing') this.streak = 0;
         if (m.phase !== 'ended') this.voted = -1;
         this.match = m;
         if (m.map !== undefined && m.map !== MAP.id) this.changeMap(m.map);
-        this.game.targets.setSides(m.mode === 'gw');
+        this.showSides();
         this.rosterDirty = true;
         break;
       case 'ev':
@@ -235,14 +238,20 @@ export class Session {
   private changeMap(map: number): void {
     const g = this.game;
     g.setMap(map);
-    g.targets.setSides(this.match?.mode === 'gw');
+    this.showSides();
     this.targetHp = GROUND_TARGETS.map(() => 100);
     this.siteAlive = SITES.map((s) => s.targets.length);
-    this.near = []; this.nearT = 0; this.nearSite = null; this.farSites = [];
+    this.near = []; this.nearT = 0; this.nearSite = null; this.objs = []; this.objSel = -1;
     this.targetSel = -1; this.supplyNear = -1; this.impactOk = false;
     for (const [, v] of this.missiles) g.scene.remove(v.mesh);
     this.missiles.clear();
     g.hud.center(MAP.name.toUpperCase(), 'New battlefield', 2600);
+  }
+
+  /** Tells the site renderer whose side this pilot is on, so friendly bases are painted blue and enemy ones red. */
+  private showSides(): void {
+    const mode = this.match?.mode;
+    this.game.targets.setSides(mode === 'gw', isTeamMode(mode) ? this.roster.get(this.myId)?.[2] ?? -1 : -1);
   }
 
   /** Who holds a site or one of its structures: a side in Ground War, the home bases in Team Deathmatch. */
@@ -501,6 +510,7 @@ export class Session {
       else this.wantFlare = true;
     }
     if (inp.actHit('target')) this.cycleTarget();
+    if (inp.actHit('objective')) this.cycleObjective();
     if (inp.actHit('level')) { this.leveling = true; this.holdPitch = 0; }
     // Waiting to respawn: step through the aircraft that may be watched. None of this reaches the server.
     if (!this.alive) {
@@ -534,7 +544,7 @@ export class Session {
     if (this.alive) {
       const inv = s.invertY ? -1 : 1;
       const kp = inp.axis('pitchUp', 'pitchDown') * inv, kt = inp.axis('turnRight', 'turnLeft'), kr = inp.axis('rollRight', 'rollLeft');
-      if (s.control === 'keyboard') {
+      if (keyFlight(s.control)) {
         // Keys ease in and out so a tap is a small correction; sensitivity sets how quickly and how far.
         const rate = clamp(DT * 5 * s.sensitivity, 0.05, 1), gain = clamp(0.45 + 0.4 * s.sensitivity, 0.5, 1);
         // Letting go takes effect about three times faster than pressing, so the aircraft stops where the pilot meant.
@@ -657,6 +667,59 @@ export class Session {
   private friendlyTarget(t: GroundTarget): boolean {
     const mine = this.roster.get(this.myId)?.[2] ?? -1;
     return isTeamMode(this.match?.mode) && this.holder(t) >= 0 && this.holder(t) === mine;
+  }
+
+  /** Sites a pilot may attack that still have something standing, nearest first. */
+  private openSites(): Site[] {
+    const d2 = (s: Site): number => (s.x - this.pos.x) ** 2 + (s.z - this.pos.z) ** 2;
+    return SITES.filter((s) => this.siteAlive[s.id] > 0 && !this.friendlySite(s)).sort((a, b) => d2(a) - d2(b));
+  }
+
+  /**
+   * Chooses which sites get a marker, so the sky is not papered with labels: always the tracked site and the
+   * ones that decide a battle (headquarters, airfields, harbours, fleets); then, unless the pilot asked for
+   * key objectives only, the few nearest enemy sites and the nearest friendly ones. Edge-of-screen arrows go
+   * to the tracked site and to the enemy's major sites, three at most.
+   */
+  private pickObjectives(): void {
+    const show = this.game.settings.objMarkers, open = this.openSites();
+    if (this.objSel >= 0 && !open.some((s) => s.id === this.objSel)) this.objSel = -1; // destroyed, or changed hands
+    const tracked = this.objSel >= 0 ? this.objSel : open[0]?.id ?? -1;
+    this.objs = [];
+    if (show === 'off') return;
+    const d2 = (s: Site): number => (s.x - this.pos.x) ** 2 + (s.z - this.pos.z) ** 2;
+    const major = (s: Site): boolean => s.kind === 'hq' || s.kind === 'airbase' || s.kind === 'harbor' || s.kind === 'fleet';
+    const picked = new Set<number>();
+    let arrows = 0;
+    const add = (s: Site, edge: boolean): void => {
+      if (picked.has(s.id)) return;
+      picked.add(s.id);
+      const want = edge && this.siteAlive[s.id] > 0 && arrows < 3;
+      if (want) arrows++;
+      this.objs.push({ s, major: major(s), tracked: s.id === tracked, edge: want });
+    };
+    if (tracked >= 0) add(SITES[tracked], true);
+    for (const s of open) if (major(s)) add(s, true);
+    for (const s of SITES) if (major(s) && this.friendlySite(s)) add(s, false);
+    if (show === 'all') {
+      open.filter((s) => d2(s) < 8000 ** 2).slice(0, 5).forEach((s) => add(s, false));
+      SITES.filter((s) => this.friendlySite(s) && d2(s) < 5000 ** 2).sort((a, b) => d2(a) - d2(b)).slice(0, 2).forEach((s) => add(s, false));
+      // The wreck of the site being flown over is worth a word, so a pilot does not circle looking for targets.
+      if (this.nearSite && this.siteAlive[this.nearSite.id] === 0) add(this.nearSite, false);
+    }
+  }
+
+  /** O: track the next enemy site out from the aircraft; past the farthest, go back to following the nearest. */
+  private cycleObjective(): void {
+    if (!this.alive) return;
+    const open = this.openSites(), hud = this.game.hud;
+    if (!open.length) { hud.center('', 'No enemy sites left standing', 1200); return; }
+    const i = open.findIndex((s) => s.id === (this.objSel >= 0 ? this.objSel : open[0].id)), next = open[i + 1];
+    this.objSel = next ? next.id : -1;
+    const s = next ?? open[0];
+    hud.center('', `${next ? 'Tracking' : 'Tracking the nearest site:'} ${s.name}  ·  ${range(Math.hypot(s.x - this.pos.x, s.z - this.pos.z))}`, 1300);
+    this.game.sfx.lockTick();
+    this.pickObjectives();
   }
 
   /** T: step through the enemy aircraft in view, nearest the nose first. */
@@ -782,6 +845,9 @@ export class Session {
     }
     const floor = Math.max(0, terrainHeight(cam.position.x, cam.position.z)) + 2;
     if (cam.position.y < floor) cam.position.y = floor;
+    // From the cockpit the airframe is within a metre of the eye; every other view can afford a near plane three times farther out.
+    const near = this.alive && s.camera === 1 ? 1 : 3;
+    if (cam.near !== near) { cam.near = near; cam.updateProjectionMatrix(); }
     if (Math.abs(cam.fov - fov) > 0.05) { cam.fov += (fov - cam.fov) * Math.min(1, dt * 4); cam.updateProjectionMatrix(); }
     cam.updateMatrixWorld();
   }
@@ -807,9 +873,8 @@ export class Session {
       }
       list.sort((a, b) => a.d - b.d);
       this.near = list.slice(0, 22).map((e) => e.t);
-      const d2 = (s: Site): number => (s.x - this.pos.x) ** 2 + (s.z - this.pos.z) ** 2;
-      this.farSites = SITES.filter((s) => d2(s) < 5500 ** 2 && (this.siteAlive[s.id] > 0 || s === site)).sort((a, b) => d2(a) - d2(b)).slice(0, 4);
       this.nearSite = site;
+      this.pickObjectives();
     }
     if ((this.impactT -= dt) <= 0) {
       this.impactT = 0.1;
@@ -883,18 +948,23 @@ export class Session {
       }
       const practice = this.match?.mode === 'practice';
 
-      // Ground: distant sites as one marker each, the structures of nearby sites individually.
-      // Only the few nearest are named, so the sky does not fill with labels; the radar shows the rest.
-      for (const s of this.farSites) {
-        const d = Math.hypot(s.x - this.pos.x, s.z - this.pos.z);
-        if (d > 1500 + s.r) hud.siteMarker(vb.set(s.x, s.y + 40, s.z), s.name, this.siteAlive[s.id] / s.targets.length, d, this.friendlySite(s), this.siteNote(s));
+      // Ground: every site that matters has a pointer above it; the structures of nearby sites are marked one by one.
+      // Only a few carry words, so the sky does not fill with labels; the radar shows the rest.
+      for (const o of this.objs) {
+        const st = o.s, d = Math.hypot(st.x - this.pos.x, st.z - this.pos.z), friend = this.friendlySite(st), inside = d < st.r + 500;
+        hud.objective(vb.set(st.x, st.y + (o.major ? 105 : 75), st.z), {
+          name: st.name, dist: d, frac: this.siteAlive[st.id] / st.targets.length, friend, major: o.major, tracked: o.tracked, edge: o.edge,
+          note: o.major || o.tracked ? this.siteNote(st) || SITE_LABEL[st.kind] : '',
+          // Over the site itself its structures carry the markers; far off, a name is enough unless the site matters.
+          brief: inside || (!o.major && !o.tracked && d > 4500),
+        });
       }
       let labels = 0;
       for (const t of this.near) {
         const d = vb.set(t.x, t.y + 6, t.z).distanceTo(this.pos), friend = this.friendlyTarget(t);
         const named = !friend && labels < 4 && d < 1300 && fwd.angleTo(vc.subVectors(vb, this.pos)) < 0.5;
         if (named) labels++;
-        hud.groundMarker(vb, named ? `${TARGET_KINDS[t.type].name} ${range(d)}` : '', this.targetHp[t.id] / 100, friend);
+        hud.groundMarker(vb, named ? TARGET_KINDS[t.type].name : '', d, this.targetHp[t.id] / 100, friend);
       }
       if (this.impactOk) hud.impact(this.impact);
       // The nearest field that will take this aircraft, once there is something to fix or reload.
@@ -961,7 +1031,7 @@ export class Session {
 
   /** The resupply panel: what the ground crew is doing, or why it is not. */
   private supplyStatus(): { line: string; frac: number; on: boolean } {
-    const o = this.own, def = this.def, k = this.game.settings.keys;
+    const o = this.own, def = this.def, k = activeKeys(this.game.settings);
     if (!o || !this.alive || !o.supply) return { line: '', frac: -1, on: false };
     const parts = [o.hp / def.hp, o.reload > 0 ? 1 - o.reload : o.ammo / def.gun.ammo, def.missiles ? o.missiles / def.missiles : 1, def.bombs ? o.bombs / def.bombs : 1, o.flares / flaresOf(def)];
     const frac = parts.reduce((a, b) => a + Math.min(1, b), 0) / parts.length;
@@ -1008,9 +1078,9 @@ export class Session {
 
   /** Key reminder for the first part of a sortie, written from the player's own bindings. */
   private helpLine(): string {
-    const s = this.game.settings, k = s.keys, n = keyName;
+    const s = this.game.settings, k = activeKeys(s), n = keyName;
     if (performance.now() > this.helpUntil || this.training) return '';
-    const fly = s.control === 'keyboard'
+    const fly = keyFlight(s.control)
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
       : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
     return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.flare)} flare${this.def.boost ? ` · ${n(k.boost)} afterburner` : ''} · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
@@ -1073,10 +1143,10 @@ export class Session {
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note, gw: m?.gw ? { s: m.gw.s, open: m.gw.open, mine: me?.[2] ?? -1 } : null,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
-      flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(g.settings.keys.flare),
-      boost: def.boost ? this.own?.boost ?? 0 : -1, boostCd: this.own?.boostCd ?? 0, boostKey: keyName(g.settings.keys.boost),
+      flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(activeKeys(g.settings).flare),
+      boost: def.boost ? this.own?.boost ?? 0 : -1, boostCd: this.own?.boostCd ?? 0, boostKey: keyName(activeKeys(g.settings).boost),
       supplyLine: supply.line, supplyFrac: supply.frac, supplyOn: supply.on,
-      spec, specKeys: spec ? `${g.settings.control === 'keyboard' ? `${keyName(g.settings.keys.turnLeft)} / ${keyName(g.settings.keys.turnRight)}` : 'Click / right-click, or ← / →'}: next or previous pilot${m?.mode === 'tdm' ? '  ·  your team only' : ''}` : '',
+      spec, specKeys: spec ? `${keyFlight(g.settings.control) ? `${keyName(activeKeys(g.settings).turnLeft)} / ${keyName(activeKeys(g.settings).turnRight)}` : 'Click / right-click, or ← / →'}: next or previous pilot${m?.mode === 'tdm' ? '  ·  your team only' : ''}` : '',
       target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,
     }, dt);
     g.hud.setHint(g.input.enabled && g.input.wantLock && !g.input.locked ? 'Click to take control of your aircraft' : '');

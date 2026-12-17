@@ -13,7 +13,7 @@ import { SocialPanel } from './social.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
 import { LIVERY } from '../render/models.ts';
-import { ACTIONS, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type Quality, type Settings } from '../settings.ts';
+import { ACTIONS, activeKeys, defaultArrowKeys, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type ObjectiveMarkers, type Quality, type Settings } from '../settings.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -128,8 +128,9 @@ export class Menu {
     seg('create-vis', this.createVis, (v) => { this.createVis = v; mapNote(); });
     seg('create-bots', this.createBots, (v) => { this.createBots = v; });
     seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
+    seg('set-objectives', this.s.objMarkers, (v) => { this.s.objMarkers = v as ObjectiveMarkers; save(); });
     // Steering is offered twice (main menu and settings); both controls show the same choice.
-    const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); };
+    const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); this.stopCapture(); this.buildBinds(); };
     const setSteer = seg('steer', this.s.control, steer), setControl = seg('set-control', this.s.control, steer);
     const range = (id: string, key: 'sensitivity' | 'fov' | 'volume' | 'sfxVol' | 'engineVol', fmt: (v: number) => string): void => {
       const input = $<HTMLInputElement>(id), out = $(`${id}-v`);
@@ -175,7 +176,7 @@ export class Menu {
       this.settle(true);
     });
     $('modal-cancel').addEventListener('click', () => { $('modal').hidden = true; this.settle(false); });
-    $('binds-reset').addEventListener('click', () => { Object.assign(this.s.keys, defaultKeys()); saveSettings(this.s); this.buildBinds(); });
+    $('binds-reset').addEventListener('click', () => { Object.assign(activeKeys(this.s), this.s.control === 'arrows' ? defaultArrowKeys() : defaultKeys()); saveSettings(this.s); this.buildBinds(); });
     $('lessons-reset').addEventListener('click', () => { resetLessons(); this.buildLessons(); });
     onProfile(() => this.showProfile(true));
     this.accounts = new AccountPanels({
@@ -863,15 +864,17 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
 
   // ---- key bindings -----------------------------------------------------------------------
 
+  /** The keys of the flight controls in use: WASD flight and arrow-key flight each keep their own set. */
   private buildBinds(): void {
-    const box = $('binds');
+    const box = $('binds'), arrows = this.s.control === 'arrows', keys = activeKeys(this.s);
+    $('binds-scheme').textContent = arrows ? 'Showing the keys for Arrow keys flight (the arrows fly, W and S are the throttle). WASD flight keeps its own keys.' : 'Showing the keys for WASD flight and the trackpad and mouse modes. Arrow keys flight keeps its own keys.';
     box.replaceChildren();
     for (const [id, label] of ACTIONS) {
       const row = box.appendChild(document.createElement('label'));
       row.textContent = label;
       const b = row.appendChild(document.createElement('button'));
       b.className = 'small';
-      b.textContent = keyName(this.s.keys[id]);
+      b.textContent = keyName(keys[id]);
       b.addEventListener('click', () => this.rebind(id, b));
     }
   }
@@ -893,7 +896,7 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
       e.preventDefault();
       e.stopPropagation();
       if (e.code !== 'Escape' && e.code) {
-        const keys = this.s.keys, old = keys[id];
+        const keys = activeKeys(this.s), old = keys[id];
         for (const [other] of ACTIONS) if (other !== id && keys[other] === e.code) keys[other] = old;
         keys[id] = e.code;
         saveSettings(this.s);

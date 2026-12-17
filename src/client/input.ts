@@ -29,6 +29,7 @@ export class Input {
     this.binds = binds;
     addEventListener('keydown', (e) => {
       if (!this.enabled || e.ctrlKey || e.metaKey) return;
+      // Keys the game uses must not also act on the page: arrows and Space scroll it, Tab moves the focus.
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow') || this.bound(e.code)) e.preventDefault();
       if (!e.repeat) this.keyHits.add(e.code);
       this.keys.add(e.code);
@@ -76,6 +77,13 @@ export class Input {
 
   unlock(): void {
     if (document.pointerLockElement === this.el) document.exitPointerLock();
+  }
+
+  /** Switches to another set of keys (the flight controls were changed). Anything held is let go, so no key is left stuck down. */
+  setBinds(binds: KeyMap): void {
+    if (binds === this.binds) return;
+    this.binds = binds;
+    this.keys.clear(); this.keyHits.clear();
   }
 
   /** Forgets everything held down (used when a menu takes over). */
