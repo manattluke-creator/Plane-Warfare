@@ -4,6 +4,15 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Batch 3: Major Warfare Expansion (protocol v8)
+- **Aircraft:** 15 aircraft in five classes (fighter, interceptor, bomber, attack, multirole), each class with a trait enforced by the server: faster missile lock, afterburner (V), bigger blast and flak armour, anti-ground guns, faster resupply. Ten new low-poly models with ten paint schemes each. The first five stay free; the others cost 700 to 3,000 coins and a rank. Ownership is stored in the profile (`o`), upgrades, skins, flares and resupply work for all of them, and the Hangar has class filters, a comparison with the aircraft being flown, per-aircraft records and a test flight for locked aircraft.
+- **Maps:** Desert Frontier, Frozen Highlands and Pacific Archipelago beside the original Archipelago (byte-for-byte unchanged, checked by a fingerprint test). One map is "current" per simulation step (`useMap`); the server keeps the maps it has used, a browser keeps one. New site kinds (headquarters, supply, radar, defence, harbour, fleet with ships and boats), mirrored layouts, team spawns, side-owned airfields, map-specific terrain, scenery, sky and minimap colours.
+- **Ground War** (`gw`): 15 minutes, two sides, nothing rebuilt, strength bars, points for targets, sites and kills, headquarters shielded until its side is at 65% strength and decisive when destroyed, strength then score on time. AI roles: strike, defend, hunt, with resupply. In Quick Play, the server browser and private rooms. Team Deathmatch and Free-for-All are unchanged.
+- **Map selection:** private rooms choose a map; the browser shows each room's map; public rooms rotate after every match with a vote on the results screen (never the same map twice running); Practice Mode has its own map setting. The map always comes from the server (`welcome.map`, `match.map`).
+- **Squadrons, friends, parties:** new tables `squadrons`, `squad_members` (account is the primary key: one squadron per pilot), `squad_asks`, `friends`, `blocks`, `social_prefs` (schema step 2, additive). Roles owner/officer/member, 12 members, open or invite-only recruitment, squadron page and three squadron leaderboards counted from what members earned while in the squadron. Friend search, requests, presence, joining a friend's match, blocking and four privacy settings. Parties of up to six live in server memory, follow their leader into a room and are kept on one side while the teams stay within two of each other. Squadron tags travel in the roster (optional 13th field). Guests are unaffected. No chat of any kind.
+- **Progression:** Ground War victories (`gw`) and objectives (`obj`) on profiles and on two new leaderboards (all time, week, day); per-aircraft records (`pa`); six new mission kinds (Ground War and aircraft class) in the pools from UTC day 20807 (20 December 2026), all doable in free aircraft; earlier days' missions are unchanged.
+- **Deploys:** the workflow now deploys the server first and waits for its protocol version before publishing the pages (once `RENDER_DEPLOY_HOOK` is set); a page older than the server updates itself, a page newer than the server waits and retries.
+
 ### Ground Assault & Combat Accessibility Update (protocol v3)
 - **Connection indicator.** The menu status line now follows the real lobby WebSocket: connecting, waking server (with a seconds counter and HTTP wake pings for up to 110 s), online (with pilot count), connection lost / reconnecting, unreachable (auto-retry every 15 s, click to retry), device offline, game outdated (click to reload) and server updating. Cause of the old false "unreachable": a single HTTP probe that failed while Render was waking and was never corrected by the working WebSocket; the heartbeat also dropped healthy links in background tabs.
 - **Aim assist.** Green lead box on the enemy nearest the crosshair (or the selected one). Rounds fired with the crosshair inside it are guided by the server; ammunition, rate of fire, range, line of sight and damage stay server-side. Toggle in Settings, on by default.
@@ -44,7 +53,29 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - Combat & Progression Update: keyboard flight, homing missiles, bombs, coins, nine upgrade categories, signed anonymous saves, optional Upstash backup.
 - Core game: 3 aircraft, Team Deathmatch and Free-for-All, Quick Play, server browser, private rooms, invite links, Practice Mode (offline).
 
-## Test results (after all of Batch 2, 2026-12-16)
+## Test results (after Batch 3, 2026-12-16)
+- `npm test`: **150 tests, 150 pass**. The 117 earlier tests are all still there; two of them had the size of their deliberately oversized input raised (a 5,000-character message became 20,000, a 20,000-byte request became 40,000) because the limits themselves were raised for the larger saves. 33 new:
+  - Aircraft 6 and unlocks over the network 1: roster, class traits, no aircraft better than another on every count, afterburner, ownership, rank and coin checks, old saves.
+  - Maps 7: original map fingerprint; sites, targets, balance, mirrored layouts, ships afloat, level runways and clear spawns on every map; one map held by a browser; rooms on different maps interleaved; rotation and voting; AI on every map in every mode with no crashes; side-owned airfields.
+  - Ground War 5 and over the network 1: scoring, no rebuilding, headquarters shield and win, timed results, payouts, AI roles, damage and resupply, map choice in private and public rooms.
+  - Squadrons, friends, parties 10 and over the network 1: every permission and limit listed above, the twelve-member cap under a race, totals and leaderboards, account deletion, party rules and team placement, tags, presence, joining friends, privacy, guests refused. The ten were also run once against real PostgreSQL on a temporary Neon branch: 10 of 10.
+  - Missions and rewards 2: the days already promised are unchanged (compared with the deployed code), new kinds, Ground War and per-aircraft figures written once and read back.
+- **Database migration on a copy of production** (temporary Neon branch, deleted afterwards): every existing account row identical before and after, schema versions 1 → 1, 2, six new tables. Production itself was only ever touched by the server's own start-up migration.
+- **Headless browsers, local server:** all four maps flown in Practice Mode with screenshots (terrain, sites, ships, minimap); Ground War through Quick Play with strength bars, scoreboard, vote panel and the move to the voted map; map picker and mode notes in Create Private Server. Two separate browsers: accounts, friend request and acceptance, squadron created and joined by invitation, party invitation prompt, and the wingman following the leader's Quick Play into the same room, on the same team, both showing the squadron tag. No console errors.
+- **Performance, full Ground War room (12 aircraft: 11 scripted network pilots and one browser), Low quality, 1366×768, headless Chrome with 4× CPU throttling requested:**
+
+  | Map | FPS avg / min | Draw calls avg / max | Script + render per frame | Triangles |
+  | --- | --- | --- | --- | --- |
+  | Archipelago | 60 / 60 | 56 / 96 | 3.0 ms | 34k |
+  | Desert Frontier | 60 / 60 | 51 / 63 | 2.9 ms | 39k |
+  | Frozen Highlands | 60 / 60 | 48 / 63 | 2.8 ms | 50k |
+  | Pacific Archipelago | 60 / 60 | 52 / 66 | 2.8 ms | 38k |
+
+  On High the same views draw 115k to 190k triangles in 49 to 74 calls at 60 FPS.
+- **Server, four rooms at once (48 scripted pilots: Free-for-All, Team Deathmatch and two Ground Wars on different maps), no database:** 6.5% of one core, 108 MB (93 MB idle), 7.4 to 7.8 KB/s sent to each client. One simulated room step costs 0.01 to 0.02 ms on any map.
+- Build: 232 KB gzipped JavaScript, 6 KB CSS, 0.9 MB in total uncompressed (limit 10 MB).
+
+## Earlier test results (after all of Batch 2, 2026-12-16)
 - `npm test`: **117 tests, 117 pass** (the 90 earlier tests unchanged, 27 new): flares 6, resupply and landing 7, multi-target bonuses 5, Flight School 3 (a scripted pilot completes all eight lessons with keyboard and with pointer steering, earning nothing), spectating 3, team balance 1, registered-name lookup 1, callsigns over the network 1.
 - Two headless browsers against a real local server (embedded PostgreSQL), 1366×650, no console errors:
   - Private team room with AI: 3 v 3, both people on opposite sides; ranks in the roster.
@@ -92,10 +123,14 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 - Address-based limits assume Render passes the caller's address in `X-Forwarded-For`; per-account limits do not depend on it.
 
 ## Remaining
-- Nothing from Batch 2. Optional: add the `RENDER_DEPLOY_HOOK` secret (below).
+- **Owner step (two minutes, free):** add the `RENDER_DEPLOY_HOOK` repository secret or reconnect the repository to Render (README, "Automatic server deploys"). Until then the server is deployed by hand after each push.
+- Not done in Batch 3: a physical-Chromebook benchmark (figures are from headless Chrome on a Mac), and people are still never moved between teams in the middle of a match.
 
 ## Notes for whoever continues
 - **Why Render does not deploy on push:** the service has auto-deploy switched on (trigger: commit, branch `main`), but Render has never been told about a push. Every deploy in its history was started by the API, by hand or by a settings change; the workspace has no Blueprint; and the service was made from the repository's public address rather than through Render's GitHub App, which is what delivers push notifications. Two ways to fix it, both free and both needing the owner in the Render dashboard: (a) Settings, Build & Deploy, reconnect the repository through "Connect GitHub" so the Render app is installed on it; or (b) copy the service's **Deploy Hook** address into a GitHub repository secret named `RENDER_DEPLOY_HOOK`. The Pages workflow already calls that hook after each successful build and does nothing while the secret is missing.
-- Until then deploy with `render deploys create <service id> --commit <sha> --confirm`, then check `/health` reports the expected protocol version (7). The client and server must be deployed together when the protocol number changes.
+- Until then deploy with `render deploys create <service id> --commit <full sha> --confirm`, then check `/health` reports the expected protocol version (8). The client and server must be deployed together when the protocol number changes.
 - `PROFILE_SECRET` on Render must never be changed: it signs every player's save.
 - Browser test scripts live in the untracked `.scratch/` folder. Run at most two headless browsers and stop them afterwards.
+- **Batch 3 layout:** maps live in `src/shared/map.ts` (`SPECS`, `buildMap`, `useMap`); every `GameRoom` entry point calls `useMap(this.map)` first, and anything that reads `SITES`/`GROUND_TARGETS` outside a room must do the same. Ground War rules are in `src/shared/room.ts` (search `gw`), AI roles in `src/shared/bots.ts`. Squadrons and friends are `server/social.ts`, parties `server/party.ts`, the API routes and presence are in `server/index.ts` (`socialApi`, `socialState`), the menu panel is `src/client/ui/social.ts`. Rewards are written by `credit()` in `server/profile.ts`.
+- **Database tests:** `tests/social.test.ts` and `tests/accounts.test.ts` use an embedded PostgreSQL by default. To run them against real PostgreSQL, create a temporary Neon branch and pass its address as `TEST_DATABASE_URL`; never the production branch (`accounts.test.ts` empties the accounts table). Delete the branch afterwards.
+- New mission kinds must always start on a future UTC day (`POOLS_V3_DAY` shows how), so the missions already on players' screens never change.

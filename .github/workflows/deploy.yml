@@ -30,8 +30,39 @@ jobs:
         with:
           path: dist
 
-  deploy:
+  # The multiplayer server goes first. Render's own "deploy on push" has never fired for this service
+  # (the repository is not linked to it through Render's GitHub App), so this asks for the deploy and
+  # then waits until the server reports the protocol version of this commit. Only then are the pages
+  # published, so players are never handed a game their server cannot talk to yet.
+  # It does nothing until the owner adds the service's Deploy Hook address as the repository secret
+  # RENDER_DEPLOY_HOOK (see README, "Automatic server deploys"); until then the pages are published
+  # straight away and the server is deployed by hand.
+  server:
     needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy the server and wait for it
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          HEALTH: https://plane-warfare-server.onrender.com/health
+        run: |
+          if [ -z "$HOOK" ]; then echo "RENDER_DEPLOY_HOOK is not set: deploy the server by hand (see README)."; exit 0; fi
+          want=$(sed -n 's/^export const PROTOCOL_VERSION = \([0-9]*\);.*/\1/p' src/shared/protocol.ts)
+          curl -fsS -X POST "${HOOK}&ref=${GITHUB_SHA}" -o /dev/null
+          echo "Render deploy requested; waiting for protocol version ${want}."
+          # Give Render time to start the new build, then wait for the server to answer with this version.
+          sleep 45
+          for i in $(seq 1 60); do
+            have=$(curl -fsS --max-time 20 "$HEALTH" | sed -n 's/.*"v":\([0-9]*\).*/\1/p' || true)
+            if [ "$have" = "$want" ]; then echo "Server is answering with version ${have}."; exit 0; fi
+            sleep 15
+          done
+          echo "The server did not reach version ${want} in time; the pages are not published, so players keep the working version."
+          exit 1
+
+  deploy:
+    needs: [build, server]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -39,19 +70,3 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-
-  # Render's own "deploy on push" has never fired for this service: the repository is not linked to
-  # it through Render's GitHub App, so Render is never told about a push. This asks for the deploy
-  # instead. It does nothing until the owner adds the service's Deploy Hook address as the
-  # repository secret RENDER_DEPLOY_HOOK (see README, "Automatic server deploys").
-  server:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Ask Render to deploy this commit
-        env:
-          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
-        run: |
-          if [ -z "$HOOK" ]; then echo "RENDER_DEPLOY_HOOK is not set: deploy the server by hand (see README)."; exit 0; fi
-          curl -fsS -X POST "${HOOK}&ref=${GITHUB_SHA}" -o /dev/null
-          echo "Render deploy requested."

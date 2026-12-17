@@ -4,8 +4,10 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 
 **Play:** https://manattluke-creator.github.io/Plane-Warfare/
 
-- Five low-poly fighters with different speed, agility, armour and weapons
-- Online Team Deathmatch and Free-for-All for up to 12 players per room: Quick Play, a server browser, and private rooms with a 5-letter code or invite link
+- Fifteen low-poly aircraft in five classes (fighters, interceptors, bombers, attack aircraft and multirole fighters), each class with its own ability; five are free, the rest unlock with coins and rank
+- Online Team Deathmatch, Free-for-All and **Ground War** for up to 12 pilots per room: Quick Play, a server browser, and private rooms with a 5-letter code or invite link
+- Four battle maps: the original Archipelago, Desert Frontier, Frozen Highlands and Pacific Archipelago. Private rooms pick one; public rooms rotate and vote
+- Optional squadrons, friends and parties of up to six for registered pilots (no text or voice chat)
 - Practice Mode against clearly labelled training drones, which works without the multiplayer server
 - Keyboard-only flying by default (no mouse or trackpad needed), with rebindable keys; mouse flight is optional
 - Machine guns, homing missiles you can out-turn or decoy with flares, bombs, and destructible ground targets defended by anti-aircraft guns
@@ -57,7 +59,49 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 ## Ground assault
 
-The map has 18 military sites with 228 separate targets: 2 airbases, 4 camps, 3 towns, 3 industrial complexes and 6 outposts. Each structure has its own health and coin reward and shows damaged and destroyed states. One bomb damages everything inside its blast. Destroying every target of an enemy site pays a bonus (larger for bigger and better defended sites) shared between the pilots who did the damage. Sites are rebuilt after a few minutes. Your own team's sites pay nothing. Destroying several targets in one bombing run pays extra: Double Destruction (2 targets, +15 coins), Triple Destruction (3, +30) and Mass Destruction (5, +60).
+The original map has 18 military sites with 228 separate targets (the newer maps have 20 to 22 sites and about 265 targets each): 2 airbases, 4 camps, 3 towns, 3 industrial complexes and 6 outposts. Each structure has its own health and coin reward and shows damaged and destroyed states. One bomb damages everything inside its blast. Destroying every target of an enemy site pays a bonus (larger for bigger and better defended sites) shared between the pilots who did the damage. Sites are rebuilt after a few minutes. Your own team's sites pay nothing. Destroying several targets in one bombing run pays extra: Double Destruction (2 targets, +15 coins), Triple Destruction (3, +30) and Mass Destruction (5, +60).
+
+## Aircraft classes
+
+| Class | Ability | Free aircraft |
+| --- | --- | --- |
+| Fighter | Missiles lock on faster | Nightshade, Stormcrow |
+| Interceptor | Afterburner (V): a burst of speed on a cooldown | Razorwing |
+| Bomber | Bigger bomb blast, more bombs and flares, tougher against flak | none (cheapest: Anvil) |
+| Attack | Guns do extra damage to ground targets, tougher against flak | Ironhide |
+| Multirole | Repairs and re-arms faster at airfields | Skylance |
+
+The ten newer aircraft cost 700 to 3,000 coins and need a rank, but dearer does not mean better: every aircraft trades speed, agility, armour and weapons, and the automated tests check that none beats another on every count. The Hangar filters by class, compares any aircraft with the one you fly, shows your record in each, and lets you test-fly a locked aircraft on the practice range. Everything a pilot already owned stays owned.
+
+## Ground War
+
+Two teams of up to six (AI pilots fill empty seats) fight a 15-minute war over each other's bases. Each side holds a headquarters, airfields, camps, supply complexes, radar stations and defensive positions.
+
+- Nothing that is destroyed is rebuilt until the match is over. The bars at the top show how much of each side's forces still stand.
+- Points come from targets (more for the valuable ones), from finishing off a whole site (5 to 30 by its importance) and from shooting down aircraft (3 each).
+- A headquarters cannot be damaged until its side is down to 65% strength. Destroying it wins the match at once; if time runs out, the side with more of its forces left wins, then the side with more points.
+- Only your own side's airfields repair and re-arm you. AI strike aircraft bomb the most valuable site still standing, fighters cover their bases or hunt, and all of them go home to re-arm.
+- A finished Ground War pays 70 coins and a win 100 more (other modes: 40 and 60 for matches about half as long).
+
+## Maps
+
+All four maps are the same size and use the same physics. Each has 18 to 22 destructible sites split evenly between the two sides (mirrored on the three newer maps), its own terrain, colours and scenery, and an accurate minimap. A browser only ever holds the map being played.
+
+- **Archipelago**: the original islands, unchanged.
+- **Desert Frontier**: dunes, a central plateau cut by a canyon, buttes and no water.
+- **Frozen Highlands**: a snowbound mountain range with two passes and frozen lakes.
+- **Pacific Archipelago**: tropical islands, harbours and warships at sea.
+
+A private room stays on the map its host picks. Public rooms move to another map after every match: on the results screen everyone can vote (click, or keys 1 to 3) for one of the other three maps; with no votes or a tie the next map in turn is used, and the same map is never played twice running. Practice Mode has its own map choice on the main menu.
+
+## Squadrons, friends and parties (optional, registered pilots)
+
+Open **Friends** on the main menu after logging in. Guests keep playing every mode, map and aircraft exactly as before.
+
+- **Friends**: search by username, send, accept or decline requests, and see who is online or in a match. *Join match* takes you into a friend's match when they allow it.
+- **Parties**: invite friends or squadron mates who are online, up to six. When the leader presses Quick Play, creates a room or joins one, the others follow from the menu, and the party is kept on one team unless that would leave the teams more than two apart.
+- **Squadrons**: up to 12 pilots under a unique name and a 2 to 4 character tag, shown as `[TAG] Name` in matches. The owner promotes officers and can hand the squadron over; officers invite pilots, approve requests and remove members; anyone may leave. Recruitment is open or by invitation. The squadron page lists its pilots and what they earned while flying for it (XP, victories, Ground War victories, eliminations, ground targets), and the squadron leaderboards rank on the same figures, so recruiting a veteran does not import their past.
+- **Privacy**: switch off friend requests, party invitations, your online status or friends joining your matches, and block any pilot. There is no text or voice chat.
 
 ## Coins, upgrades and saved progress
 
@@ -78,7 +122,7 @@ Accounts are on whenever the server has a database (see hosting, below); the liv
 - **Moving guest progress in:** creating an account on a browser that has guest progress moves all of it (coins, upgrades, paint, missions, records, XP) into the new account. A guest's progress can be moved exactly once, and an account can take in guest progress exactly once; an account made on a new computer can take in the guest progress of one other browser later, from the Account panel. If anything fails, the guest save is left exactly as it was.
 - **Other computers:** log in and the same pilot is there. Changing the password signs every other computer out.
 - **Forgotten password:** each account gets a recovery code when it is created (shown once). The code sets a new password, signs every computer out and is replaced by a new code. Without the code a password cannot be reset, because the game knows nothing else about the player.
-- **Leaderboards:** XP and rank, eliminations, PvP eliminations (real pilots only), ground targets, wins, kill/death ratio (after 10 matches), best kill streak and coins earned; each for all time, this week (Monday to Sunday, UTC) and today. The top 100 are listed 25 to a page with the top three highlighted; a signed-in pilot always sees their own place. Clicking a pilot shows their public profile. Only registered pilots are listed, and only online matches count.
+- **Leaderboards:** XP and rank, eliminations, PvP eliminations (real pilots only), ground targets, wins, kill/death ratio (after 10 matches), best kill streak, coins earned, Ground War victories and Ground War objectives; each for all time, this week (Monday to Sunday, UTC) and today. The top 100 are listed 25 to a page with the top three highlighted; a signed-in pilot always sees their own place. Clicking a pilot shows their public profile. Only registered pilots are listed, and only online matches count.
 - **Safety:** passwords are stored only as salted scrypt hashes; session tokens and recovery codes only as SHA-256 digests. Wrong passwords are limited per account (8 in 15 minutes), recovery codes per account (5 an hour), and requests per network address. The database is reached only by the server, over verified TLS.
 
 ## How it works
@@ -130,12 +174,14 @@ Things to know about the Free plan:
 
 ### Automatic server deploys
 
-GitHub Pages updates on every push, but this Render service has never redeployed by itself, because the repository is not connected to it through Render's GitHub App. Either of these fixes it, free of charge:
+GitHub Pages updates on every push, but this Render service has never redeployed by itself, because the repository is not connected to it through Render's GitHub App. Either of these fixes it, free of charge (both need the owner's own Render and GitHub logins):
 
-- In the Render dashboard open the service, **Settings → Build & Deploy**, and reconnect the repository with **Connect GitHub** (this installs the Render app on the repository); or
-- In the same Settings page copy the **Deploy Hook** address, then in GitHub open the repository's **Settings → Secrets and variables → Actions → New repository secret**, name it `RENDER_DEPLOY_HOOK` and paste the address. The existing workflow then asks Render to deploy each commit after the site has built. Treat the address like a password.
+- **Deploy hook (recommended).** In the Render dashboard open the `plane-warfare-server` service, **Settings → Deploy Hook**, and copy the address. In GitHub open the repository's **Settings → Secrets and variables → Actions → New repository secret**, name it `RENDER_DEPLOY_HOOK` and paste the address. Treat the address like a password. From then on every push deploys the server first, waits until it answers with the new protocol version, and only then publishes the pages; if the server fails to come up the pages are left as they were, so players keep a working game.
+- **Or reconnect the repository.** In the same service open **Settings → Build & Deploy → Repository** and connect it through **Connect GitHub** (this installs Render's GitHub App on the repository). Render then deploys every push by itself.
 
-Without either, deploy by hand: **Manual Deploy → Deploy latest commit** in the dashboard, or `render deploys create <service id> --commit <sha> --confirm` with the Render CLI. When an update changes the protocol number the server must be deployed too, or the game shows "server updating".
+Without either, deploy by hand after pushing: **Manual Deploy → Deploy latest commit** in the dashboard, or `render deploys create <service id> --commit <full 40-character sha> --confirm` with the Render CLI.
+
+**When the two are briefly out of step** nobody has to do anything. A page that is newer than the server says "The game server is being updated" and keeps retrying every ten seconds. A page that is older than the server fetches the new version by itself (never in the middle of a match or a practice flight). Practice Mode and Flight School work throughout.
 
 ### Switching on accounts and leaderboards: a free Neon database
 
@@ -144,7 +190,7 @@ Accounts need a permanent PostgreSQL database. [Neon](https://neon.com)'s Free p
 1. The Neon project exists and this repository is linked to it (`neon init`; the link is in `.neon`, the connection details in `.env.local`, both ignored by Git). To start over elsewhere: sign up at https://console.neon.tech on the Free plan and create a project.
 2. On the project dashboard (https://console.neon.tech/app/projects/ancient-wildflower-71958731) press **Connect** and copy the **connection string**. It starts with `postgresql://` and contains the database password, so treat it like one. The same value is `DATABASE_URL` in `.env.local`.
 3. In the Render dashboard open `plane-warfare-server` → **Environment**, add a variable named `DATABASE_URL` with that string as its value, and save. Render restarts the server.
-4. `https://plane-warfare-server.onrender.com/health` then shows `"accounts":true`, and the game's main menu shows **Leaderboards** and **Account**.
+4. `https://plane-warfare-server.onrender.com/health` then shows `"accounts":true`, and the game's main menu shows **Leaders**, **Friends** and **Account**. The server creates its own tables the first time it starts, and adds new ones on later updates without touching existing rows.
 
 The server creates its own tables the first time it connects. Do not put the connection string in this repository or anywhere in the game's web page; it belongs only in Render's environment. Leave `PROFILE_SECRET` alone: guests' saves, and moving them into accounts, depend on it.
 

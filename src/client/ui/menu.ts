@@ -84,6 +84,7 @@ export class Menu {
   private missions: MissionsView | null = null; private missionsAt = 0; private asked = false;
   private pilots = -1;
   private retryTimer = 0;
+  private updateTimer = 0;
   private cancelled = false;
   private accounts: AccountPanels;
   private social: SocialPanel;
@@ -209,7 +210,7 @@ export class Menu {
     this.buildBinds();
     this.showProfile();
     this.qualityNote();
-    $('server-status').addEventListener('click', () => { if (this.conn === 'outdated') location.reload(); else if (this.conn !== 'online') this.stayOnline(); });
+    $('server-status').addEventListener('click', () => { if (this.conn === 'outdated') { const u = new URL(location.href); u.searchParams.set('u', String(Math.floor(Date.now() / 1000))); location.replace(u.toString()); } else if (this.conn !== 'online') this.stayOnline(); });
     addEventListener('online', () => this.stayOnline());
     addEventListener('offline', () => { if (!this.link?.open) this.setConn('offline'); });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.stayOnline(); });
@@ -387,13 +388,36 @@ export class Menu {
       disconnected: ['wait', 'Connection lost. Reconnecting…'],
       unreachable: ['bad', 'Multiplayer server unreachable. Retrying automatically (click to retry now). Practice Mode works offline.'],
       offline: ['bad', 'This device is offline. Practice Mode still works.'],
-      outdated: ['bad', 'A newer version of the game is available. Click here to reload.'],
+      outdated: ['wait', 'A new version of the game is out. Updating automatically… (click to reload now)'],
       updating: ['wait', 'The game server is being updated. Retrying shortly…'],
     };
     const line = $('server-status');
     line.className = `status-line ${text[state][0]}${state === 'unreachable' || state === 'outdated' ? ' act' : ''}`;
     line.textContent = text[state][1];
     line.dataset.state = state;
+    if (state === 'outdated') this.autoUpdate();
+    else if (state === 'online') { try { sessionStorage.removeItem('pw.updates'); sessionStorage.removeItem('pw.updateAt'); } catch { /* nothing was stored */ } }
+  }
+
+  /**
+   * The server is newer than this page (the game was updated while it was open, or the browser kept
+   * an old copy). The page fetches the new version by itself: never out of a match or a practice
+   * flight, and only a few times, in case the new pages are still being published.
+   */
+  private autoUpdate(): void {
+    if (this.game.session || this.updateTimer) return;
+    let last = 0, n = 0;
+    try { last = Number(sessionStorage.getItem('pw.updateAt')) || 0; n = Number(sessionStorage.getItem('pw.updates')) || 0; } catch { /* no storage: one try per visit */ }
+    if (n >= 6) { $('server-status').textContent = 'A newer version of the game is available. Click here to reload.'; return; }
+    this.updateTimer = window.setTimeout(() => {
+      this.updateTimer = 0;
+      if (this.game.session || this.conn !== 'outdated') return;
+      try { sessionStorage.setItem('pw.updateAt', String(Date.now())); sessionStorage.setItem('pw.updates', String(n + 1)); } catch { /* as above */ }
+      // A changed address makes the browser and the host fetch the page afresh instead of reusing a stored copy.
+      const url = new URL(location.href);
+      url.searchParams.set('u', String(Math.floor(Date.now() / 1000)));
+      location.replace(url.toString());
+    }, n === 0 ? 1500 : Math.max(1500, 40_000 - (Date.now() - last)));
   }
 
   /** Makes sure the lobby connection is up (or being retried) and the status line says so. */
@@ -405,6 +429,7 @@ export class Menu {
       void this.countPilots();
       return;
     }
+    if (this.conn === 'outdated') this.autoUpdate();
     if (this.lobbying || this.conn === 'outdated') return;
     if (navigator.onLine === false) { this.setConn('offline'); return; }
     this.lobby(true).catch(() => { /* reported on the status line; retried by the timer */ });

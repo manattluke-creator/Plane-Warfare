@@ -13,7 +13,8 @@ const pilots = new Map<string, Who>();
 let revs = 0;
 
 before(async () => {
-  sql = await openDb('pglite://memory');
+  // TEST_DATABASE_URL may name a throwaway PostgreSQL database (never the real one: these tests add accounts and squadrons).
+  sql = await openDb(process.env.TEST_DATABASE_URL || 'pglite://memory');
   await migrate(sql);
   await migrate(sql); // safe to run again
   accounts = new Accounts(sql);
