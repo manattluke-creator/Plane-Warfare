@@ -1,8 +1,8 @@
 /** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
-import { AIRCRAFT, CLASSES, UPGRADE_CATS, UPGRADE_INFO, classInfo, cleanLevels, flaresOf, gunLockRange, ownsAircraft, upgradeCost, upgradeMax, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
+import { AIRCRAFT, CLASSES, SHIP_UPGRADE_INFO, UPGRADE_CATS, UPGRADE_INFO, upgradeFits, classInfo, cleanLevels, flaresOf, gunLockRange, ownsAircraft, upgradeCost, upgradeMax, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
-import { BATTLE_MAPS, MAP_INFO, battleMap, validMap } from '../../shared/map.ts';
+import { BATTLE_MAPS, MAP_INFO, battleMap, hasSea, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, onSocial, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
@@ -60,6 +60,18 @@ const UPGRADE_STAT: Record<UpgradeCat, (d: AircraftDef) => string> = {
   reload: (d) => `${d.gun.reload.toFixed(2)} s gun reload`,
   gunLock: (d) => `${gunLockRange(d).toLocaleString('en-US')} m`,
 };
+
+/** The same slots as a warship fills them. */
+const SHIP_STAT: Partial<Record<UpgradeCat, (d: AircraftDef) => string>> = {
+  armor: (d) => `${d.hp} hull · ${Math.round((1 - (d.ship?.armor ?? 1)) * 100)}% of gunfire stopped`,
+  missiles: (d) => `${d.missiles} missiles`,
+  reload: (d) => `${d.missileReload.toFixed(1)} s a launcher`,
+  guns: (d) => `${d.gun.damage.toFixed(1)} a round · ${Math.round(d.ship?.shell.damage ?? 0)} a shell`,
+  speed: (d) => `${Math.round(d.maxSpeed * 1.944)} knots`,
+  gunLock: (d) => `${(d.ship?.lockRange ?? 0).toLocaleString('en-US')} m`,
+};
+const upInfo = (d: AircraftDef, cat: UpgradeCat): { name: string; desc: string } => (d.ship ? SHIP_UPGRADE_INFO[cat] : undefined) ?? UPGRADE_INFO[cat];
+const upStat = (d: AircraftDef, cat: UpgradeCat): string => ((d.ship ? SHIP_STAT[cat] : undefined) ?? UPGRADE_STAT[cat])(d);
 
 export class Menu {
   private game: Game;
@@ -609,9 +621,11 @@ export class Menu {
   /** Starts Practice Mode in any aircraft: the range is where locked aircraft can be tried before buying. */
   private practice(aircraft: number): void {
     if (this.game.session) return;
-    const link = new LocalLink(this.pilotName(), aircraft, false, this.s.practiceMap);
+    // A warship needs a sea: over a land map the range moves to the Archipelago for the session.
+    const map = AIRCRAFT[aircraft]?.ship && !hasSea(this.s.practiceMap) ? 0 : this.s.practiceMap;
+    const link = new LocalLink(this.pilotName(), aircraft, false, map);
     this.hide();
-    this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false, map: this.s.practiceMap });
+    this.game.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Practice Range', mode: 'practice', isPublic: false, map });
   }
 
   private owns(a: AircraftDef): boolean { return ownsAircraft(a, profile()?.air); }
@@ -679,7 +693,8 @@ export class Menu {
     trait.textContent = `${cls.name} · ${cls.trait}`;
     if (a.perk) { const perk = info.appendChild(document.createElement('div')); perk.className = 'trait perk'; perk.textContent = `★ ${a.perk}`; }
     info.appendChild(document.createElement('p')).textContent =
-      a.blurb + (this.game.session && (own || practising) ? ' Your choice applies the next time you respawn.' : '');
+      a.blurb + (a.ship ? ' Warships sail in Team Deathmatch, Ground War and Practice on the two island maps, launched from your side\'s naval base; a side may have two crewed ships at sea at once. Anywhere else you fly the Skylance.' : '')
+      + (this.game.session && (own || practising) ? ' Your choice applies the next time you respawn.' : '');
     const stats: [string, number, number][] = [
       ['Speed', a.rating.speed, mine.rating.speed], ['Agility', a.rating.agility, mine.rating.agility],
       ['Armour', a.rating.armor, mine.rating.armor], ['Firepower', a.rating.firepower, mine.rating.firepower],
@@ -696,7 +711,10 @@ export class Menu {
     const now = upgradedDef(a, p?.up[a.key]), ref = upgradedDef(mine, p?.up[mine.key]);
     const nums = info.appendChild(document.createElement('div'));
     nums.className = 'nums';
-    const figures: [string, number, number, string][] = [
+    const figures: [string, number, number, string][] = a.ship ? [
+      ['Top speed', Math.round(now.maxSpeed * 1.944), Math.round(ref.maxSpeed * 1.944), ' knots'], ['Hull', now.hp, ref.hp, ''],
+      ['Missiles', now.missiles, ref.missiles, ''], ['Shells', now.bombs, ref.bombs, ''], ['Launchers', now.pylons.length, ref.pylons.length, ''],
+    ] : [
       ['Top speed', Math.round(now.maxSpeed * 3.6), Math.round(ref.maxSpeed * 3.6), ' km/h'], ['Hull', now.hp, ref.hp, ''],
       ['Missiles', now.missiles, ref.missiles, ''], ['Bombs', now.bombs, ref.bombs, ''], ['Flares', flaresOf(now), flaresOf(ref), ''],
     ];
@@ -704,13 +722,13 @@ export class Menu {
       if (i > 0) nums.append(' · ');
       nums.append(`${label} `);
       nums.appendChild(document.createElement('b')).textContent = `${v}${unit}`;
-      if (a !== mine && v !== r) {
+      if (a !== mine && v !== r && !a.ship === !mine.ship) {
         const d = nums.appendChild(document.createElement('span'));
         d.className = v > r ? 'up1' : 'dn1';
         d.textContent = ` ${v > r ? '+' : '−'}${Math.abs(v - r)}`;
       }
     });
-    if (a !== mine) nums.append(`  (white marks and differences: your ${mine.name})`);
+    if (a !== mine) nums.append(!a.ship === !mine.ship ? `  (white marks and differences: your ${mine.name})` : `  (white marks: your ${mine.name})`);
     // What the pilot has done in this aircraft in online matches, as the server recorded it.
     const rec = p?.pa?.[a.key], record = info.appendChild(document.createElement('div'));
     record.className = 'nums record';
@@ -959,8 +977,10 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
       : p.persist ? `for the ${base.name}` : `for the ${base.name} · this server is not keeping long-term saves`;
     box.replaceChildren();
     UPGRADE_CATS.forEach((cat, i) => {
+      // A warship is upgraded in six of the slots, under its own names.
+      if (!upgradeFits(base, i)) return;
       // Gun Lock Range counts from level 1 (what every aircraft has); the rest count their purchases from 0.
-      const lv = levels[i], max = upgradeMax(i), from = cat === 'gunLock' ? 1 : 0, cost = upgradeCost(lv, i), info = UPGRADE_INFO[cat];
+      const lv = levels[i], max = upgradeMax(i), from = cat === 'gunLock' ? 1 : 0, cost = upgradeCost(lv, i), info = upInfo(base, cat);
       const row = box.appendChild(document.createElement('div'));
       row.className = 'up';
       row.title = info.desc;
@@ -968,22 +988,22 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
       const pips = row.appendChild(document.createElement('i'));
       for (let n = 0; n < max + from; n++) pips.appendChild(document.createElement('b')).className = n < lv + from ? 'on' : '';
       const stat = row.appendChild(document.createElement('em'));
-      stat.textContent = UPGRADE_STAT[cat](now);
+      stat.textContent = upStat(now, cat);
       const btn = row.appendChild(document.createElement('button'));
       btn.className = 'small';
       if (lv >= max) { btn.textContent = 'Maxed'; btn.disabled = true; return; }
       const next = levels.slice();
       next[i]++;
-      const after = UPGRADE_STAT[cat](upgradedDef(base, next));
+      const after = upStat(upgradedDef(base, next), cat);
       stat.textContent += ` → ${after}`;
       btn.textContent = `${cost} coins`;
       btn.disabled = !p || p.coins < cost;
-      btn.addEventListener('click', () => void this.buy(base, i, lv + 1 + from, cost, `${UPGRADE_STAT[cat](now)} → ${after}`));
+      btn.addEventListener('click', () => void this.buy(base, i, lv + 1 + from, cost, `${upStat(now, cat)} → ${after}`));
     });
   }
 
   private async buy(a: AircraftDef, cat: number, level: number, cost: number, change: string): Promise<void> {
-    const info = UPGRADE_INFO[UPGRADE_CATS[cat]];
+    const info = upInfo(a, UPGRADE_CATS[cat]);
     const left = (profile()?.coins ?? 0) - cost;
     if (!(await this.ask(`Upgrade ${a.name} · ${info.name} to level ${level}?\n${change}\nCost: ${cost} coins (you will have ${left} left).`, `Buy for ${cost}`))) return;
     const r = await this.online('Purchasing…', { t: 'buy', a: a.id, cat }, 'profile');

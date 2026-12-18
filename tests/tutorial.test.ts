@@ -51,7 +51,7 @@ function school(control: 'keyboard' | 'pointer', start = 0) {
       return {
         alive: me.alive, pos: me.state.pos, speed: me.state.vel.length(), heading: Math.atan2(-f.x, -f.z), nose: f.y, throttle: me.input.throttle,
         own: me.alive ? { hp: me.hp, missiles: me.missiles, bombs: me.bombs, flares: me.flares, supply: me.supply } : null, def: me.def,
-        lockReady: !!t && me.lockTime >= W.LOCK_TIME * t.def.lockTimeMul, lockId: me.lockId, sel, gun,
+        lockReady: !!t && me.lockTime >= W.LOCK_TIME * t.def.lockTimeMul, lockId: me.lockId, sel, gun, aimYaw: me.aimYaw, aimPitch: me.aimPitch,
       };
     },
   };
@@ -154,6 +154,20 @@ const PILOTS: Record<string, (s: School, text: string) => [Partial<InputPacket>,
     if (/to change how much/.test(text)) s.settings.mapZoom = (s.settings.mapZoom + 1) % 3;
     return [/Now navigate/.test(text) ? towards(s, site.x, 1500, site.z) : level(s), ['Enter']];
   },
+  naval: (s, text) => {
+    const me = s.me, d = drones(s).find((x) => !x.def.ship), helm = { pitch: 0, roll: 0, throttle: 1 };
+    if (/^Now put the rudder over/.test(text)) return [{ ...helm, yaw: 1 }, []];
+    if (/^The weapons are aimed/.test(text)) return [{ ...helm, yaw: 0, aimYaw: me.aimYaw + 0.06, aimPitch: 0.1 }, []];
+    if (d && /^A target drone|^Missiles:/.test(text)) {
+      // Lay the mounts on the drone, leading it for the guns.
+      const rel = d.state.pos.clone().sub(me.state.pos), tof = /^Missiles/.test(text) ? 0 : rel.length() / W.BULLET_SPEED;
+      rel.addScaledVector(d.state.vel, tof);
+      const locked = me.lockId === d.id && me.lockTime >= W.LOCK_TIME * d.def.lockTimeMul && s.room.tickN % 8 === 0;
+      return [{ ...helm, yaw: 0, aimYaw: Math.atan2(-rel.x, -rel.z), aimPitch: Math.atan2(rel.y, Math.hypot(rel.x, rel.z)), buttons: /^Missiles/.test(text) ? (locked ? BTN_MISSILE : 0) : BTN_FIRE }, []];
+    }
+    if (/^The naval cannon/.test(text)) return [{ ...helm, yaw: 0, aimYaw: me.aimYaw, aimPitch: 0.2, buttons: s.room.tickN % 8 === 0 ? BTN_BOMB : 0 }, []];
+    return [{ ...helm, yaw: 0, aimYaw: me.aimYaw, aimPitch: me.aimPitch }, ['Enter']];
+  },
   progress: (s) => [level(s), ['Enter']],
 };
 
@@ -186,7 +200,7 @@ test('flight school: every lesson can be completed by a pilot who follows it, wi
     assert.deepEqual(s.rewards, [], 'no coins, XP, missions or statistics from any lesson');
     assert.ok(seen.size > 29, 'the steps were shown');
   }
-  assert.deepEqual(LESSONS.map((l) => l.id), ['flight', 'guns', 'gunlock', 'missiles', 'flares', 'bombing', 'resupply', 'minimap', 'progress']);
+  assert.deepEqual(LESSONS.map((l) => l.id), ['flight', 'guns', 'gunlock', 'missiles', 'flares', 'bombing', 'resupply', 'minimap', 'naval', 'progress']);
 });
 
 test('flight school: lessons can be skipped, replayed out of order and restarted after a crash; completion survives a reload', () => {

@@ -22,6 +22,11 @@ export interface Island { x: number; z: number; r: number; h: number; px: number
  */
 export interface Airfield { x: number; z: number; elev: number; length: number; width: number; team: number; side?: number; apron?: number }
 export interface SpawnPoint { x: number; y: number; z: number; dx: number; dz: number }
+/**
+ * A naval base: a dock in deep water just off a side's home island, where that side's warships are launched,
+ * repaired and re-armed. dir: the heading (radians, 0 = north, growing to the west) from the shore out to sea.
+ */
+export interface NavalBase { x: number; z: number; team: number; dir: number; name: string }
 /** A frozen lake or other level sheet: flat ground at `level` within `r`. */
 export interface Lake { x: number; z: number; r: number; level: number }
 
@@ -283,6 +288,8 @@ export interface MapData {
   siteField: number[];
   height: (x: number, z: number) => number;
   teamSpawns: SpawnPoint[][]; ringSpawns: SpawnPoint[];
+  /** Naval bases, one a side; empty on a map with no sea. */
+  naval: NavalBase[];
   look: MapLook;
 }
 
@@ -291,6 +298,8 @@ interface MapSpec {
   /** Natural ground before runways and sites are levelled. */
   natural: (x: number, z: number) => number;
   sites: (add: SiteAdder, airfields: Airfield[], islands: Island[]) => void;
+  /** The west side's naval base: where it is, which way is out to sea, and both sides' names. The east side's is its mirror image. */
+  naval?: { x: number; z: number; dir: number; names: [string, string] };
 }
 interface SiteAdder {
   strip: (a: Airfield, kind: SiteKind, name: string, hz: number) => void;
@@ -424,6 +433,10 @@ function buildMap(id: number, spec: MapSpec): MapData {
     id, key: info.key, name: info.name, sea: spec.sea, islands, airfields, lakes: spec.lakes, sites, targets,
     siteField: sites.map((s) => airfields.findIndex((a) => Math.hypot(a.x - s.x, a.z - s.z) < 1500)),
     height, teamSpawns, ringSpawns, look: spec.look,
+    naval: spec.naval ? [
+      { x: spec.naval.x, z: spec.naval.z, team: 0, dir: spec.naval.dir, name: spec.naval.names[0] },
+      { x: -spec.naval.x, z: -spec.naval.z, team: 1, dir: spec.naval.dir + Math.PI, name: spec.naval.names[1] },
+    ] : [],
   };
 }
 
@@ -464,6 +477,7 @@ const PACIFIC_ISLANDS: Island[] = [
 const SPECS: MapSpec[] = [
   {
     sea: true, islands: ARCHIPELAGO_ISLANDS, lakes: [], natural: islandHeight(ARCHIPELAGO_ISLANDS),
+    naval: { x: -2050, z: 650, dir: -2.03, names: ['Redstone Naval Base', 'Bluewater Naval Base'] },
     airfields: [
       { x: -3250, z: -50, elev: 14, length: 1000, width: 45, team: 0, side: 0 },
       { x: 3250, z: 50, elev: 14, length: 1000, width: 45, team: 1, side: 1 },
@@ -560,6 +574,7 @@ const SPECS: MapSpec[] = [
   },
   {
     sea: true, islands: PACIFIC_ISLANDS, lakes: [], natural: islandHeight(PACIFIC_ISLANDS),
+    naval: { x: -2450, z: -680, dir: -Math.PI / 2, names: ['Port Mako Naval Base', 'Port Orca Naval Base'] },
     airfields: [
       { x: -3250, z: 500, elev: 14, length: 1000, width: 45, team: 0, side: 0 },
       { x: 3250, z: -500, elev: 14, length: 1000, width: 45, team: 1, side: 1 },
@@ -640,6 +655,8 @@ export function useMap(id: number): MapData {
   MAP = m; ISLANDS = m.islands; AIRFIELDS = m.airfields; SITES = m.sites; GROUND_TARGETS = m.targets;
   return m;
 }
+/** True for a map with a sea and naval bases: the only ones warships can be sailed on. */
+export const hasSea = (id: number): boolean => !!SPECS[id]?.naval;
 /** How many maps are held in memory (for tests). */
 export const mapsLoaded = (): number => built.size;
 

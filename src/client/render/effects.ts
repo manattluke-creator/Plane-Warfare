@@ -84,6 +84,7 @@ const FIRE_A = new Color(1, 0.82, 0.35), FIRE_B = new Color(0.75, 0.16, 0.02);
 const FLASH = new Color(1, 0.95, 0.75), SPARK = new Color(1, 0.8, 0.3);
 const SMOKE_DARK = new Color(0.1, 0.1, 0.11), SMOKE_MID = new Color(0.32, 0.32, 0.34), SMOKE_LIGHT = new Color(0.78, 0.8, 0.83);
 const DEBRIS = new Color(0.12, 0.12, 0.13);
+const FOAM_A = new Color(0.93, 0.97, 0.98), FOAM_B = new Color(0.62, 0.8, 0.86);
 const FLARE = new Color(1, 0.62, 0.3);
 // Festive looks, by an aircraft's `fx`: 1 = Santa's sleigh, 2 = the green one.
 const SNOWBALL = [new Color(1, 1, 1), new Color(1, 1, 1), new Color(0.55, 1, 0.66)];
@@ -295,6 +296,12 @@ export class Effects {
     this.glow.spawn(p, 0, 0, 0, 0.09, 1.5, 0.5, FLASH, FIRE_A);
   }
 
+  /** A patch of churned water behind or beside a moving hull: it spreads, settles and fades into the sea. */
+  wake(p: Vector3, size: number, speed: number): void {
+    if (Math.random() > this.budget + 0.25) return;
+    this.smoke.spawn(p, rand(1.2), -2.2, rand(1.2), 1.5 + Math.random() * 0.9 + speed * 0.02, size * 0.7, size * 2.4, FOAM_A, FOAM_B);
+  }
+
   /** Anti-aircraft burst: a dark puff with a brief flash. */
   flak(p: Vector3): void {
     this.glow.spawn(p, 0, 0, 0, 0.1, 3, 7, FLASH, FIRE_A);
@@ -316,13 +323,15 @@ export class Effects {
       b[i + 4] -= BOMB_GRAVITY * dt;
       b[i] += b[i + 3] * dt; b[i + 1] += b[i + 4] * dt; b[i + 2] += b[i + 5] * dt;
       if (b[i + 1] <= Math.max(0, terrainHeight(b[i], b[i + 2]))) {
-        if (kind) this.confetti(this.v.set(b[i], b[i + 1] + 2, b[i + 2]), kind);
+        if (kind && kind !== 3) this.confetti(this.v.set(b[i], b[i + 1] + 2, b[i + 2]), kind);
         this.bombN--;
         b.copyWithin(i, this.bombN * 8, (this.bombN + 1) * 8);
         k--;
         continue;
       }
-      if (kind) {
+      // A shell from a naval cannon: the plain casing, with a glowing base so its fall can be followed.
+      if (kind === 3) this.glow.spawn(this.v.set(b[i], b[i + 1], b[i + 2]), 0, 0, 0, 0.1, 1.5, 0.4, FLASH, FIRE_A);
+      else if (kind) {
         // A tumbling box and two bands of ribbon: three instances of one cube.
         const pal = WRAP[kind], odd = (b[i + 6] & 1) * 2;
         this.q4.setFromAxisAngle(TUMBLE, this.clock * 4 + b[i + 6]);

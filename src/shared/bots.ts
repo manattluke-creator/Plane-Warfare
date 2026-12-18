@@ -9,7 +9,7 @@
  */
 import { Vector3 } from 'three';
 import { steerToward } from './flight.ts';
-import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type Airfield, type GroundTarget } from './map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, SITES, terrainHeight, type Airfield } from './map.ts';
 import { BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET, SUPPLY_FULL } from './protocol.ts';
 import type { Player } from './room.ts';
 import * as W from './weapons.ts';
@@ -45,6 +45,8 @@ export interface BotState {
   bomber: boolean;
   mode: number; modeUntil: number; thinkAt: number;
   targetId: number; groundId: number;
+  /** The enemy warship being bombed (a player id), or -1. */
+  shipId: number;
   /** Aim error, re-drawn now and then (radians, in the aircraft's right/up directions). */
   errX: number; errY: number; errAt: number;
   burstUntil: number; restUntil: number; missileAt: number; lockSince: number;
@@ -63,7 +65,7 @@ export interface BotState {
 export function newBot(rng: () => number): BotState {
   return {
     skill: 0.3 + rng() * 0.55, bomber: rng() < 0.4,
-    mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1,
+    mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1, shipId: -1,
     errX: 0, errY: 0, errAt: 0, burstUntil: 0, restUntil: 0, missileAt: 4000 + rng() * 6000, lockSince: 0,
     seenMissile: -1, flareSeen: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
     field: -1, approach: 1, stage: 0, supplyAt: 15_000 + rng() * 20_000, role: ROLE_NONE, raidAt: 0,
@@ -99,10 +101,10 @@ export function bombImpact(pos: Vector3, vel: Vector3, ground: number, out: Vect
   return out.set(pos.x + vel.x * t, ground, pos.z + vel.z * t);
 }
 
-function pickEnemy(w: BotWorld, p: Player, range: number): Player | null {
+function pickEnemy(w: BotWorld, p: Player, range: number, noShips = false): Player | null {
   let best: Player | null = null, bestScore = range;
   for (const o of w.players.values()) {
-    if (!o.alive || !w.isEnemy(p, o) || w.time < o.protectUntil) continue;
+    if (!o.alive || !w.isEnemy(p, o) || w.time < o.protectUntil || (noShips && o.def.ship)) continue;
     let score = o.state.pos.distanceTo(p.state.pos);
     if (score > range) continue;
     // Raiders with no orders to go for the protected aircraft take on its escorts first.
@@ -122,6 +124,17 @@ function pickThreat(w: BotWorld, p: Player, vip: Player): Player | null {
     let score = o.state.pos.distanceTo(vip.state.pos) + 0.25 * o.state.pos.distanceTo(p.state.pos);
     for (const m of w.players.values()) if (m !== p && m.bot && m.alive && m.bot.mode === ATTACK && m.bot.targetId === o.id) score += 700;
     if (score < bestScore) { bestScore = score; best = o; }
+  }
+  return best;
+}
+
+/** The nearest enemy warship within `range`, for a pilot with bombs to put on it. */
+function pickShip(w: BotWorld, p: Player, range: number): Player | null {
+  let best: Player | null = null, bd = range;
+  for (const o of w.players.values()) {
+    if (!o.alive || !o.def.ship || !w.isEnemy(p, o) || w.time < o.protectUntil) continue;
+    const d = Math.hypot(o.state.pos.x - p.state.pos.x, o.state.pos.z - p.state.pos.z);
+    if (d < bd) { bd = d; best = o; }
   }
   return best;
 }
@@ -199,7 +212,9 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
     return;
   }
   // Strike pilots keep their eyes on the target, hunters range across the whole front, and defenders stay near what they guard.
-  const enemy = pickEnemy(w, p, b.role === ROLE_STRIKE && p.bombs > 0 ? 420 : b.bomber && p.bombs > 0 ? 900 : b.role === ROLE_HUNT || b.role === ROLE_RAID ? 5200 : 2300 + 700 * b.skill);
+  // A pilot carrying bombs for the purpose leaves warships to the bombs: guns barely scratch one.
+  const enemy = pickEnemy(w, p, b.role === ROLE_STRIKE && p.bombs > 0 ? 420 : b.bomber && p.bombs > 0 ? 900 : b.role === ROLE_HUNT || b.role === ROLE_RAID ? 5200 : 2300 + 700 * b.skill,
+    p.bombs > 0 && (b.bomber || b.role === ROLE_STRIKE));
   if (enemy) {
     if (b.mode !== ATTACK || b.targetId !== enemy.id) b.lockSince = 0;
     b.mode = ATTACK; b.targetId = enemy.id;
@@ -207,9 +222,15 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
   }
   b.targetId = NO_TARGET;
   if (p.bombs > 0) {
+    const sunk = b.shipId >= 0 ? w.players.get(b.shipId) : undefined;
+    if (b.mode === BOMB && sunk?.alive && sunk.def.ship) return;
+    b.shipId = -1;
     if (b.mode === BOMB && b.groundId >= 0 && w.canBomb(p, b.groundId)) return;
     // Dedicated bombers head for a target whenever the sky is clear; fighters only now and then.
     if (b.bomber || rng() < 0.04) {
+      // An enemy warship in reach is worth a run: it cannot get out of the way. Pilots with orders go for it about half the time.
+      const ship = b.role !== ROLE_STRIKE || rng() < 0.5 ? pickShip(w, p, 3800) : null;
+      if (ship) { b.mode = BOMB; b.shipId = ship.id; b.groundId = -1; return; }
       // With orders, the whole side works on the same objective; otherwise whatever is nearest.
       const want = b.role === ROLE_STRIKE ? w.objective?.(p) ?? -1 : -1;
       b.groundId = want >= 0 ? pickGround(w, p, want) : -1;
@@ -288,8 +309,11 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
         b.missileAt = now + 9000 - 3000 * b.skill + rng() * 6000;
         b.lockSince = 0;
       }
+      // A warship lies on the water: come down lower than usual to bring the guns on, and break off well short of it.
+      const hull = !!t.def.ship;
+      if (hull) floor = 150;
       // Too close: pull away rather than ram, then come round again.
-      if (dist < 110) {
+      if (dist < (hull ? 380 : 110)) {
         b.ex = fwd.x + (rng() - 0.5); b.ey = 0.5; b.ez = fwd.z + (rng() - 0.5);
         b.mode = EVADE; b.modeUntil = now + 1000;
       }
@@ -300,8 +324,13 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
     }
   }
   if (b.mode === BOMB) {
-    const g: GroundTarget | undefined = GROUND_TARGETS[b.groundId];
-    if (!g || !w.canBomb(p, b.groundId) || p.bombs <= 0) { b.mode = EGRESS; b.modeUntil = now + 3000; }
+    // A warship is bombed where it will be when the bombs arrive; a structure where it stands.
+    const ship = b.shipId >= 0 ? w.players.get(b.shipId) : undefined, fall = Math.sqrt((2 * Math.max(0, pos.y)) / W.BOMB_GRAVITY);
+    const afloat = !!ship && ship.alive && !!ship.def.ship && w.isEnemy(p, ship);
+    const g: { x: number; y: number; z: number } | undefined = b.shipId >= 0
+      ? (afloat && ship ? { x: ship.state.pos.x + ship.state.vel.x * fall, y: 0, z: ship.state.pos.z + ship.state.vel.z * fall } : undefined)
+      : GROUND_TARGETS[b.groundId];
+    if (!g || (b.shipId < 0 && !w.canBomb(p, b.groundId)) || p.bombs <= 0) { b.mode = EGRESS; b.modeUntil = now + 3000; b.shipId = -1; }
     else {
       const dx = g.x - pos.x, dz = g.z - pos.z, d = Math.hypot(dx, dz) || 1, alt = g.y + 430;
       aim.set(dx / d, Math.max(-0.4, Math.min(0.4, (alt - pos.y) / 500)), dz / d).normalize();
@@ -309,7 +338,7 @@ export function botThink(w: BotWorld, p: Player, b: BotState): number {
       const miss = Math.hypot(tmp2.x - g.x, tmp2.z - g.z);
       if (miss < 30 + (1 - b.skill) * 45 && pos.y - g.y > 150) bomb = true;
       // Past the target (or right over it): fly on, then choose again.
-      if (d < 140 || (d < 900 && s.vel.x * dx + s.vel.z * dz < 0)) { b.mode = EGRESS; b.modeUntil = now + 5000 + rng() * 3000; b.groundId = -1; }
+      if (d < 140 || (d < 900 && s.vel.x * dx + s.vel.z * dz < 0)) { b.mode = EGRESS; b.modeUntil = now + 5000 + rng() * 3000; b.groundId = -1; b.shipId = -1; }
       throttle = 0.8;
     }
   }

@@ -39,6 +39,8 @@ export interface HudStatus {
   boost: number; boostCd: number; boostKey: string;
   /** An aircraft's own ability, shown on the same row: its name, what to show and whether it can be used now. */
   ability?: { label: string; text: string; ready: boolean } | null;
+  /** A warship: the engine order (-1 full astern to 1 full ahead) and whether the cannon has a shell ready. The panel is relabelled to suit. */
+  naval?: { order: number; ready: boolean } | null;
   /** Airfield resupply: message ('' hides the panel), overall progress 0..1 (-1 = no bar) and whether it is under way. */
   supplyLine: string; supplyFrac: number; supplyOn: boolean;
   /** While waiting to respawn: who is being watched ('' = nobody) and the key reminder under it. */
@@ -99,6 +101,7 @@ export class Hud {
   private v = new Vector3();
   private sx = 0; private sy = 0;
   private hitT = 0; private hurtT = 0; private statusT = 0;
+  private seaPanel = false;
   private centerUntil = 0;
   /** Where objective labels have been drawn this frame, so two never sit on top of each other. */
   private taken: number[] = [];
@@ -665,8 +668,17 @@ export class Hud {
     }
     this.text(this.timer, s.timer);
     this.text(this.note, s.note);
-    this.text(this.spd, String(Math.round(s.speed * 3.6)));
-    this.text(this.alt, String(Math.max(0, Math.round(s.alt))));
+    // A ship reads in knots, shows her engine order where an aircraft shows its height, and carries shells, not bombs or flares.
+    const nv = s.naval ?? null, sea = !!nv;
+    if (sea !== this.seaPanel) {
+      this.seaPanel = sea;
+      const lab = (v: HTMLElement, label: string, unit?: string): void => { const r = v.parentElement!; r.firstElementChild!.textContent = label; if (unit !== undefined && r.lastElementChild !== v) r.lastElementChild!.textContent = unit; };
+      lab(this.spd, 'SPD', sea ? 'kn' : 'km/h'); lab(this.alt, sea ? 'HELM' : 'ALT', sea ? '' : 'm'); lab(this.thr, sea ? 'ENG' : 'THR', '%');
+      lab(this.ammo, sea ? 'AA' : 'GUN'); lab(this.bmb, sea ? 'SHELL' : 'BOMB');
+      this.flr.parentElement!.hidden = sea;
+    }
+    this.text(this.spd, String(Math.round(s.speed * (nv ? 1.944 : 3.6))));
+    this.text(this.alt, nv ? (Math.abs(nv.order) < 0.02 ? 'STOP' : `${nv.order > 0 ? 'AHEAD' : 'ASTERN'} ${Math.round(Math.abs(nv.order) * 100)}`) : String(Math.max(0, Math.round(s.alt))));
     this.text(this.thr, s.brake ? 'BRK' : String(Math.round(s.throttle * 100)));
     this.thrBar.style.width = `${Math.round(s.throttle * 100)}%`;
     this.thrBar.classList.toggle('warn', s.brake);
@@ -739,7 +751,7 @@ export class Hud {
       for (const r of list) {
         const tr = el('tr', r[0] === myId ? 'me' : '', table);
         el('td', '', tr, tagged(r[1], r[12]) + (r[9] & RF_OFFLINE ? ' (reconnecting)' : ''));
-        el('td', '', tr, AIRCRAFT[r[3]]?.name ?? '');
+        el('td', '', tr, `${AIRCRAFT[r[3]]?.ship ? '⚓ ' : ''}${AIRCRAFT[r[3]]?.name ?? ''}`);
         for (const n of [r[7], r[4], r[5], r[6]]) el('td', '', tr, String(n));
         el('td', '', tr, r[9] & RF_DRONE ? 'AI' : String(r[8]));
       }

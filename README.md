@@ -68,7 +68,7 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 **Repairs and resupply.** The green box around a friendly runway is a service zone. Fly through it low and slowly (below 220 m and 430 km/h), or land, and the hull, ammunition, missiles, bombs and flares come back over a few seconds. Service pauses if you are being shot at or have just fired. In team games the enemy base will not serve you.
 
-**Flight School.** *Flight School* on the main menu teaches all of this in nine short lessons, including one on Gun Lock Assist. Skip or repeat any of them; nothing in it earns coins or XP.
+**Flight School.** *Flight School* on the main menu teaches all of this in ten short lessons, including one on Gun Lock Assist. Skip or repeat any of them; nothing in it earns coins or XP.
 
 ## Ground assault
 
@@ -85,6 +85,25 @@ The original map has 18 military sites with 228 separate targets (the newer maps
 | Multirole | Repairs and re-arms faster at airfields | Skylance |
 
 The ten newer aircraft cost 700 to 3,000 coins and need a rank, but dearer does not mean better: every aircraft trades speed, agility, armour and weapons, and the automated tests check that none beats another on every count. The Hangar filters by class, compares any aircraft with the one you fly, shows your record in each, and lets you test-fly a locked aircraft on the practice range. Everything a pilot already owned stays owned.
+
+## Warships
+
+The Hangar has a **Naval** tab. A warship is chosen like an aircraft and launched from your side's naval base instead of the runway.
+
+| Ship | Hull | Missiles | Speed | Armour | Unlock |
+| --- | --- | --- | --- | --- | --- |
+| Patrol Boat | 500 | 15 | Fast | Light | Free |
+| Destroyer | 1,200 | 30 | Medium | Heavy | 2,800 coins, rank 5 |
+| Battleship | 2,500 | 40 | Slow | Very heavy | 5,000 coins, rank 9 |
+
+- **Weapons.** Turreted anti-aircraft guns with a deep magazine that reloads itself (Space), homing missiles that lock onto enemy aircraft where the weapons point (F, with a pause of about a second between launches, and each launcher reloads on its own), and a naval cannon for ships and shore targets (B). An orange ring shows where a shell will land; raising the guns throws it farther.
+- **Controls.** W/S set the engine order, which stays where you leave it (S past stop is astern, X is all stop), and A/D are the rudder. The weapons are aimed separately: with the arrow keys in WASD mode, with W/A/S/D in arrow-key mode, and with the pointer or mouse in the trackpad and mouse modes (both key sets then steer). C changes the camera (Chase, Bridge, High).
+- **The sea.** Ships cannot sail onto land or out of the map: they stop short of the shallows and are backed off astern. Ships sail in Team Deathmatch, Ground War and Practice on the Archipelago and the Pacific Archipelago. Each side may have two crewed warships at sea; if the limit is reached, or the match has no sea, you fly the Skylance for that life.
+- **Naval bases.** One a side on the two island maps. Lying inside your own base's ring of buoys at under 27 knots repairs the hull and reloads missiles and shells, unless you were hit or fired a moment ago.
+- **Balance.** Ships out-gun any aircraft in a sustained fight but cannot dodge. A bomb on the deck does 190 damage (a missile 62); gun rounds are mostly stopped by armour (15%, 55% and 70% for the three ships) except from attack aircraft, whose cannon also do their anti-ground bonus, and attack aircraft take 40% less from a ship's flak. Sinking a ship pays a bounty on top of the kill: 60, 110 or 180 coins, with matching XP.
+- **AI.** With AI switched on, each side has an AI destroyer at sea in team games on the island maps, and AI pilots bomb and strafe enemy ships.
+- **Upgrades.** Six per ship: armor and health, missile capacity, missile reload, gun damage, movement speed and targeting range. Ownership, upgrades, paint and records are saved like an aircraft's.
+- **Naval Training** in Flight School teaches the helm, the weapons and the base in a Patrol Boat.
 
 ## Ground War
 

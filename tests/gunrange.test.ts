@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GUN_LOCK, newGunLock, stepGunLock, type GunLockInput } from '../src/client/gunLock.ts';
-import { AIRCRAFT, GUN_LOCK_RANGES, GUN_LOCK_TRACK, UPGRADE_CATS, cleanLevels, gunLockRange, upgradeCost, upgradeMax, upgradedDef } from '../src/shared/aircraft.ts';
+import { PLANES, GUN_LOCK_RANGES, GUN_LOCK_TRACK, UPGRADE_CATS, cleanLevels, gunLockRange, upgradeCost, upgradeMax, upgradedDef } from '../src/shared/aircraft.ts';
 import { terrainHeight, useMap } from '../src/shared/map.ts';
 import { BTN_ASSIST } from '../src/shared/protocol.ts';
 import { GUN_LOCK_ACQ_MS, GUN_LOCK_HOLD_MS, GUN_LOCK_REST_MS, GUN_LOCK_SLACK, GameRoom, type Player } from '../src/shared/room.ts';
@@ -22,14 +22,14 @@ test('gun lock range: ten levels, 1,000 m to 4,000 m, dearer at every step, kept
   assert.ok(costs[0] > 0 && upgradeCost(9, CAT) === 0, 'level 1 is free and level 10 is the last');
   // In step with the rest of the economy: starts where the other upgrades start, ends near the price of a late aircraft.
   assert.equal(costs[0], upgradeCost(0, 0));
-  assert.ok(costs[8] <= Math.max(...AIRCRAFT.map((a) => a.price)), 'never dearer than the dearest aircraft');
+  assert.ok(costs[8] <= Math.max(...PLANES.map((a) => a.price)), 'never dearer than the dearest aircraft');
   // The other categories keep their five levels and their prices.
   assert.deepEqual([0, 1, 2, 3, 4, 5].map((l) => upgradeCost(l)), [150, 250, 400, 600, 900, 0]);
   assert.equal(upgradeMax(0), 5);
   // Untrusted levels are clamped per category, and a save from before the upgrade existed reads as level 1.
   assert.deepEqual(cleanLevels([9, 9, 9, 9, 9, 9, 9, 9, 9, 99]), [5, 5, 5, 5, 5, 5, 5, 5, 5, 9]);
   assert.deepEqual(cleanLevels([1, 2, 3, 4, 5, 0, 0, 0, 0]), [1, 2, 3, 4, 5, 0, 0, 0, 0, 0]);
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     assert.equal(gunLockRange(a), 1000, 'stock range');
     assert.equal(gunLockRange(upgradedDef(a, [1, 2, 3, 4, 5, 0, 0, 0, 0])), 1000, 'an old save keeps its upgrades and has level 1');
     GUN_LOCK_RANGES.forEach((r, l) => assert.equal(gunLockRange(upgradedDef(a, levels(l))), r));
@@ -39,7 +39,7 @@ test('gun lock range: ten levels, 1,000 m to 4,000 m, dearer at every step, kept
 });
 
 test('gun lock range changes nothing about the guns: damage, belt, reload, reach and guidance are identical at every level', () => {
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     const top = upgradedDef(a, levels(9)), { gunLockRange: _r, ...rest } = top;
     assert.deepEqual(rest, { ...a }, `${a.name}: only the lock range differs`);
     assert.deepEqual(upgradedDef(a, levels(9, 3)).gun, upgradedDef(a, levels(0, 3)).gun);
@@ -52,7 +52,7 @@ function duel(level: number, mode: 'ffa' | 'tdm' = 'ffa'): { room: GameRoom; a: 
   let n = 0;
   const room = new GameRoom({ code: 'R', name: 'R', mode, isPublic: true }, (pid, msg) => { if (pid === 0 && typeof msg === 'string' && msg.includes('"gunlock"')) n++; });
   const a = room.addPlayer('A', 0)!;
-  room.setUpgrades(a.id, { [AIRCRAFT[0].key]: levels(level) });
+  room.setUpgrades(a.id, { [PLANES[0].key]: levels(level) });
   const b = room.addPlayer('B', 0)!, c = mode === 'tdm' ? room.addPlayer('C', 0)! : null;
   for (let i = 0; i < 60; i++) room.tick();
   a.buttons = BTN_ASSIST; // aim assist on, as the client reports it with every input

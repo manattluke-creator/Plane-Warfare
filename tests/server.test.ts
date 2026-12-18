@@ -19,7 +19,7 @@ import { BATTLE_MAPS, MAP_INFO } from '../src/shared/map.ts';
 import { RF_VIP } from '../src/shared/protocol.ts';
 import { XMAS } from '../src/shared/xmas.ts';
 import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
-import { upgradeCost } from '../src/shared/aircraft.ts';
+import { SHIPS, UPGRADE_CATS, upgradeCost, upgradeFits } from '../src/shared/aircraft.ts';
 import { createHmac } from 'node:crypto';
 import { DAY_MS, dailyMissions, dayOf } from '../src/shared/missions.ts';
 import { SKINS } from '../src/shared/skins.ts';
@@ -376,6 +376,13 @@ test('progression: anonymous signed profile, upgrade purchases, persistence acro
   assert.deepEqual([a.profile!.coins, a.profile!.up.skylance?.[0]], [200 - upgradeCost(0), 1]);
   const refused = await a.ask({ t: 'buy', a: 0, cat: 0 }, 'profile', 'error');
   assert.ok(refused.t === 'error' && /coins/.test(refused.msg), 'cannot spend coins you do not have');
+  // Warships: an upgrade that does nothing for a ship is refused before any coins move, and a ship not owned cannot be upgraded.
+  const coins = a.profile!.coins, boat = SHIPS[0], wrong = UPGRADE_CATS.findIndex((_c, i) => !upgradeFits(boat, i));
+  const noFit = await a.ask({ t: 'buy', a: boat.id, cat: wrong }, 'profile', 'error');
+  assert.ok(noFit.t === 'error' && /warship/.test(noFit.msg));
+  const locked = await a.ask({ t: 'buy', a: SHIPS[2].id, cat: 0 }, 'profile', 'error');
+  assert.ok(locked.t === 'error' && /Unlock/.test(locked.msg));
+  assert.deepEqual([a.profile!.coins, a.profile!.up[boat.key]?.[wrong] ?? 0], [coins, 0]);
   for (const junk of [{ t: 'buy', a: 99, cat: 0 }, { t: 'buy', a: 0, cat: 77 }, { t: 'buy', a: 0, cat: 'x' }, { t: 'buy' }, { t: 'gunlock', id: 3 }, { t: 'gunlock' }]) a.send(junk);
   await sleep(200);
   assert.equal(a.profile!.coins, 200 - upgradeCost(0), 'invalid purchases change nothing');

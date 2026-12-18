@@ -185,6 +185,39 @@ export class Minimap {
     this.g.fillRect(this.p.x - 1.2, this.p.y - 1.2, 2.4, 2.4);
   }
 
+  /** A warship: a long hull lying along her heading (radians, 0 = north, growing to the west), bigger than any aircraft's arrow. */
+  ship(dx: number, dz: number, heading: number, friend: boolean, selected: boolean): void {
+    const out = this.at(dx, dz, 5), g = this.g, { x, y } = this.p;
+    const d = mapPoint(-Math.sin(heading), -Math.cos(heading), this.heading, 1, DIR), n = Math.hypot(d.x, d.y) || 1, ux = d.x / n, uy = d.y / n, s = out ? 4 : 6.5;
+    g.fillStyle = friend ? FRIEND : ENEMY; g.strokeStyle = 'rgba(0,0,0,0.75)'; g.lineWidth = 1;
+    g.globalAlpha = out ? 0.7 : 1;
+    g.beginPath();
+    g.moveTo(x + ux * s, y + uy * s);
+    g.lineTo(x + ux * s * 0.35 - uy * s * 0.36, y + uy * s * 0.35 + ux * s * 0.36);
+    g.lineTo(x - ux * s - uy * s * 0.36, y - uy * s + ux * s * 0.36);
+    g.lineTo(x - ux * s + uy * s * 0.36, y - uy * s - ux * s * 0.36);
+    g.lineTo(x + ux * s * 0.35 + uy * s * 0.36, y + uy * s * 0.35 - ux * s * 0.36);
+    g.closePath();
+    g.fill(); g.stroke();
+    g.globalAlpha = 1; g.lineWidth = 1.5;
+    if (selected) { g.strokeStyle = '#ffe14d'; g.beginPath(); g.arc(x, y, 9, 0, 7); g.stroke(); }
+  }
+
+  /** A naval base: an anchor, in the colour of the side that holds it. */
+  naval(dx: number, dz: number, friend: boolean): void {
+    if (this.at(dx, dz, 6)) return;
+    const g = this.g, { x, y } = this.p;
+    for (const [w, c] of [[3.6, 'rgba(0,0,0,0.7)'], [1.6, friend ? FRIEND : ENEMY]] as [number, string][]) {
+      g.strokeStyle = c; g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(x, y - 4.5); g.lineTo(x, y + 4.5);
+      g.moveTo(x - 2.5, y - 2.4); g.lineTo(x + 2.5, y - 2.4);
+      g.moveTo(x - 4, y + 1.6); g.quadraticCurveTo(x, y + 7.4, x + 4, y + 1.6);
+      g.stroke();
+    }
+    g.lineWidth = 1.5;
+  }
+
   /** An aircraft, drawn as an arrowhead along its direction of flight (fx, fz); kept on the rim when out of range. */
   plane(dx: number, dz: number, fx: number, fz: number, friend: boolean, selected: boolean): void {
     const out = this.at(dx, dz, 4), g = this.g, { x, y } = this.p;

@@ -4,13 +4,13 @@
  * Server snapshots then correct that prediction (reconciliation) and feed the interpolation buffers
  * every other aircraft and missile is drawn from.
  */
-import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
+import { Euler, Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, ownsAircraft, upgradedDef, type AircraftDef, GUN_LOCK_TRACK, gunLockRange } from '../shared/aircraft.ts';
 import { XMAS, santaPath } from '../shared/xmas.ts';
 import { hideEventResult, showAchievement, showEventResult } from './ui/eventUi.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
-import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type NavalBase, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import { RANKS } from '../shared/ranks.ts';
 import { tagged } from '../shared/social.ts';
@@ -22,15 +22,16 @@ import {
 import { DT } from '../shared/room.ts';
 import * as W from '../shared/weapons.ts';
 import * as S from '../shared/supply.ts';
+import * as N from '../shared/ship.ts';
 import { SIDE_NAME, relation } from './sides.ts';
 import { isMajor, pickObjectives, type ObjectivePick } from './objectives.ts';
 import { GUN_LOCK, GUN_LOCK_END, groundGuard, gunLockKeys, gunLockStick, newGunLock, stepGunLock, type GunLockLimits } from './gunLock.ts';
 import { DIVE_KEEP, diveHold, keyboardControls, type DiveHold, type KeyCommand } from './flyByWire.ts';
 import type { Game } from './game.ts';
 import { LocalLink, type Incoming, type Link } from './net.ts';
-import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
+import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial, planeParts } from './render/models.ts';
 import { profile } from './profile.ts';
-import { labelFade, CAMERAS, activeKeys, keyFlight, keyName, saveSettings } from './settings.ts';
+import { labelFade, CAMERAS, SHIP_CAMERAS, activeKeys, keyFlight, keyName, saveSettings, shipAim, shipHelm } from './settings.ts';
 import { spectateList, spectatePick, spectateStep } from './spectate.ts';
 import { Track } from './track.ts';
 
@@ -38,10 +39,11 @@ import { Track } from './track.ts';
 const INTERP_MS = 130;
 const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0), ZERO = new Vector3();
 const va = new Vector3(), vb = new Vector3(), vc = new Vector3(), qa = new Quaternion(), m4 = new Matrix4();
+const eu = new Euler(0, 0, 0, 'YXZ');
 const COIN_TEXT: Record<RewardReason, string> = {
   kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus', complex: 'Whole site destroyed', streak: 'Kill streak bonus',
   multi: 'Multi-target bonus',
-  win: 'Victory bonus', match: 'Match completed', death: '', thief: 'Christmas Thief',
+  win: 'Victory bonus', match: 'Match completed', death: '', thief: 'Christmas Thief', ship: 'Warship sunk',
 };
 const range = (d: number): string => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`);
 
@@ -116,6 +118,11 @@ export class Session {
   private targetSel = -1; private targetLine = '';
   private earned = 0; private balance = -1; private helpUntil = performance.now() + 45_000;
   private gunT = 0; private gunIdx = 0; private gunSoundT = 0;
+  /** Warships: the engine order (-1 full astern to 1 full ahead), the rudder, how long the aim keys have been held, and where the mounts point. */
+  private shipOrder = 0; private shipRudder = 0; private aimRamp = 0; private aimQ = new Quaternion();
+  /** Hulls on their way to the bottom: the mesh, seconds since the ship was lost, and which way it rolls over. */
+  private wrecks: { mesh: Mesh; t: number; side: number; len: number; top: number }[] = [];
+  private navalNear: NavalBase | null = null; private deathR = 70;
   // Targeting and warnings.
   private lockId = -1; private lockT = 0; private lockReady = false; private lockSoundT = 0; private warnT = 0; private alarmT = 0; private oob = 0;
   // Camera.
@@ -181,11 +188,11 @@ export class Session {
   resync(): void { this.adopt = true; }
 
   /** What the tutorial needs to know about the pilot's aircraft this frame. */
-  tutor(): { alive: boolean; pos: Vector3; speed: number; heading: number; nose: number; throttle: number; own: OwnSnap | null; def: AircraftDef; lockReady: boolean; lockId: number; sel: number; gun: { phase: string; id: number } } {
+  tutor(): { alive: boolean; pos: Vector3; speed: number; heading: number; nose: number; throttle: number; own: OwnSnap | null; def: AircraftDef; lockReady: boolean; lockId: number; sel: number; gun: { phase: string; id: number }; aimYaw: number; aimPitch: number } {
     const f = va.copy(FWD).applyQuaternion(this.quat);
     return {
       alive: this.alive, pos: this.pos, speed: this.pred.vel.length(), heading: Math.atan2(-f.x, -f.z), nose: f.y, throttle: this.throttle,
-      own: this.own, def: this.def, lockReady: this.lockReady, lockId: this.lockId, sel: this.targetSel, gun: this.gl,
+      own: this.own, def: this.def, lockReady: this.lockReady, lockId: this.lockId, sel: this.targetSel, gun: this.gl, aimYaw: this.aimYaw, aimPitch: this.aimPitch,
     };
   }
 
@@ -210,6 +217,7 @@ export class Session {
     this.link.leave();
     for (const v of this.planes.values()) this.game.scene.remove(v.model.root);
     for (const m of this.missiles.values()) this.game.scene.remove(m.mesh);
+    for (const w of this.wrecks) this.game.scene.remove(w.mesh);
     this.game.hud.votePanel(null, -1);
     this.game.hud.onVote = null;
     this.game.hud.show(false);
@@ -271,6 +279,7 @@ export class Session {
         break;
       case 'loadout':
         if (AIRCRAFT[m.a]) { this.myAircraft = m.a; this.def = upgradedDef(aircraftDef(m.a), m.lv); }
+        if (m.no) this.game.hud.center(m.no === 2 ? 'FLEET AT ITS LIMIT' : 'NO SEA TO SAIL', `${m.no === 2 ? `Your side already has ${N.SHIP_LIMIT} crewed warships out` : 'Warships sail in Team Deathmatch, Ground War and Practice on the island maps'} · flying the ${aircraftDef(m.a).name}`, 4200);
         break;
       case 'welcome': // resumed after a reconnect: resynchronise the clock and buffers
         this.clocked = false;
@@ -377,6 +386,8 @@ export class Session {
     else if (this.alive) {
       this.alive = false; this.own = null;
       this.deathPos.copy(this.pos);
+      this.deathR = this.def.ship ? 70 + this.def.ship.len : 70;
+      if (this.def.ship) this.deathPos.y = this.def.ship.top * 0.5;
       this.respawnAt = now + W.RESPAWN_MS;
       this.specId = -1; this.specFresh = true;
     }
@@ -387,7 +398,7 @@ export class Session {
     this.own = o;
     const f = o.f, t = this.scratch, def = o.boost > 0 ? boostedDef(this.def) : this.def;
     t.pos.set(f[0], f[1], f[2]); t.quat.set(f[3], f[4], f[5], f[6]); t.vel.set(f[7], f[8], f[9]); t.ang.set(f[10], f[11], f[12]); t.throttle = f[13];
-    for (const p of this.pending) { stepFlight(t, p.inp, def, DT); runwayRoll(t, DT); }
+    for (const p of this.pending) { if (def.ship) N.stepShip(t, p.inp, def, DT); else { stepFlight(t, p.inp, def, DT); runwayRoll(t, DT); } }
     if (!this.alive || this.adopt) {
       // Just spawned: adopt the server state outright and point the controls where the nose points.
       this.alive = true; this.adopt = false;
@@ -398,7 +409,9 @@ export class Session {
       this.aimYaw = Math.atan2(-va.x, -va.z);
       this.aimPitch = Math.asin(clamp(va.y, -1, 1));
       this.stickX = this.stickY = 0;
-      this.throttle = 0.8;
+      this.throttle = this.def.ship ? 0 : 0.8;
+      this.shipOrder = this.shipRudder = 0;
+      if (this.def.ship) this.aimPitch = 0.12;
       this.lockId = -1; this.oob = 0;
       this.kPitch = this.kTurn = this.kRoll = 0; this.leveling = false; this.dive.on = false; this.gl = newGunLock();
       this.holdPitch = this.aimPitch;
@@ -489,8 +502,9 @@ export class Session {
           break;
         }
         case 'bomb':
-          g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz), (e.o === this.myId ? this.def : this.planes.get(e.o)?.model.def)?.fx ?? 0);
-          if (e.o === this.myId) g.sfx.missile(0.12);
+          g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz), e.s ? 3 : (e.o === this.myId ? this.def : this.planes.get(e.o)?.model.def)?.fx ?? 0);
+          if (e.s) { g.fx.muzzle(va, vc.set(0, 0, 0)); g.fx.explosion(va, 0.22); g.sfx.explosion(va.distanceTo(ear), 0.5); if (e.o === this.myId) this.shake = Math.min(1.2, this.shake + 0.35); }
+          else if (e.o === this.myId) g.sfx.missile(0.12);
           break;
         case 'tgt':
           this.targetHp[e.id] = e.hp;
@@ -510,7 +524,7 @@ export class Session {
           this.targetHp[e.id] = 0;
           g.targets.set(e.id, false);
           const t = GROUND_TARGETS[e.id];
-          if (t && e.by >= 0) hud.feed(this.name(e.by), this.isFriend(e.by), e.w === 'bomb' ? 'bombed' : 'destroyed', TARGET_KINDS[t.type].name, this.friendlyTarget(t));
+          if (t && e.by >= 0) hud.feed(this.name(e.by), this.isFriend(e.by), e.w === 'bomb' ? 'bombed' : e.w === 'shell' ? 'shelled' : 'destroyed', TARGET_KINDS[t.type].name, this.friendlyTarget(t));
           break;
         }
         case 'flak': {
@@ -524,17 +538,19 @@ export class Session {
           break;
         case 'kill': {
           const victim = this.name(e.victim), vf = this.isFriend(e.victim), wreck = this.planes.get(e.victim);
-          if (wreck && (wreck.shown || e.victim === this.myId)) g.fx.wreck(wreck.pos, wreck.vel);
+          const hull = wreck?.model.def.ship;
+          if (wreck && hull && (wreck.shown || e.victim === this.myId)) this.sink(wreck);
+          else if (wreck && (wreck.shown || e.victim === this.myId)) g.fx.wreck(wreck.pos, wreck.vel);
           if (e.killer >= 0) {
-            const verb = e.w === 'missile' ? 'missiled' : e.w === 'gun' ? 'shot down' : e.w === 'bomb' ? 'bombed' : 'forced down';
+            const verb = hull ? 'sank' : e.w === 'missile' ? 'missiled' : e.w === 'gun' ? 'shot down' : e.w === 'bomb' ? 'bombed' : 'forced down';
             hud.feed(this.name(e.killer), this.isFriend(e.killer), verb, victim, vf, e.assists.length ? `(+${e.assists.length} assist)` : '');
           } else hud.feed('', false, e.w === 'boundary' ? 'Out of bounds:' : e.w === 'aa' ? 'Shot down by flak:' : 'Crashed:', victim, vf);
-          if (e.killer === this.myId) hud.center('ENEMY DOWN', `${victim}  +100`, 2200);
+          if (e.killer === this.myId) hud.center(hull ? 'WARSHIP SUNK' : 'ENEMY DOWN', `${victim}  +100`, 2200);
           else if (e.assists.includes(this.myId)) hud.center('ASSIST', `${victim}  +50`, 1800);
           if (e.victim === this.myId) {
             this.streak = 0;
             this.killerId = e.killer;
-            hud.center(e.killer >= 0 ? `SHOT DOWN BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : 'YOU CRASHED', '', 3000);
+            hud.center(e.killer >= 0 ? `${hull ? 'SUNK' : 'SHOT DOWN'} BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : 'YOU CRASHED', '', 3000);
           }
           break;
         }
@@ -556,11 +572,12 @@ export class Session {
     if (inp.actHit('camera')) {
       s.camera = (s.camera + 1) % CAMERAS.length;
       saveSettings(s);
-      g.hud.center('', `${CAMERAS[s.camera]} camera`, 900);
+      g.hud.center('', `${(this.def.ship ? SHIP_CAMERAS : CAMERAS)[s.camera]} camera`, 900);
     }
     const k = 0.0016 * s.sensitivity, inv = s.invertY ? -1 : 1;
     const level = inp.actHit('level');
-    if (s.control === 'mouseAim') {
+    if (this.def.ship) this.shipControls(dt, level);
+    else if (s.control === 'mouseAim') {
       this.aimYaw -= inp.mouseX * k;
       this.aimPitch = clamp(this.aimPitch - inp.mouseY * k * inv, -1.5, 1.5);
       // A dive pushed into with the pitch keys takes the aim point with it, so letting go does not pull the nose back up.
@@ -582,7 +599,8 @@ export class Session {
     }
     const cp = Math.cos(this.aimPitch);
     this.aim.set(-Math.sin(this.aimYaw) * cp, Math.sin(this.aimPitch), -Math.cos(this.aimYaw) * cp);
-    this.throttle = clamp(this.throttle + inp.axis('throttleUp', 'throttleDown') * 0.7 * dt - inp.wheel * 0.08, 0, 1);
+    if (!this.def.ship) this.throttle = clamp(this.throttle + inp.axis('throttleUp', 'throttleDown') * 0.7 * dt - inp.wheel * 0.08, 0, 1);
+    this.aimQ.setFromEuler(eu.set(this.aimPitch, this.aimYaw, 0, 'YXZ'));
     if (inp.mouseHit(2) || inp.actHit('missile')) this.wantMissile = true;
     if (inp.actHit('reload')) this.wantReload = true;
     if (inp.actHit('boost') && this.def.boost && this.alive) {
@@ -595,13 +613,13 @@ export class Session {
       else if (cd > 0) g.hud.center('', `Christmas Spirit ready in ${Math.ceil(cd)} s`, 1000);
       else this.wantBoost = true;
     }
-    if (inp.actHit('flare')) {
+    if (inp.actHit('flare') && !this.def.ship) {
       if (this.alive && (this.own?.flares ?? 0) <= 0) g.hud.center('', 'No flares left · resupply at a friendly airfield', 1400);
       else this.wantFlare = true;
     }
     if (inp.actHit('target')) this.cycleTarget();
     if (inp.actHit('objective')) this.cycleObjective();
-    if (level) { this.leveling = true; this.holdPitch = 0; }
+    if (level && !this.def.ship) { this.leveling = true; this.holdPitch = 0; }
     // Waiting to respawn: step through the aircraft that may be watched. None of this reaches the server.
     if (!this.alive) {
       if (inp.actHit('turnRight') || inp.hit('ArrowRight') || inp.mouseHit(0)) this.stepSpectate(1);
@@ -644,7 +662,12 @@ export class Session {
       const steering = this.gl.phase === 'locked' && this.leadId === this.gl.id;
       let assisted = false;
       if (steering && ++this.glGuardN % 3 === 0) this.guardGround();
-      if (keyFlight(s.control)) {
+      if (this.def.ship) {
+        // A ship: the helm is an engine order and a rudder; the weapons go where the aim points, whatever the hull is doing.
+        pkt.yaw = this.shipRudder; pkt.throttle = Math.abs(this.shipOrder);
+        if (this.shipOrder < 0) pkt.buttons |= BTN_BRAKE;
+        pkt.aimYaw = this.aimYaw; pkt.aimPitch = this.aimPitch;
+      } else if (keyFlight(s.control)) {
         // Keys ease in and out so a tap is a small correction; sensitivity sets how quickly and how far.
         const rate = clamp(DT * 5 * s.sensitivity, 0.05, 1), gain = clamp(0.45 + 0.4 * s.sensitivity, 0.5, 1);
         // Letting go takes effect about three times faster than pressing, so the aircraft stops where the pilot meant.
@@ -684,7 +707,7 @@ export class Session {
       if (inp.mouseDown(0) || inp.act('fire')) pkt.buttons |= BTN_FIRE;
       // While the gun lock steers the rounds are not guided as well: one aid at a time.
       if (s.aimAssist && this.gl.phase !== 'locked') pkt.buttons |= BTN_ASSIST;
-      if (inp.act('brake')) pkt.buttons |= BTN_BRAKE;
+      if (inp.act('brake') && !this.def.ship) pkt.buttons |= BTN_BRAKE;
       if (inp.act('bomb')) pkt.buttons |= BTN_BOMB;
       if (this.wantMissile) pkt.buttons |= BTN_MISSILE;
       if (this.wantReload) pkt.buttons |= BTN_RELOAD;
@@ -704,18 +727,68 @@ export class Session {
 
     const def = this.def;
     copyFlightState(this.prev, this.pred);
-    stepFlight(this.pred, fi, (this.own?.boost ?? 0) > 0 ? boostedDef(def) : def, DT);
-    runwayRoll(this.pred, DT);
+    if (def.ship) N.stepShip(this.pred, fi, def, DT);
+    else { stepFlight(this.pred, fi, (this.own?.boost ?? 0) > 0 ? boostedDef(def) : def, DT); runwayRoll(this.pred, DT); }
 
     // Show our own gunfire immediately; the server decides what it actually hits.
     const own = this.own;
     if ((pkt.buttons & BTN_FIRE) !== 0 && own && own.ammo > 0 && own.reload <= 0 && this.match?.phase !== 'ended') {
       this.gunT -= DT;
       // With the crosshair in the aim box the server guides the rounds, so draw them going to the aim point.
-      const to = this.assistState === 2 && this.leadId >= 0 ? va.copy(this.lead).normalize() : null;
+      const to = this.assistState === 2 && this.leadId >= 0 ? va.copy(this.lead).normalize() : def.ship ? va.copy(this.aim) : null;
       while (this.gunT <= 0) { this.gunT += 120 / def.gun.rpm; this.tracer(this.pred.pos, this.pred.quat, this.pred.vel, def, this.gunIdx++, to); }
       if ((this.gunSoundT -= DT) <= 0) { this.gunSoundT = 0.09; g.sfx.gun(); }
     } else this.gunT = 0;
+  }
+
+  /**
+   * A warship's controls. The helm: W/S or the up and down arrows move the engine order, which stays where it is left (X stops
+   * the engines); A/D or the left and right arrows put the rudder over. The weapons are aimed apart from the hull with whatever
+   * the captain flies with: the other set of keys under either keyboard scheme, the pointer under pointer steering, the captured
+   * mouse otherwise. Under the pointer and mouse schemes both sets of keys are the helm.
+   */
+  private shipControls(dt: number, stop: boolean): void {
+    const inp = this.game.input, s = this.game.settings;
+    const ax = (plus: string, minus: string): number => (inp.down(plus) ? 1 : 0) - (inp.down(minus) ? 1 : 0);
+    let ahead = 0, turn = 0;
+    if (s.control !== 'arrows') { ahead += ax('KeyW', 'KeyS'); turn += ax('KeyD', 'KeyA'); }
+    if (s.control !== 'keyboard') { ahead += ax('ArrowUp', 'ArrowDown'); turn += ax('ArrowRight', 'ArrowLeft'); }
+    if (!this.alive) ahead = turn = 0;
+    this.shipOrder = stop ? 0 : clamp(this.shipOrder + clamp(ahead, -1, 1) * 0.8 * dt, -1, 1);
+    this.shipRudder = clamp(turn, -1, 1);
+    this.throttle = Math.abs(this.shipOrder);
+    const gain = clamp(s.sensitivity, 0.5, 1.6), inv = s.invertY ? -1 : 1;
+    if (keyFlight(s.control)) {
+      const left = s.control === 'keyboard' ? ax('ArrowLeft', 'ArrowRight') : ax('KeyA', 'KeyD'), up = s.control === 'keyboard' ? ax('ArrowUp', 'ArrowDown') : ax('KeyW', 'KeyS');
+      // A tap is a fine correction; a held key gathers speed.
+      this.aimRamp = left !== 0 || up !== 0 ? Math.min(1, this.aimRamp + dt * 1.8) : 0.15;
+      this.aimYaw += left * 1.5 * gain * this.aimRamp * dt;
+      this.aimPitch += up * 0.8 * gain * this.aimRamp * dt;
+    } else if (s.control === 'pointer') {
+      // The pointer's distance left or right of centre is how fast the mounts swing; its height is their elevation.
+      const a = Math.max(0, Math.abs(inp.px) - 0.08) / 0.92;
+      this.aimYaw -= Math.sign(inp.px) * a * (0.5 + 0.5 * a) * 2.4 * gain * dt;
+      this.aimPitch += (0.12 - inp.py * 0.85 * inv - this.aimPitch) * Math.min(1, dt * 8);
+    } else {
+      const k = 0.0016 * s.sensitivity;
+      this.aimYaw -= inp.mouseX * k;
+      this.aimPitch -= inp.mouseY * k * inv;
+    }
+    this.aimPitch = clamp(this.aimPitch, N.AIM_MIN, N.AIM_MAX);
+  }
+
+  /** A ship that has been lost stays in sight while she goes down: her whole hull as one mesh, rolled over and sunk by `updateViews`. */
+  private sink(v: PlaneView): void {
+    const sh = v.model.def.ship, g = this.game;
+    if (!sh || this.wrecks.length >= 4) return;
+    const mesh = new Mesh(planeParts(v.aircraft, v.accent, v.model.skin).lo, planeMaterial);
+    mesh.rotation.order = 'YXZ';
+    mesh.position.copy(v.pos);
+    mesh.rotation.y = N.headingOf(v.quat);
+    g.scene.add(mesh);
+    this.wrecks.push({ mesh, t: 0, side: Math.random() < 0.5 ? -1 : 1, len: sh.len, top: sh.top });
+    g.fx.explosion(va.copy(v.pos).setY(sh.top * 0.5), 2.4);
+    g.sfx.explosion(va.distanceTo(g.camera.position), 1);
   }
 
   /** Gun lock: how much clear air lies under the next three seconds of flight, and what the assist may do about it. */
@@ -733,7 +806,7 @@ export class Session {
     vb.set(m[0], m[1], m[2] - 1).applyQuaternion(quat).add(pos);
     if (dir) vc.copy(dir); else vc.copy(FWD).applyQuaternion(quat);
     vc.multiplyScalar(W.BULLET_SPEED).add(vel);
-    this.game.fx.tracer(vb, vc, W.BULLET_LIFE * 0.85, def.fx ?? 0);
+    this.game.fx.tracer(vb, vc, (def.ship ? def.ship.gunLife : W.BULLET_LIFE) * 0.85, def.fx ?? 0);
     this.game.fx.muzzle(vb, vel);
   }
 
@@ -755,25 +828,49 @@ export class Session {
       if (me) {
         let ready = 0;
         this.own?.pylons.forEach((c, i) => { if (c <= 0) ready |= 1 << i; });
-        v.model.update(dt, this.ctl.pitch, this.ctl.yaw, this.ctl.roll, (this.own?.boost ?? 0) > 0 ? 1.7 : this.pred.throttle, ready, true);
+        if (this.def.ship) v.model.update(dt, this.aimPitch / (Math.PI / 2), this.shipRudder, (this.aimYaw - N.headingOf(this.quat)) / Math.PI, Math.abs(this.pred.throttle), 0, true);
+        else v.model.update(dt, this.ctl.pitch, this.ctl.yaw, this.ctl.roll, (this.own?.boost ?? 0) > 0 ? 1.7 : this.pred.throttle, ready, true);
       } else {
         v.model.update(dt, v.pitch, v.yaw, v.roll, (v.flags & PF_BOOST) !== 0 ? 1.7 : v.throttle, 0xf, near);
         if ((v.flags & PF_FIRING) !== 0) {
           const def = v.model.def;
           v.gunT -= dt;
-          while (v.gunT <= 0) { v.gunT += 120 / def.gun.rpm; this.tracer(v.pos, v.quat, v.vel, def, v.gunIdx++); }
+          // Another ship's rounds leave along where its mounts are trained, which the snapshot carries in place of a stick.
+          const to = def.ship ? N.aimDir(N.headingOf(v.quat) + v.roll * Math.PI, v.pitch * (Math.PI / 2), va) : null;
+          while (v.gunT <= 0) { v.gunT += 120 / def.gun.rpm; this.tracer(v.pos, v.quat, v.vel, def, v.gunIdx++, to); }
         } else v.gunT = 0;
       }
-      const stage = W.damageStage(v.hp);
+      const stage = W.damageStage(v.hp), hull = v.model.def.ship;
       if (stage && near && (v.smokeT -= dt) <= 0) {
         v.smokeT = g.fx.damageInterval(stage);
-        g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage, v.model.def.fx ?? 0);
+        // A ship burns amidships, and from more than one place once she is badly hurt.
+        if (hull) g.fx.damageTrail(vb.set((Math.random() - 0.5) * hull.beam * 0.5, hull.top * 0.5, (Math.random() - 0.5) * hull.len * (stage > 1 ? 0.6 : 0.15)).applyQuaternion(v.quat).add(v.pos), stage, 0);
+        else g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage, v.model.def.fx ?? 0);
+      }
+      // Under way: a wake astern and a bow wave, scaled to the hull and its speed.
+      if (hull && near && (v.sparkT -= dt) <= 0) {
+        const sp = v.vel.length();
+        v.sparkT = sp > 2 ? 0.09 : 0.5;
+        if (sp > 2) {
+          g.fx.wake(vb.set((Math.random() - 0.5) * hull.beam * 0.7, 0.4, hull.len * 0.5).applyQuaternion(v.quat).add(v.pos), hull.beam * 0.45, sp);
+          const side = Math.random() < 0.5 ? -1 : 1;
+          g.fx.wake(vb.set(side * hull.beam * 0.2, 0.5, -hull.len * 0.42).applyQuaternion(v.quat).add(v.pos), hull.beam * 0.22, sp);
+        }
       }
       // A sleigh leaves a thin trail of sparks behind its runners.
       if (v.model.def.fx && near && (v.sparkT -= dt) <= 0) {
         v.sparkT = 0.07;
         g.fx.sparkle(vb.set((Math.random() - 0.5) * 2.2, -1.1, 5.2).applyQuaternion(v.quat).add(v.pos), v.model.def.fx);
       }
+    }
+    // Sinking hulls: over she goes, down by the stern, burning until the sea closes over her.
+    for (let i = this.wrecks.length - 1; i >= 0; i--) {
+      const w = this.wrecks[i], t = (w.t += dt), k = Math.min(1, t / 7);
+      w.mesh.rotation.set(0.3 * k * k, w.mesh.rotation.y, w.side * (0.15 + 0.75 * k));
+      w.mesh.position.y = -(w.top + 4) * k * k;
+      if (Math.random() < dt * 7 * (1 - k)) g.fx.damageTrail(vb.set((Math.random() - 0.5) * w.len * 0.6, w.top * 0.4 * (1 - k), 0).applyEuler(eu.set(0, w.mesh.rotation.y, 0)).add(w.mesh.position).setY(Math.max(1, w.top * 0.5 * (1 - k))), 3, 0);
+      if (t < 2.4 && Math.random() < dt * 2.2) g.fx.explosion(vb.set((Math.random() - 0.5) * w.len * 0.7, w.top * 0.4, 0).applyEuler(eu.set(0, w.mesh.rotation.y, 0)).add(w.mesh.position).setY(w.top * 0.4), 0.5 + Math.random() * 0.6);
+      if (t > 7.5) { g.scene.remove(w.mesh); this.wrecks.splice(i, 1); }
     }
     for (const m of this.missiles.values()) {
       m.mesh.visible = m.track.sample(this.renderTime, m.pos, qa, m.vel);
@@ -883,7 +980,20 @@ export class Session {
     if (this.alive) {
       const mouseAim = s.control === 'mouseAim';
       const fwd = va.copy(FWD).applyQuaternion(this.quat);
-      if (s.camera === 2) {
+      const hull = this.def.ship;
+      if (hull) {
+        // A ship's camera looks where the weapons point and swings round the ship with them: the hull turns underneath it.
+        this.camQ.slerp(this.aimQ, 1 - Math.exp(-14 * dt));
+        if (s.camera === 1) {
+          const c = this.def.cockpit;
+          cam.position.set(c[0], c[1] + 1.5, c[2]).applyQuaternion(this.quat).add(this.pos);
+        } else {
+          // Chase, and a higher, wider view on the third setting. The eye stays above the sea however high the guns are raised.
+          const far = s.camera === 2 ? 2 : 1, back = (hull.len * 0.78 + 30) * far, up = (hull.top * 1.5 + 10) * (far === 2 ? 2.2 : 1);
+          cam.position.set(Math.sin(this.aimYaw) * back, up, Math.cos(this.aimYaw) * back).add(this.pos);
+        }
+        cam.quaternion.copy(this.camQ);
+      } else if (s.camera === 2) {
         // Bomb sight: look down and ahead along the heading, so the ground scrolls toward the impact marker.
         const h = Math.hypot(fwd.x, fwd.z);
         if (h > 0.15) {
@@ -913,7 +1023,7 @@ export class Session {
           cam.quaternion.copy(this.camQ);
         }
       }
-      fov += clamp(this.pred.vel.length() / this.def.maxSpeed - 0.6, 0, 0.7) * (s.camera === 2 ? 0 : 16);
+      if (!hull) fov += clamp(this.pred.vel.length() / this.def.maxSpeed - 0.6, 0, 0.7) * (s.camera === 2 ? 0 : 16);
     } else {
       const sv = this.spectated();
       if (sv) {
@@ -925,7 +1035,9 @@ export class Session {
         qa.setFromRotationMatrix(m4.lookAt(ZERO, f, vb));
         if (this.specFresh) { this.specQ.copy(qa); }
         else this.specQ.slerp(qa, 1 - Math.exp(-5 * dt));
-        vc.set(0, 6.4, 24).applyQuaternion(this.specQ).add(sv.pos);
+        const sh = sv.model.def.ship;
+        if (sh) vc.set(0, sh.top + 8, sh.len * 0.7 + 24).applyQuaternion(this.specQ).add(sv.pos);
+        else vc.set(0, 6.4, 24).applyQuaternion(this.specQ).add(sv.pos);
         // A new subject: glide across for a moment if it is near, cut if it is far away.
         if (this.specFresh && this.specCam.distanceToSquared(vc) > 1500 * 1500) this.specCam.copy(vc);
         else this.specCam.lerp(vc, 1 - Math.exp(-(this.specFresh ? 4 : 12) * dt));
@@ -935,7 +1047,7 @@ export class Session {
       } else {
         // Death camera: slow orbit around the wreck.
         this.orbit += dt * 0.35;
-        cam.position.set(this.deathPos.x + Math.cos(this.orbit) * 70, this.deathPos.y + 28, this.deathPos.z + Math.sin(this.orbit) * 70);
+        cam.position.set(this.deathPos.x + Math.cos(this.orbit) * this.deathR, this.deathPos.y + 28 + (this.deathR - 70) * 0.25, this.deathPos.z + Math.sin(this.orbit) * this.deathR);
         cam.lookAt(this.deathPos);
         this.specCam.copy(cam.position);
       }
@@ -980,7 +1092,12 @@ export class Session {
     if ((this.impactT -= dt) <= 0) {
       this.impactT = 0.1;
       this.impactOk = false;
-      if ((this.own?.bombs ?? 0) > 0) {
+      const hull = this.def.ship;
+      if (hull && (this.own?.bombs ?? 0) > 0) {
+        // Fall of shot: where a shell fired now, at this elevation, would come down.
+        N.shellImpact(vb.set(0, hull.top * 0.45, -hull.len * 0.3).applyQuaternion(this.quat).add(this.pos), this.aim, this.impact);
+        this.impactOk = true;
+      } else if ((this.own?.bombs ?? 0) > 0) {
         const p = vb.set(0, -1.6, 0).applyQuaternion(this.quat).add(this.pos), v = vc.copy(this.pred.vel), h = 0.1;
         for (let i = 0; i < 250; i++) {
           v.y -= W.BOMB_GRAVITY * h;
@@ -1014,7 +1131,7 @@ export class Session {
     const guide = assist && dist <= W.ASSIST_RANGE;
     const box = assist && W.aimBoxInRange(dist, away, this.glOn ? gunLockRange(this.def) : 0);
     if ((!box && !lock) || dist < 15 || (v.flags & PF_PROTECTED) !== 0) return;
-    const l = vc.copy(this.lead).applyQuaternion(qa.copy(this.quat).invert());
+    const l = vc.copy(this.lead).applyQuaternion(qa.copy(this.def.ship ? this.aimQ : this.quat).invert());
     const inside = l.z < 0 && Math.abs(Math.atan2(l.x, -l.z)) < half && Math.abs(Math.atan2(l.y, -l.z)) < half;
     // A long gun lock looks for ground along more of the line (one sample every 150 m or so, sixteen at most).
     const n = lock || !guide ? Math.min(16, Math.max(6, Math.ceil(dist / 150))) : 6;
@@ -1034,7 +1151,9 @@ export class Session {
     this.assistState = 0;
     if (this.alive) {
       this.scanGround(dt);
-      const fwd = va.copy(FWD).applyQuaternion(this.quat);
+      // Everything sighted is sighted along the nose; on a ship, along the weapons.
+      const hull = this.def.ship, lockR = hull ? hull.lockRange : W.LOCK_RANGE;
+      const fwd = hull ? va.copy(this.aim) : va.copy(FWD).applyQuaternion(this.quat);
       const stock = this.own?.missiles ?? 0;
       const canLock = stock > 0 && (this.own?.pylons.some((c) => c <= 0) ?? false);
       let sel = this.planes.get(this.targetSel) ?? null;
@@ -1042,7 +1161,7 @@ export class Session {
       let best = -1, bestAng = W.LOCK_CONE, lead: PlaneView | null = null, leadAng = 0.45;
       // Gun lock, from the same pass: the enemy nearest the crosshair that may be acquired, and whether the current one still holds.
       const gl = this.gl, G = GUN_LOCK, tracking = gl.phase === 'locked', glR = gunLockRange(this.def);
-      const glOn = this.glOn = (g.settings.gunLock || this.gunLockLesson) && this.match?.phase !== 'ended';
+      const glOn = this.glOn = (g.settings.gunLock || this.gunLockLesson) && this.match?.phase !== 'ended' && !hull;
       // How far off an enemy may be and still be given the aim point: as far as the box can reach.
       const leadR = glOn && g.settings.aimAssist ? Math.max(1400, glR) : 1400;
       let glBest = -1, glAng: number = G.cone, glHeld = false, glChosen = -1;
@@ -1054,7 +1173,7 @@ export class Session {
           if (dist < glR && ang < G.cone) { if (ang < glAng) { glAng = ang; glBest = v.id; } if (v === sel) glChosen = v.id; }
           if (v.id === gl.id) glHeld = tracking ? dist < glR * GUN_LOCK_TRACK && ang < G.trackCone : dist < glR && ang < G.cone;
         }
-        if (canLock && dist < W.LOCK_RANGE && ang < W.LOCK_CONE) {
+        if (canLock && dist < lockR && ang < W.LOCK_CONE) {
           if (v === sel) { best = v.id; bestAng = -1; } else if (ang < bestAng) { bestAng = ang; best = v.id; }
         }
         if (dist < leadR && ang < leadAng) { leadAng = ang; lead = v; }
@@ -1094,7 +1213,9 @@ export class Session {
       }
       if (this.impactOk) hud.impact(this.impact);
       // The nearest field that will take this aircraft, once there is something to fix or reload.
-      if (this.supplyNear >= 0 && this.supplyDist > 250 && this.wantsSupply() > 0) {
+      if (hull) {
+        if (this.navalNear && this.supplyDist > 0 && this.wantsSupply() > 0) hud.supplyMarker(vb.set(this.navalNear.x, 40, this.navalNear.z), this.supplyDist, this.wantsSupply() > 1);
+      } else if (this.supplyNear >= 0 && this.supplyDist > 250 && this.wantsSupply() > 0) {
         const a = AIRFIELDS[this.supplyNear];
         hud.supplyMarker(vb.set(a.x, a.elev + 30, a.z), this.supplyDist, this.wantsSupply() > 1);
       }
@@ -1102,13 +1223,15 @@ export class Session {
       for (const v of this.planes.values()) {
         if (!v.shown || v.id === this.myId) continue;
         if (v.id === this.xm?.id && this.match?.mode === 'xmas') { hud.vip(v.pos, 'SANTA', v.pos.distanceTo(this.pos), v.hp); continue; }
-        hud.marker(v.pos, this.name(v.id), v.pos.distanceTo(this.pos), this.isFriend(v.id), v.id === this.lockId ? lock : -1, v.hp, v === sel);
+        // A ship's marker stands over her masts rather than in the water.
+        const top = v.model.def.ship?.top ?? 0;
+        hud.marker(top ? vb.copy(v.pos).setY(top + 6) : v.pos, (top ? '⚓ ' : '') + this.name(v.id), v.pos.distanceTo(this.pos), this.isFriend(v.id), v.id === this.lockId ? lock : -1, v.hp, v === sel);
       }
       const shown = sel ?? target ?? null;
       if (shown) {
         const d = shown.pos.distanceTo(this.pos);
         if (sel) hud.selected(sel.pos, d);
-        const state = shown.id !== this.lockId ? (stock <= 0 ? 'NO MISSILES' : d > W.LOCK_RANGE ? 'OUT OF RANGE' : !canLock ? 'RELOADING' : 'NOT IN SIGHT')
+        const state = shown.id !== this.lockId ? (stock <= 0 ? 'NO MISSILES' : d > lockR ? 'OUT OF RANGE' : !canLock ? 'RELOADING' : 'NOT IN SIGHT')
           : lock >= 1 ? 'LOCKED · FIRE' : `LOCKING ${Math.round(lock * 100)}%`;
         this.targetLine = `TARGET  ${this.name(shown.id)} · ${shown.model.def.name} · ${range(d)} · HP ${Math.round(shown.hp * 100)}%  —  ${state}`;
       } else if (this.nearSite) {
@@ -1154,7 +1277,7 @@ export class Session {
         this.glBox = this.leadId >= 0 && hud.aimBox(vb.copy(this.pos).add(this.lead), this.leadHalf, this.assistState);
       } else { this.leadId = -1; this.leadBlocked = false; this.glBox = false; }
       hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2 || this.assistState === 5, gl.phase === 'cooldown' ? gl.t / G.cooldown : 0);
-      if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
+      if (!hull && (g.settings.control === 'mouseAim' || g.settings.control === 'pointer')) hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
       if (g.settings.minimap) {
         const map = hud.map, zoom = g.settings.mapZoom, me = this.roster.get(this.myId)?.[2] ?? -1, teams = isTeamMode(this.match?.mode);
         map.begin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z), zoom, teams ? me : -1, this.match?.mode === 'gw', this.match?.mode === 'xmas' ? santaPath(terrainHeight).pts : null);
@@ -1162,9 +1285,13 @@ export class Session {
           map.site(s.x - this.pos.x, s.z - this.pos.z, s.kind, this.friendlySite(s) ? 'friend' : teams && this.holder(s) >= 0 ? 'enemy' : 'neutral', this.siteAlive[s.id] > 0);
         }
         if (zoom === 0) for (const t of this.near) map.ground(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
-        if (this.wantsSupply() > 0) { const mask = this.supplyMask(); AIRFIELDS.forEach((a, i) => { if (mask & (1 << i)) map.supply(a.x - this.pos.x, a.z - this.pos.z); }); }
+        if (hull) { if (this.navalNear && this.wantsSupply() > 0) map.supply(this.navalNear.x - this.pos.x, this.navalNear.z - this.pos.z); }
+        else if (this.wantsSupply() > 0) { const mask = this.supplyMask(); AIRFIELDS.forEach((a, i) => { if (mask & (1 << i)) map.supply(a.x - this.pos.x, a.z - this.pos.z); }); }
+        for (const b of MAP.naval) map.naval(b.x - this.pos.x, b.z - this.pos.z, !teams || b.team === me);
+        if (hull) map.ship(0, 0, N.headingOf(this.quat), true, false);
         for (const v of this.planes.values()) {
-          if (v.shown && v.id === this.xm?.id && this.match?.mode === 'xmas') map.vip(v.pos.x - this.pos.x, v.pos.z - this.pos.z);
+          if (v.shown && v.id !== this.myId && v.model.def.ship) map.ship(v.pos.x - this.pos.x, v.pos.z - this.pos.z, N.headingOf(v.quat), this.isFriend(v.id), v.id === this.targetSel);
+          else if (v.shown && v.id === this.xm?.id && this.match?.mode === 'xmas') map.vip(v.pos.x - this.pos.x, v.pos.z - this.pos.z);
           else if (v.shown && v.id !== this.myId) map.plane(v.pos.x - this.pos.x, v.pos.z - this.pos.z, v.vel.x, v.vel.z, this.isFriend(v.id), v.id === this.targetSel);
         }
         for (const m of this.missiles.values()) map.missile(m.pos.x - this.pos.x, m.pos.z - this.pos.z);
@@ -1183,6 +1310,7 @@ export class Session {
   private wantsSupply(): number {
     const o = this.own, def = this.def;
     if (!o || !this.alive) return 0;
+    if (def.ship) return o.hp < def.hp * 0.4 || o.missiles === 0 ? 2 : o.hp < def.hp * 0.85 || o.missiles < def.missiles * 0.6 || o.bombs < def.bombs * 0.3 ? 1 : 0;
     if (o.hp < def.hp * 0.45 || (o.missiles === 0 && o.flares === 0)) return 2;
     return o.hp < def.hp * 0.9 || o.missiles < def.missiles || o.flares < flaresOf(def) || (def.bombs > 0 && o.bombs === 0) ? 1 : 0;
   }
@@ -1191,6 +1319,16 @@ export class Session {
   private supplyStatus(): { line: string; frac: number; on: boolean } {
     const o = this.own, def = this.def, k = activeKeys(this.game.settings);
     if (!o || !this.alive || !o.supply) return { line: '', frac: -1, on: false };
+    if (def.ship) {
+      const frac = (Math.min(1, o.hp / def.hp) + Math.min(1, o.missiles / def.missiles) + Math.min(1, o.bombs / def.bombs)) / 3;
+      switch (o.supply) {
+        case SUPPLY_ACTIVE: return { line: `ALONGSIDE: REPAIRING AND RE-ARMING ${Math.round(frac * 100)}%  ·  hull ${Math.round((100 * o.hp) / def.hp)}%  ·  missiles ${o.missiles}/${def.missiles}  ·  shells ${o.bombs}/${def.bombs}`, frac, on: true };
+        case SUPPLY_FAST: return { line: `NAVAL BASE  ·  TOO FAST: slow below ${Math.round(N.NAVAL_SPEED * 1.944)} knots to come alongside (S or ↓ eases the engines, X stops them)`, frac, on: false };
+        case SUPPLY_COMBAT: return { line: 'NAVAL BASE  ·  no work while you are firing or being hit', frac, on: false };
+        case SUPPLY_FULL: return { line: 'FULLY REPAIRED AND RE-ARMED', frac: -1, on: true };
+      }
+      return { line: '', frac: -1, on: false };
+    }
     const parts = [o.hp / def.hp, o.reload > 0 ? 1 - o.reload : o.ammo / def.gun.ammo, def.missiles ? o.missiles / def.missiles : 1, def.bombs ? o.bombs / def.bombs : 1, o.flares / flaresOf(def)];
     const frac = parts.reduce((a, b) => a + Math.min(1, b), 0) / parts.length;
     switch (o.supply) {
@@ -1239,6 +1377,7 @@ export class Session {
   private helpLine(): string {
     const s = this.game.settings, k = activeKeys(s), n = keyName;
     if (performance.now() > this.helpUntil || this.training) return '';
+    if (this.def.ship) return `${shipHelm(s.control)} · ${shipAim(s.control)} · ${n(k.fire)} anti-aircraft guns · ${n(k.missile)} missile (when locked) · ${n(k.bomb)} cannon · X all stop · ${n(k.camera)} camera`;
     const fly = keyFlight(s.control)
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
       : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
@@ -1248,7 +1387,7 @@ export class Session {
   private updateStatus(dt: number): void {
     const g = this.game, m = this.match, def = this.def, xm = this.xm;
     const speed = this.alive ? this.pred.vel.length() : 0;
-    const outside = this.alive && (Math.abs(this.pos.x) > MAP_HALF || Math.abs(this.pos.z) > MAP_HALF || this.pos.y > MAP_CEILING + 300);
+    const outside = this.alive && !def.ship && (Math.abs(this.pos.x) > MAP_HALF || Math.abs(this.pos.z) > MAP_HALF || this.pos.y > MAP_CEILING + 300);
     this.oob = outside ? this.oob + dt : 0;
     let missileWarn = false;
     for (const mi of this.missiles.values()) if (mi.target === this.myId) missileWarn = true;
@@ -1260,8 +1399,17 @@ export class Session {
     const sup = this.alive ? this.own?.supply ?? 0 : 0;
     if (sup === SUPPLY_FULL && this.supplyWas === SUPPLY_ACTIVE) { g.hud.center('RESUPPLY COMPLETE', 'Repaired and re-armed', 2200); g.sfx.lockOn(); }
     this.supplyWas = sup;
-    this.supplyNear = -1;
-    if (this.alive) {
+    this.supplyNear = -1; this.navalNear = null;
+    if (this.alive && def.ship) {
+      const me = this.roster.get(this.myId)?.[2] ?? -1;
+      let best = 1e9;
+      for (const b of MAP.naval) {
+        if (!N.navalOpen(m?.mode ?? 'practice', me, b)) continue;
+        const d = Math.max(0, Math.hypot(b.x - this.pos.x, b.z - this.pos.z) - N.NAVAL_RADIUS);
+        if (d < best) { best = d; this.navalNear = b; }
+      }
+      this.supplyDist = best;
+    } else if (this.alive) {
       const mask = this.supplyMask();
       let best = 1e9;
       AIRFIELDS.forEach((a, i) => {
@@ -1285,7 +1433,7 @@ export class Session {
       else if (m.mode === 'ffa') {
         const top = this.rows.reduce<RosterRow | null>((a, r) => (!a || r[4] > a[4] ? r : a), null);
         scoreLine = `KILLS ${me?.[4] ?? 0} / ${m.scoreLimit}` + (top && top[0] !== this.myId ? `   ·   Leader: ${top[1]} ${top[4]}` : '');
-      } else scoreLine = this.training ? 'FLIGHT SCHOOL   ·   no coins or XP here' : `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
+      } else scoreLine = this.training ? `${def.ship ? 'NAVAL TRAINING' : 'FLIGHT SCHOOL'}   ·   no coins or XP here` : `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
       if (!practice) {
         const xmas = m.mode === 'xmas';
         if (m.phase === 'playing') timer = `${xmas ? 'ARRIVAL IN ' : ''}${mmss(m.endsAt - serverNow)}`;
@@ -1296,7 +1444,8 @@ export class Session {
     }
     const ground = this.alive ? Math.max(0, terrainHeight(this.pos.x, this.pos.z)) : 0;
     g.hud.status({
-      alive: this.alive, speed, alt: this.pos.y, throttle: this.alive ? this.pred.throttle : 0, brake: this.ctl.brake,
+      alive: this.alive, speed, alt: this.pos.y, throttle: this.alive ? Math.abs(this.pred.throttle) : 0, brake: this.ctl.brake && !def.ship,
+      naval: def.ship ? { order: this.shipOrder, ready: (this.own?.bombs ?? 0) > 0 } : null,
       hp: this.own?.hp ?? 0, maxHp: def.hp, ammo: this.own?.ammo ?? 0, reload: this.own?.reload ?? 0, pylons: this.own?.pylons ?? [],
       shield: this.alive && ((this.planes.get(this.myId)?.flags ?? 0) & PF_PROTECTED) !== 0,
       oobLeft: outside ? Math.max(0, OOB_LIMIT - this.oob) : -1,

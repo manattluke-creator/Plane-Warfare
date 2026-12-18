@@ -16,6 +16,7 @@ import { World } from './render/world.ts';
 import { MAP, keepEveryMap, useMap } from '../shared/map.ts';
 import { Session } from './session.ts';
 import { Tutorial } from './tutorial.ts';
+import { AIRCRAFT } from '../shared/aircraft.ts';
 import { PRESETS, activeKeys, detectQuality, type QualityLevel, type QualityPreset, type Settings } from './settings.ts';
 import { Hud } from './ui/hud.ts';
 
@@ -258,7 +259,8 @@ export class Game {
 
   /** Starts Flight School at lesson `lesson`: an offline practice room that the tutorial drives. */
   startTutorial(name: string, lesson: number): void {
-    const link = new LocalLink(name, this.settings.aircraft, true);
+    // Flight School is flown in an aircraft: a captain who has a ship selected takes the stock one up (the naval lesson provides its own ship).
+    const link = new LocalLink(name, AIRCRAFT[this.settings.aircraft]?.ship ? 0 : this.settings.aircraft, true);
     this.start(link, { t: 'welcome', id: link.playerId, token: '', code: '', name: 'Flight School', mode: 'practice', isPublic: false });
     this.tutorial = new Tutorial(this, this.session!, link, lesson);
     this.tutorial.onLeave = () => this.finish();
@@ -347,6 +349,19 @@ export class Game {
     const m = this.showcase;
     if (!m) return;
     this.showT += dt;
+    const hull = m.def.ship;
+    if (hull) {
+      // A warship is shown under way on a wide turn in open water, her mounts sweeping the sky.
+      const a = this.showT * 0.035, r = 520, x = -1500 + Math.cos(a) * r, z = 1350 + Math.sin(a) * r;
+      m.root.position.set(x, 0, z);
+      m.root.rotation.set(0, Math.PI - a, 0, 'YXZ');
+      m.update(dt, 0.2 + Math.sin(this.showT * 0.4) * 0.12, 0.3, Math.sin(this.showT * 0.25) * 0.6, 0.7, 0, true);
+      const o = (this.orbit += dt * (this.preview ? 0.5 : 0.12)), d = hull.len * 0.85 + 30;
+      this.camera.position.set(x + Math.cos(o) * d, hull.top * 0.9 + 5 + Math.sin(o * 0.7) * 3, z + Math.sin(o) * d);
+      this.camera.lookAt(x, hull.top * 0.3, z);
+      this.camera.updateMatrixWorld();
+      return;
+    }
     const a = this.showT * 0.11, r = 900;
     const x = -2300 + Math.cos(a) * r, y = 560 + Math.sin(this.showT * 0.3) * 12, z = -300 + Math.sin(a) * r;
     m.root.position.set(x, y, z);

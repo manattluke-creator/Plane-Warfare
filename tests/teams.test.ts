@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { relation, sideOrder, SIDE_NAME } from '../src/client/sides.ts';
-import { AIRFIELDS, BATTLE_MAPS, SITES, spawnPoints, useMap } from '../src/shared/map.ts';
+import { AIRFIELDS, BATTLE_MAPS, MAP, SITES, spawnPoints, useMap } from '../src/shared/map.ts';
 import { GameRoom, type Player } from '../src/shared/room.ts';
 import { fieldOpen } from '../src/shared/supply.ts';
 
@@ -43,7 +43,9 @@ test('every pilot, person or AI, always spawns at its own side\'s spawn points: 
         if (p.alive && !was) {
           spawns++;
           const at = p.state.pos, near = (list: { x: number; z: number }[]): number => Math.min(...list.map((s) => Math.hypot(s.x - at.x, s.z - at.z)));
-          assert.ok(near(spawnPoints(x.mode, p.team)) < 30, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) spawned away from its spawn points`);
+          // A warship is launched from its own side's naval base instead.
+          if (p.def.ship) assert.ok(near(MAP.naval.filter((b) => b.team === p.team)) < 250, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) launched away from its naval base`);
+          else assert.ok(near(spawnPoints(x.mode, p.team)) < 30, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) spawned away from its spawn points`);
           if (x.mode !== 'ffa') {
             assert.ok(near(spawnPoints(x.mode, 1 - p.team)) > 3000, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) spawned at the other side's base`);
             assert.equal(at.x < 0, p.team === 0, 'side 0 holds the west, side 1 the east');

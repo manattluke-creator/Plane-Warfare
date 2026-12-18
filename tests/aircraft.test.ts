@@ -1,7 +1,7 @@
 /** Aircraft classes, their traits and the unlock rules. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIRCRAFT, CLASSES, boostedDef, cleanOwned, flaresOf, ownsAircraft, upgradedDef } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, CLASSES, PLANES, boostedDef, cleanOwned, flaresOf, ownsAircraft, upgradedDef } from '../src/shared/aircraft.ts';
 import { botAircraft } from '../src/shared/bots.ts';
 import { BTN_BOOST, NO_TARGET, PF_BOOST, decodeSnapshot, encodeInput, type InputPacket, type Snapshot } from '../src/shared/protocol.ts';
 import { RANKS } from '../src/shared/ranks.ts';
@@ -25,9 +25,10 @@ test('roster: fifteen aircraft in five classes, every one distinct, the original
   for (const a of AIRCRAFT) {
     assert.ok(LIVERY[a.key], `${a.name} has a model and factory paint`);
     assert.ok(a.pylons.length >= 1 && a.pylons.length <= 4, 'pylons fit the four-bit wire format');
-    assert.ok(a.missiles + 3 <= 15 && a.bombs + 3 <= 31, 'stores fit the wire format when fully upgraded');
+    if (a.ship) { const full = upgradedDef(a, [5, 5, 5, 5, 5, 5, 5, 5, 5]); assert.ok(full.missiles <= 255 && full.bombs <= 255 && full.gun.ammo <= 65535 && full.hp <= 65535, 'a warship\'s stores fit the wire format when fully upgraded'); }
+    else assert.ok(a.missiles + 3 <= 15 && a.bombs + 3 <= 31, 'stores fit the wire format when fully upgraded');
     assert.ok(a.rank >= 0 && a.rank < RANKS.length);
-    if (a.price > 0) assert.ok(a.price >= 500 && a.price <= 3500 && a.rank >= 1, `${a.name}: priced and ranked within reach`);
+    if (a.price > 0) assert.ok(a.price >= 500 && a.price <= (a.ship ? 5000 : 3500) && a.rank >= 1, `${a.name}: priced and ranked within reach`);
   }
   assert.ok(SKINS.length >= 10, 'ten paint schemes apply to every aircraft');
 });
@@ -45,13 +46,13 @@ test('classes: every aircraft of a class has that class trait, and nobody else d
 
 test('balance: no paid aircraft beats a cheaper one of its class at everything', () => {
   const figures = (a: (typeof AIRCRAFT)[number]): number[] => [a.maxSpeed, a.pitchRate, a.rollRate, a.hp, a.gun.damage * a.gun.rpm, a.missiles, a.bombs];
-  for (const a of AIRCRAFT) for (const b of AIRCRAFT) {
+  for (const a of PLANES) for (const b of PLANES) {
     if (a === b || a.price <= b.price) continue;
     const fa = figures(a), fb = figures(b);
     assert.ok(fa.some((v, i) => v < fb[i]), `the ${a.name} (${a.price}) gives something up against the ${b.name} (${b.price})`);
   }
   // Upgrades stay modest on the new aircraft too.
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     const full = upgradedDef(a, [5, 5, 5, 5, 5, 5, 5, 5, 5]);
     assert.ok(full.maxSpeed / a.maxSpeed < 1.08 && full.hp / a.hp <= 1.21);
   }

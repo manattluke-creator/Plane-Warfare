@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Quaternion, Vector3 } from 'three';
 import { keyboardControls, type KeyCommand } from '../src/client/flyByWire.ts';
 import { GUN_LOCK, groundGuard, gunLockKeys, gunLockStick, newGunLock, stepGunLock, type GunLockInput } from '../src/client/gunLock.ts';
-import { AIRCRAFT, aircraftDef } from '../src/shared/aircraft.ts';
+import { PLANES, aircraftDef } from '../src/shared/aircraft.ts';
 import { createFlightState, steerToward, stepFlight, type FlightInput, type FlightState } from '../src/shared/flight.ts';
 import type { AircraftDef } from '../src/shared/aircraft.ts';
 const stepFlightFor = (s: FlightState, i: FlightInput, def: AircraftDef): void => stepFlight(s, i, def, 1 / 30);
@@ -148,7 +148,7 @@ function fight(mode: 'keys' | 'pointer', craft: number, evade: (t: number, c: Ke
   const send = (p: Player, i: FlightInput, buttons: number): void => {
     const pkt = encodeInput({ seq: ++seq, viewTime: room.time, pitch: i.pitch, yaw: i.yaw, roll: i.roll, throttle: 0.8, buttons, target: NO_TARGET });
     // The wire carries stick positions and buttons, nothing else: there is no hit for a client to claim, and reporting a lock can only get it refused.
-    assert.deepEqual(Object.keys(decodeInput(new DataView(pkt))!).sort(), ['buttons', 'pitch', 'roll', 'seq', 'target', 'throttle', 'viewTime', 'yaw']);
+    assert.deepEqual(Object.keys(decodeInput(new DataView(pkt))!).sort(), ['aimPitch', 'aimYaw', 'buttons', 'pitch', 'roll', 'seq', 'target', 'throttle', 'viewTime', 'yaw']);
     room.receiveInput(p.id, new DataView(pkt));
   };
   for (let n = 0; n < 30 * 30 && why === ''; n++) {
@@ -184,12 +184,12 @@ function fight(mode: 'keys' | 'pointer', craft: number, evade: (t: number, c: Ke
     for (const e of events) if (e.k === 'hit' && e.a === a.id) hits++;
     if (!b.alive) { why = 'kill'; held = t - lockAt; }
   }
-  if (process.env.SHOW) console.log(mode, AIRCRAFT[craft].name, why, held.toFixed(1), `${hits}/${fired}`, 'hp', (b.alive ? b.hp / b.def.hp : 0).toFixed(2));
+  if (process.env.SHOW) console.log(mode, PLANES[craft].name, why, held.toFixed(1), `${hits}/${fired}`, 'hp', (b.alive ? b.hp / b.def.hp : 0).toFixed(2));
   return { why, held, fired, hits, hpLeft: b.alive ? b.hp / b.def.hp : 0, turnMax };
 }
 
 test('gun lock dogfights: a steady or gently turning target is hit with plain rounds; one that turns hard is missed and flies out of the lock', { timeout: 120_000 }, () => {
-  for (const mode of ['keys', 'pointer'] as const) for (const a of AIRCRAFT) {
+  for (const mode of ['keys', 'pointer'] as const) for (const a of PLANES) {
     const who = `${mode}, ${a.name}`;
     const straight = fight(mode, a.id, () => { /* flies on */ });
     assert.equal(straight.why, 'kill', `${who}: a target flying straight is shot down`);
@@ -209,7 +209,7 @@ test('gun lock dogfights: a steady or gently turning target is hit with plain ro
 });
 
 test('gun lock dogfights: the assisted turn stays well inside what the aircraft can do by hand', () => {
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     // The aircraft's own best sustained turn, flown with the turn key held.
     const s = createFlightState(), def = aircraftDef(a.id), cmd: KeyCommand = { pitch: 0, turn: 1, roll: 0, levelWings: true, holdPitch: 0 }, out: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.8, brake: false };
     s.pos.set(0, 2000, 0); s.vel.set(0, 0, -150);

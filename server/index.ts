@@ -6,7 +6,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { AIRCRAFT, UPGRADE_CATS, cleanLevels, grantEvent, ownsAircraft, upgradeCost, upgradeMax } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, UPGRADE_CATS, cleanLevels, grantEvent, ownsAircraft, upgradeCost, upgradeFits, upgradeMax } from '../src/shared/aircraft.ts';
 import {
   MODE_NAME, PROTOCOL_VERSION, sanitizeName,
   type GameMode, type RewardReason, type ServerMessage,
@@ -265,6 +265,7 @@ function buy(c: Client, aircraft: unknown, cat: unknown): void {
   const p = c.profile, def = AIRCRAFT[Number(aircraft)], i = Number(cat);
   if (!p || !def || !Number.isInteger(i) || i < 0 || i >= UPGRADE_CATS.length) return;
   if (!ownsAircraft(def, p.o)) { send(c, { t: 'error', msg: `Unlock the ${def.name} before upgrading it.` }); return; }
+  if (!upgradeFits(def, i)) { send(c, { t: 'error', msg: 'That upgrade does nothing for a warship.' }); return; }
   const levels = (p.up[def.key] ??= cleanLevels(null));
   while (levels.length < UPGRADE_CATS.length) levels.push(0); // a save from before a category existed
   const cost = upgradeCost(levels[i], i);

@@ -74,6 +74,11 @@ export function keyName(code: string): string {
 }
 
 export const CAMERAS = ['Chase', 'Cockpit', 'Bomb sight'] as const;
+/** The same three settings as a ship shows them. */
+export const SHIP_CAMERAS = ['Chase', 'Bridge', 'High'] as const;
+/** A warship's keys are fixed, and which set does what follows the flight controls in use. In words, for hints and the lesson. */
+export const shipHelm = (mode: ControlMode): string => (mode === 'keyboard' ? 'W/S engines · A/D rudder' : mode === 'arrows' ? '↑/↓ engines · ←/→ rudder' : 'W/S or ↑/↓ engines · A/D or ←/→ rudder');
+export const shipAim = (mode: ControlMode): string => (mode === 'keyboard' ? 'arrow keys aim the weapons' : mode === 'arrows' ? 'W/A/S/D aim the weapons' : mode === 'pointer' ? 'the pointer aims the weapons' : 'the mouse aims the weapons');
 
 export interface Settings {
   /** Settings format version, for one-off migrations. */

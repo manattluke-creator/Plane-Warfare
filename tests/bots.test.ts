@@ -67,7 +67,7 @@ test('AI pilots: fill a quiet public room to six, make way for people, and come 
 test('AI pilots: team games stay even as people come and go', () => {
   const w = world('tdm', true, 'TEAMS');
   const humans: Player[] = [];
-  const sizes = (): [number, number] => [0, 1].map((t) => [...w.room.players.values()].filter((p) => p.team === t).length) as [number, number];
+  const sizes = (): [number, number] => [0, 1].map((t) => [...w.room.players.values()].filter((p) => p.team === t && !p.fleet).length) as [number, number];
   for (let n = 1; n <= 9; n++) {
     humans.push(w.join(`P${n}`));
     w.run(1.2, () => humans.forEach((p) => w.input(p)));
@@ -87,7 +87,7 @@ test('AI pilots: team games stay even as people come and go', () => {
 test('AI pilots: make up the numbers when the people in a team game are lopsided, and newcomers join the side that is behind', () => {
   const w = world('tdm', true, 'UNEVN');
   const humans: Player[] = [];
-  const count = (t: number, f: (p: Player) => boolean): number => [...w.room.players.values()].filter((p) => p.team === t && f(p)).length;
+  const count = (t: number, f: (p: Player) => boolean): number => [...w.room.players.values()].filter((p) => p.team === t && !p.fleet && f(p)).length;
   const fly = (s = 1.2): void => w.run(s, () => humans.forEach((p) => w.input(p)));
   for (let n = 1; n <= 8; n++) { humans.push(w.join(`P${n}`)); fly(); }
   assert.equal(w.bots().length, 0, 'eight people, four a side, need no AI');

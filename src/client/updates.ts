@@ -22,6 +22,26 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '3.0', date: '2026-12-18', title: 'Naval Warfare',
+    summary: 'Take a warship to sea: three ship classes, naval bases and a fleet for each side.',
+    features: [
+      'Warships are playable. The Hangar has a Naval tab with three ships: the Patrol Boat (500 hull, 15 missiles, fast and handy, free for everyone), the Destroyer (1,200 hull, 30 missiles, the strongest anti-aircraft ship) and the Battleship (2,500 hull, 40 missiles, the heaviest guns and armour, and the slowest).',
+      'Every ship has turreted anti-aircraft guns with a deep magazine, homing missiles that lock onto enemy aircraft, and a naval cannon for enemy ships and shore targets. An orange ring shows where a shell will land.',
+      'Ships are steered with W/A/S/D or the arrow keys and their weapons are aimed separately: with the other set of keys, the trackpad pointer or the mouse, whichever you already fly with. The engine order stays where you leave it and X stops the engines.',
+      'Naval bases on the Archipelago and the Pacific Archipelago. Ships are launched from their own side\'s base, and lying slow inside its ring of buoys repairs the hull and reloads missiles and shells.',
+      'Ships sail in Team Deathmatch, Ground War and Practice. Each side has an AI destroyer at sea, and AI pilots now bomb and strafe enemy ships.',
+      'Naval Training: a new Flight School lesson that covers the helm, the weapons and the naval base.',
+      'Six ship upgrades in the Hangar: armor and health, missile capacity, missile reload, gun damage, movement speed and targeting range.',
+    ],
+    improvements: [
+      'Balance: ships cannot dodge, so bombs do heavy damage to them and an attack aircraft\'s cannon is far better at piercing armour than a fighter\'s. Attack aircraft also take 40% less from a ship\'s anti-aircraft guns.',
+      'A side may have two crewed warships at sea at once. If the limit is reached, or the match has no sea, you fly the Skylance for that life instead.',
+      'Sinking a warship pays a bounty on top of the kill: 60 coins for a Patrol Boat, 110 for a Destroyer and 180 for a Battleship, with matching XP.',
+      'Ships and naval bases are marked on the minimap, and the scoreboard shows an anchor beside anyone at sea.',
+      'A ship that is lost rolls over and sinks, and one under way leaves a wake.',
+    ],
+  },
+  {
     version: '2.2', date: '2026-12-18', title: 'Santa\'s New Tricks', festive: true,
     summary: 'The Santa Sleigh gets its own weapons, looks and a team ability.',
     features: [

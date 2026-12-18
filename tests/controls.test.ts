@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vector3 } from 'three';
 import { DIVE_KEEP, diveHold, keyboardControls, type DiveHold, type KeyCommand } from '../src/client/flyByWire.ts';
-import { AIRCRAFT, aircraftDef } from '../src/shared/aircraft.ts';
+import { PLANES, aircraftDef } from '../src/shared/aircraft.ts';
 import { createFlightState, steerToward, stepFlight, type FlightInput } from '../src/shared/flight.ts';
 import { BTN_MISSILE, NO_TARGET, encodeInput, quantizeInput, type InputPacket } from '../src/shared/protocol.ts';
 import { DT, GameRoom, type Player } from '../src/shared/room.ts';
@@ -37,7 +37,7 @@ function pilot(id: number) {
 
 test('keyboard flight: a dive is never pulled back up, whether pushed into, rolled into or nearly vertical; the level key recovers', () => {
   const TICK = 1 / 30;
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     // Pushed into, then hands off.
     let p = pilot(a.id);
     while (p.read().pitch > -0.7) p.fly(TICK, { pitch: -1 });
@@ -67,7 +67,7 @@ test('keyboard flight: a dive is never pulled back up, whether pushed into, roll
 });
 
 test('keyboard flight: ordinary stabilisation is unchanged (level flight holds, a turn levels itself, a roll comes back upright)', () => {
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     const p = pilot(a.id);
     p.fly(1.2, { roll: 1 });
     const after = p.fly(4);
@@ -109,7 +109,7 @@ test('pointer flight: a dive flown with the pitch keys is kept until the pointer
 });
 
 test('keyboard flight: hands off, every aircraft flies straight and level', () => {
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     const p = pilot(a.id), end = p.fly(20);
     assert.ok(Math.abs(end.alt - 1500) < 40, `${a.name} holds altitude (${end.alt.toFixed(0)})`);
     assert.ok(Math.abs(end.heading) < 0.03 && Math.abs(end.bank) < 0.03, `${a.name} holds heading with wings level`);
@@ -117,7 +117,7 @@ test('keyboard flight: hands off, every aircraft flies straight and level', () =
 });
 
 test('keyboard flight: a turn key banks and turns without losing height, and releasing it levels the wings', () => {
-  for (const a of AIRCRAFT) {
+  for (const a of PLANES) {
     const p = pilot(a.id);
     const turning = p.fly(6, { turn: 1 });
     assert.ok(turning.bank > 0.6, `${a.name} banks into the turn (${turning.bank.toFixed(2)})`);

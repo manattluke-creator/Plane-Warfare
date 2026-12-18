@@ -9,11 +9,12 @@ import {
   MeshLambertMaterial, PlaneGeometry, Quaternion, SphereGeometry, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { AIRFIELDS, ISLANDS, MAP, MAP_CEILING, MAP_HALF, SITES, airfieldSide, inSite, noise2, terrainHeight, type Airfield } from '../../shared/map.ts';
+import { AIRFIELDS, ISLANDS, MAP, MAP_CEILING, MAP_HALF, SITES, airfieldSide, inSite, noise2, terrainHeight, type Airfield, type NavalBase } from '../../shared/map.ts';
 import { FLAT_LIGHT, SUN_DIR, bakeDaylight } from './light.ts';
 import { LAND_HALF, planFor, terrainGeometries } from './terrain.ts';
 import { clamp, mulberry32 } from '../../shared/math.ts';
 import { SUPPLY_HALF_WIDTH, SUPPLY_OVERRUN } from '../../shared/supply.ts';
+import { NAVAL_RADIUS } from '../../shared/ship.ts';
 import type { QualityPreset } from '../settings.ts';
 import { TEAM_NONE, prep } from './models.ts';
 import { Festive } from './festive.ts';
@@ -94,6 +95,34 @@ function apronGeometry(inner: number, outer: number): BufferGeometry {
 function onIce(x: number, z: number, h: number): boolean {
   for (const l of MAP.lakes) if (Math.abs(h - l.level) < 2 && Math.hypot(x - l.x, z - l.z) < l.r * 1.1) return true;
   return false;
+}
+
+/**
+ * A naval base: a quay with a crane, a store shed and fuel tanks, a jetty running back toward the shore, a pennant on a mast, and a ring of buoys marking how close a ship must lie to be repaired and re-armed. It stands behind the
+ * berths, so a ship leaving has open water ahead. Everything goes into the same mesh as the airfields' buildings.
+ */
+function navalGeometry(b: NavalBase, solid: BufferGeometry[]): void {
+  const c = Math.cos(b.dir), sn = Math.sin(b.dir);
+  // Base space: x to the right looking out to sea, z back toward the shore.
+  const put = (g: BufferGeometry, color: number, x: number, y: number, z: number): void => { solid.push(prep(g, color, [b.x + x * c + z * sn, y, b.z - x * sn + z * c], [0, b.dir, 0])); };
+  put(new BoxGeometry(190, 5, 24), 0x9c9b93, 0, 0.4, 34);
+  put(new BoxGeometry(186, 0.5, 20), 0x7f7e77, 0, 3.1, 34);
+  put(new BoxGeometry(14, 4, 120), 0x8b8a83, 0, 0.6, 104);
+  for (const x of [-80, -40, 0, 40, 80]) put(new CylinderGeometry(1.1, 1.1, 2.2, 6), 0x2b2f36, x, 4.2, 24.5);
+  put(new BoxGeometry(34, 9, 14), 0x6d7880, 46, 7.6, 36);
+  put(new BoxGeometry(35, 1.2, 15), 0x4a535a, 46, 12.6, 36);
+  for (const x of [-78, -64]) { put(new CylinderGeometry(6, 6, 9, 10), 0xc8ccd0, x, 7.6, 36); put(new CylinderGeometry(6.1, 6.1, 1, 10), 0x8e969c, x, 12.4, 36); }
+  put(new BoxGeometry(4, 30, 4), 0xc9a227, -24, 18, 38);
+  put(new BoxGeometry(3, 3, 40), 0xc9a227, -24, 31, 24);
+  put(new BoxGeometry(6, 5, 6), 0x3a3f45, -24, 34, 40);
+  put(new CylinderGeometry(0.25, 0.25, 22, 5), 0x2b2f36, 88, 14, 40);
+  put(new BoxGeometry(0.3, 4, 7), TEAM_NONE, 88, 22.6, 36.4);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2, x = Math.cos(a) * NAVAL_RADIUS, z = Math.sin(a) * NAVAL_RADIUS;
+    if (terrainHeight(b.x + x * c + z * sn, b.z - x * sn + z * c) > -2) continue;
+    put(new CylinderGeometry(1.6, 2.2, 3.4, 6), 0xe8862a, x, 1.2, z);
+    put(new CylinderGeometry(0.3, 0.3, 4, 4), 0xf4f4f4, x, 4.6, z);
+  }
 }
 
 function nearAirfield(x: number, z: number): boolean {
@@ -268,6 +297,7 @@ export class World {
     // Every airfield together: three draw calls for the lot.
     const slabs: BufferGeometry[] = [], marks: BufferGeometry[] = [], solid: BufferGeometry[] = [];
     for (const a of AIRFIELDS) airfieldGeometry(a, slabs, marks, solid);
+    for (const b of MAP.naval) navalGeometry(b, solid);
     this.group.add(new Mesh(bakeDaylight(mergeGeometries(slabs)!), paving(1)), new Mesh(bakeDaylight(mergeGeometries(marks)!), paving(2)), new Mesh(bakeDaylight(mergeGeometries(solid)!), ground));
     for (const a of AIRFIELDS) {
       const zone = new Mesh(supplyGeometry(a), this.supplyMat);

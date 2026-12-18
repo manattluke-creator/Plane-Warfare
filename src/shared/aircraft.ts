@@ -16,7 +16,7 @@ export interface GunDef {
   mounts: Vec3Tuple[];
 }
 
-export type AircraftClass = 'fighter' | 'interceptor' | 'bomber' | 'attack' | 'multirole' | 'event';
+export type AircraftClass = 'fighter' | 'interceptor' | 'bomber' | 'attack' | 'multirole' | 'event' | 'naval';
 /** The classes, in the order the Hangar lists them, each with the trait every aircraft of the class shares. */
 export const CLASSES: { id: AircraftClass; name: string; plural: string; blurb: string; trait: string }[] = [
   { id: 'fighter', name: 'Fighter', plural: 'Fighters', blurb: 'Balanced speed and agility for winning dogfights.', trait: 'Dogfight radar: locks missiles 25% faster.' },
@@ -24,10 +24,37 @@ export const CLASSES: { id: AircraftClass; name: string; plural: string; blurb: 
   { id: 'bomber', name: 'Bomber', plural: 'Bombers', blurb: 'Slow and tough, with a deep bomb bay.', trait: 'Heavy bombs with a 35% wider blast, and six flares instead of four.' },
   { id: 'attack', name: 'Attack', plural: 'Attack aircraft', blurb: 'Armoured ground-attack aircraft.', trait: 'Armoured hull: 40% less damage from anti-aircraft guns, and cannon rounds hit ground targets 60% harder.' },
   { id: 'multirole', name: 'Multirole', plural: 'Multirole fighters', blurb: 'Capable in the air and against the ground.', trait: 'Quick turnaround: airfields repair and re-arm it 40% faster.' },
+  { id: 'naval', name: 'Warship', plural: 'Naval', blurb: 'Warships: far tougher and better armed than any aircraft, but slow, and bound to the sea.', trait: 'Armoured hull, turreted anti-aircraft guns, homing missiles and naval cannon. Repairs and re-arms at a friendly naval base.' },
   { id: 'event', name: 'Event', plural: 'Event aircraft', blurb: 'Earned in limited-time events. Never sold, and kept for good.', trait: 'Quick turnaround: airfields repair and re-arm it 40% faster.' },
 ];
 
+/**
+ * What makes a warship a warship. A ship is an entry in the roster like any aircraft, so owning, upgrading, saving and
+ * scoring it all work the same way; these are the numbers an aircraft has no use for. Its `gun` is the anti-aircraft
+ * battery, its `pylons` are missile launchers and its `bombs` are the shells in the cannon's ready rack.
+ */
+export interface ShipDef {
+  /** Hull length, beam and height above the water in metres: the box that rounds, missiles and bombs hit. */
+  len: number; beam: number; top: number;
+  /** Share of gun damage that gets through the armour (1 = none stopped). */
+  armor: number;
+  /** Turn rate at speed, rad/s. */
+  turn: number;
+  /** How long a round from the anti-aircraft guns flies, seconds, and how widely the battery scatters them (times an aircraft's). */
+  gunLife: number; spread: number;
+  /** Naval cannon: damage and blast radius (m) of one shell, and seconds between shots. */
+  shell: { damage: number; blast: number; cd: number };
+  /** Least time between two missile launches, seconds, however many launchers are ready. */
+  salvo: number;
+  /** Farthest a missile lock reaches, metres. */
+  lockRange: number;
+  /** Extra coins for sinking one crewed by a person. */
+  bounty: number;
+}
+
 export interface AircraftDef {
+  /** Present on warships only. */
+  ship?: ShipDef;
   /** Farthest an enemy may be acquired by Gun Lock Assist, in metres, when the owner has bought more than the stock range. */
   gunLockRange?: number;
   id: number;
@@ -289,7 +316,48 @@ export const AIRCRAFT: AircraftDef[] = [
     cockpit: [0, 1.7, 0.75],
     rating: { speed: 6, agility: 5, armor: 7, firepower: 7 },
   },
+  // Warships. Speeds are in the same metres a second as the aircraft, so even the fastest is a fifth as quick as a fighter.
+  {
+    id: 17, key: 'patrolboat', name: 'Patrol Boat', cls: 'naval', role: 'Fast attack craft', price: 0, rank: 0,
+    perk: 'Quick and handy: the easiest ship to keep out of trouble, with the thinnest armour.',
+    blurb: 'A small, fast gunboat. One twin anti-aircraft mount, two missile launchers and a light deck gun. Free for every captain.',
+    ship: { len: 36, beam: 9, top: 9, armor: 0.85, turn: 0.55, gunLife: 1.35, spread: 2.2, shell: { damage: 45, blast: 20, cd: 1.4 }, salvo: 1.2, lockRange: 1700, bounty: 60 },
+    maxSpeed: 48, minSpeed: 0, accel: 9, pitchRate: 0, rollRate: 0, yawRate: 0.55, response: 1.6, gLimit: 0,
+    hp: 500, hitRadius: 16, lockTimeMul: 0.7,
+    gun: { damage: 5.5, rpm: 600, ammo: 500, reload: 4, mounts: [[0, 4.6, -8]] },
+    pylons: [[-2.6, 4.2, 9], [2.6, 4.2, 9]], missileReload: 7, missiles: 15, bombs: 16, bombReload: 6, turnDrag: 1,
+    cockpit: [0, 7.5, -1],
+    rating: { speed: 3, agility: 4, armor: 8, firepower: 7 },
+  },
+  {
+    id: 18, key: 'destroyer', name: 'Destroyer', cls: 'naval', role: 'Air-defence destroyer', price: 2800, rank: 5,
+    perk: 'Air defence: three anti-aircraft mounts and three launchers. The ship aircraft least want to meet.',
+    blurb: 'A fleet escort built to sweep the sky. Strong armour, a deep missile magazine and twin deck guns, at a steady pace.',
+    ship: { len: 82, beam: 13, top: 16, armor: 0.45, turn: 0.34, gunLife: 1.35, spread: 2.2, shell: { damage: 110, blast: 32, cd: 1.8 }, salvo: 1.1, lockRange: 1900, bounty: 110 },
+    maxSpeed: 34, minSpeed: 0, accel: 5, pitchRate: 0, rollRate: 0, yawRate: 0.34, response: 1.1, gLimit: 0,
+    hp: 1200, hitRadius: 30, lockTimeMul: 0.6,
+    gun: { damage: 6, rpm: 950, ammo: 1200, reload: 4.5, mounts: [[0, 7.5, -22], [-3.4, 8.5, 6], [3.4, 8.5, 6]] },
+    pylons: [[-2.4, 7, 22], [2.4, 7, 22], [0, 7, 27]], missileReload: 6, missiles: 30, bombs: 30, bombReload: 5, turnDrag: 1,
+    cockpit: [0, 14, -8],
+    rating: { speed: 2, agility: 3, armor: 9, firepower: 9 },
+  },
+  {
+    id: 19, key: 'battleship', name: 'Battleship', cls: 'naval', role: 'Capital ship', price: 5000, rank: 9,
+    perk: 'Capital ship: the heaviest armour and the biggest guns afloat. Slow to move and slower to turn.',
+    blurb: 'A floating fortress. Main batteries that wreck ships and shore targets, four launchers and a wall of anti-aircraft fire. It cannot run and cannot hide.',
+    ship: { len: 134, beam: 20, top: 22, armor: 0.3, turn: 0.2, gunLife: 1.35, spread: 2.2, shell: { damage: 240, blast: 45, cd: 2.4 }, salvo: 1, lockRange: 2100, bounty: 180 },
+    maxSpeed: 24, minSpeed: 0, accel: 3, pitchRate: 0, rollRate: 0, yawRate: 0.2, response: 0.8, gLimit: 0,
+    hp: 2500, hitRadius: 46, lockTimeMul: 0.5,
+    gun: { damage: 6.5, rpm: 1150, ammo: 2000, reload: 5, mounts: [[-6, 11, -14], [6, 11, -14], [-6, 11, 16], [6, 11, 16]] },
+    pylons: [[-4, 10, 36], [4, 10, 36], [-4, 10, 42], [4, 10, 42]], missileReload: 7, missiles: 40, bombs: 40, bombReload: 5, turnDrag: 1,
+    cockpit: [0, 20, -6],
+    rating: { speed: 1, agility: 1, armor: 10, firepower: 10 },
+  },
 ];
+/** The aircraft alone, without the warships. */
+export const PLANES: AircraftDef[] = AIRCRAFT.filter((a) => !a.ship);
+/** The warships alone. */
+export const SHIPS: AircraftDef[] = AIRCRAFT.filter((a) => !!a.ship);
 
 export function aircraftDef(id: number): AircraftDef {
   return AIRCRAFT[id] ?? AIRCRAFT[0];
@@ -299,7 +367,7 @@ export const classInfo = (cls: AircraftClass): (typeof CLASSES)[number] => CLASS
 
 /** Flares an aircraft carries. */
 export const FLARES_STOCK = 4;
-export const flaresOf = (def: AircraftDef): number => def.flares ?? FLARES_STOCK;
+export const flaresOf = (def: AircraftDef): number => (def.ship ? 0 : def.flares ?? FLARES_STOCK);
 
 /**
  * True when a pilot may fly `def`: the free aircraft always, the others once bought. `owned` is the list of
@@ -371,6 +439,23 @@ export const UPGRADE_INFO: Record<UpgradeCat, { name: string; desc: string }> = 
   reload: { name: 'Reload speed', desc: 'Guns, missile rails and bombs re-arm faster.' },
   gunLock: { name: 'Gun Lock Range', desc: 'How far away the aim box appears and a gun lock can be acquired. The guns themselves do not change.' },
 };
+/**
+ * A warship is upgraded in six of the same slots, under its own names: armour and health, missile capacity, missile
+ * reload, gun damage, speed and targeting range. The other slots do nothing for a ship and cannot be bought for one.
+ */
+export const SHIP_UPGRADES: readonly UpgradeCat[] = ['armor', 'missiles', 'reload', 'guns', 'speed', 'gunLock'];
+export const SHIP_UPGRADE_INFO: Partial<Record<UpgradeCat, { name: string; desc: string }>> = {
+  armor: { name: 'Armor and health', desc: 'More hull points and thicker plate against gunfire.' },
+  missiles: { name: 'Missile capacity', desc: 'A deeper magazine: 10% more missiles a level.' },
+  reload: { name: 'Missile reload', desc: 'Launchers are ready again sooner.' },
+  guns: { name: 'Gun damage', desc: 'Harder-hitting anti-aircraft rounds and cannon shells.' },
+  speed: { name: 'Movement speed', desc: 'A higher top speed and quicker away from a stop.' },
+  gunLock: { name: 'Targeting range', desc: 'Missiles lock on from farther away.' },
+};
+/** True when category `cat` (an index into UPGRADE_CATS) may be bought for `def`: any for an aircraft, the six above for a ship. */
+export const upgradeFits = (def: AircraftDef, cat: number): boolean => !def.ship || SHIP_UPGRADES.includes(UPGRADE_CATS[cat]);
+/** Metres of missile lock range a ship gains per level of Targeting range. */
+export const SHIP_LOCK_STEP = 120;
 const COSTS = [150, 250, 400, 600, 900];
 /** Gun Lock Range has nine steps: the same first five prices, then dearer; the last costs about what a late aircraft does. */
 const GUN_LOCK_COSTS = [150, 250, 400, 600, 900, 1250, 1650, 2100, 2600];
@@ -396,6 +481,22 @@ export function upgradedDef(base: AircraftDef, levels?: readonly number[] | null
   let d = upgraded.get(key);
   if (d) return d;
   const [engine, speed, accel, agility, armor, guns, missiles, bombs, reload, gunLock] = lv;
+  if (base.ship) {
+    // A ship's gains are larger than an aircraft's: it has few ways to out-fly trouble, so it buys its way through instead.
+    const sh = base.ship, dmg = 1 + 0.04 * guns;
+    d = {
+      ...base,
+      maxSpeed: base.maxSpeed * (1 + 0.03 * speed), accel: base.accel * (1 + 0.05 * speed),
+      hp: Math.round(base.hp * (1 + 0.05 * armor)),
+      gun: { ...base.gun, damage: base.gun.damage * dmg },
+      missiles: Math.round(base.missiles * (1 + 0.1 * missiles)),
+      missileReload: base.missileReload * (1 - 0.07 * reload),
+      ship: { ...sh, armor: sh.armor * (1 - 0.03 * armor), lockRange: sh.lockRange + SHIP_LOCK_STEP * gunLock, shell: { ...sh.shell, damage: sh.shell.damage * dmg } },
+    };
+    if (upgraded.size > 4000) upgraded.clear();
+    upgraded.set(key, d);
+    return d;
+  }
   const ag = 1 + 0.02 * agility, rl = 1 - 0.05 * reload;
   d = {
     ...base,

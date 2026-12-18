@@ -3,7 +3,7 @@
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
 import { Euler, Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, GUN_LOCK_CONE, GUN_LOCK_TIME, GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
+import { AIRCRAFT, PLANES, SHIPS, GUN_LOCK_CONE, GUN_LOCK_TIME, GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
   AIRFIELDS, BATTLE_MAPS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, battleMap, spawnPoints, terrainHeight, useMap, validMap,
@@ -19,6 +19,7 @@ import {
 } from './protocol.ts';
 import * as W from './weapons.ts';
 import * as S from './supply.ts';
+import * as N from './ship.ts';
 import { PARTY_TILT } from './social.ts';
 import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_ESCORT, ROLE_HUNT, ROLE_RAID, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
 import { WAVE_AT, XMAS, pathAt, raidDelay, raiderSlots, santaHp, santaPath, santaSeconds, waveFor, type SantaPath } from './xmas.ts';
@@ -51,6 +52,14 @@ export const GUN_LOCK_ACQ_MS = GUN_LOCK_TIME * 1000 - 600, GUN_LOCK_CONE_SLACK =
 const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
 const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion(), ea = new Euler(0, 0, 0, 'YXZ');
+const slot = { x: 0, z: 0 };
+/** An angle brought into -π..π. */
+const relTurn = (a: number): number => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+/** Where along a segment it enters the hull of ship `t` (grown by `pad` metres), or -1; and how far a point is from that hull. */
+const segShip = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, t: Player, pad = 0): number =>
+  N.segShip(x0, y0, z0, x1, y1, z1, t.state.pos.x, t.state.pos.z, N.headingOf(t.state.quat), t.def.ship as NonNullable<AircraftDef['ship']>, pad);
+const shipDist = (x: number, y: number, z: number, t: Player): number =>
+  N.shipDist(x, y, z, t.state.pos.x, t.state.pos.z, N.headingOf(t.state.quat), t.def.ship as NonNullable<AircraftDef['ship']>);
 /** What the AI wingmen of the Christmas event fly (indices into AIRCRAFT). */
 /** The aircraft given for the secret above. */
 export const SECRET_AIRCRAFT = 'grinch';
@@ -74,8 +83,8 @@ export interface RoomOptions {
 }
 export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
 
-interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number; seek: number; /** Damage multiplier against ground targets. */ gnd: number }
-interface Bomb { id: number; owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; /** Blast radius multiplier. */ blast: number }
+interface Bullet { owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number; dmg: number; lag: number; seek: number; /** Damage multiplier against ground targets. */ gnd: number; /** Fired by a ship's anti-aircraft battery. */ flak?: boolean }
+interface Bomb { id: number; owner: number; team: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; /** Blast radius multiplier. */ blast: number; /** A shell from a naval cannon: its damage. */ shell?: number }
 interface TargetState { hp: number; alive: boolean; respawnAt: number; cd: number }
 interface Missile { id: number; owner: number; team: number; target: number; pos: Vector3; dir: Vector3; speed: number; ttl: number; age: number; decoy: number }
 interface Flare { id: number; owner: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; ttl: number }
@@ -129,6 +138,11 @@ export class Player {
   /** Party number (0 = flying alone) and squadron tag. */
   group = 0; tag = '';
   killsOn = new Map<number, number>(); needTargets = true;
+  /** Warships: where the weapons point (heading and elevation, radians) and seconds until the next missile may leave. */
+  aimYaw = 0; aimPitch = 0; launchCd = 0;
+  /** An AI-crewed warship (never a person, and not one of the AI pilots), and what its helm is doing. */
+  fleet = false;
+  nav = { wx: 0, wz: 0, until: 0, still: 0, astern: 0, missileAt: 0, shellAt: 0, ex: 0, ey: 0, errAt: 0 };
 
   constructor(id: number, name: string, drone: boolean) {
     this.id = id; this.name = name; this.drone = drone;
@@ -193,7 +207,9 @@ export class GameRoom {
     this.calm = opts.calm === true && opts.mode === 'practice';
     if (opts.mode === 'practice') {
       this.phase = 'playing';
-      for (let i = 0; i < (opts.drones ?? 5); i++) this.addPlayer(`Drone ${i + 1}`, i % AIRCRAFT.length, true);
+      for (let i = 0; i < (opts.drones ?? 5); i++) this.addPlayer(`Drone ${i + 1}`, PLANES[i % PLANES.length].id, true);
+      // Somewhere to try bombs, missiles and shells on a ship: an AI destroyer off the far shore.
+      if ((opts.drones ?? 5) > 0 && !this.calm && MAP.naval.length > 1) this.addFleet('Target Ship', 1);
     }
   }
 
@@ -490,6 +506,14 @@ export class GameRoom {
   }
 
   /** Removes every drone and everything in flight, and rebuilds the ground targets. */
+  /** Practice only: puts a player straight into another aircraft or ship, as if just launched (the Naval Training lesson). */
+  drillVehicle(id: number, aircraft: number): void {
+    const p = this.players.get(id);
+    if (!p || this.mode !== 'practice') return;
+    p.nextAircraft = aircraftDef(aircraft).id;
+    this.spawn(p);
+  }
+
   drillClear(): void {
     if (this.mode !== 'practice') return;
     for (const p of [...this.players.values()]) if (p.drone) this.removePlayer(p.id);
@@ -702,6 +726,7 @@ export class GameRoom {
       if (p.drone) {
         if (p.alive) {
           if (p.santa) this.moveSanta(p);
+          else if (p.fleet) { const pressed = this.shipThink(p); this.stepPlayer(p, p.buttons, pressed, p.wantTarget); }
           else if (p.bot) { const pressed = botThink(this.world(), p, p.bot); this.stepPlayer(p, p.buttons, pressed, p.wantTarget); }
           else { this.droneThink(p); this.stepPlayer(p, p.buttons, 0, NO_TARGET); }
         }
@@ -736,6 +761,7 @@ export class GameRoom {
     p.lag = clamp(this.time - inp.viewTime, 0, 400);
     p.input.pitch = inp.pitch; p.input.yaw = inp.yaw; p.input.roll = inp.roll; p.input.throttle = inp.throttle;
     p.wantTarget = inp.target;
+    p.aimYaw = inp.aimYaw ?? 0; p.aimPitch = clamp(inp.aimPitch ?? 0, N.AIM_MIN, N.AIM_MAX);
     if (p.alive && ((inp.buttons & ~BTN_ASSIST) !== 0 || Math.abs(inp.pitch) > 0.05 || Math.abs(inp.roll) > 0.05 || Math.abs(inp.yaw) > 0.05)) p.activeTicks++;
     const pressed = inp.buttons & ~p.buttons;
     p.buttons = inp.buttons;
@@ -767,8 +793,8 @@ export class GameRoom {
       if (p.boostCd > 0) p.boostCd = Math.max(0, p.boostCd - DT);
       else if ((pressed & BTN_BOOST) !== 0 && this.phase !== 'ended' && this.mode !== 'ffa') this.spirit(p, def.spirit);
     }
-    stepFlight(p.state, p.input, p.boost > 0 ? boostedDef(def) : def, DT);
-    p.landed = runwayRoll(p.state, DT);
+    if (def.ship) { N.stepShip(p.state, p.input, def, DT); p.landed = false; }
+    else { stepFlight(p.state, p.input, p.boost > 0 ? boostedDef(def) : def, DT); p.landed = runwayRoll(p.state, DT); }
     const live = this.phase !== 'ended';
     p.gunCd -= DT;
     if (live && (buttons & BTN_FIRE) !== 0 && p.ammo > 0 && p.reloadLeft <= 0) {
@@ -781,7 +807,7 @@ export class GameRoom {
     } else if (p.gunCd < 0) p.gunCd = 0;
     if ((pressed & BTN_RELOAD) !== 0 && p.reloadLeft <= 0 && p.ammo < def.gun.ammo) p.reloadLeft = def.gun.reload;
     if (live && (pressed & BTN_MISSILE) !== 0) this.launchMissile(p, def, target);
-    if (live && (buttons & BTN_BOMB) !== 0 && p.bombs > 0 && p.bombCd <= 0) this.dropBomb(p, def);
+    if (live && (buttons & BTN_BOMB) !== 0 && p.bombs > 0 && p.bombCd <= 0) { if (def.ship) this.fireShell(p, def); else this.dropBomb(p, def); }
     if (live && (pressed & BTN_FLARE) !== 0 && p.flares > 0 && p.flareCd <= 0) this.dropFlare(p);
   }
 
@@ -793,7 +819,7 @@ export class GameRoom {
    */
   private assistTarget(p: Player): Player | null {
     const s = p.state, lagTicks = Math.round(p.lag / TICK_MS);
-    qa.copy(s.quat).invert();
+    this.sightQuat(p, qa).invert();
     let best: Player | null = null, bestScore = 1e9, bestDist = 0;
     for (const t of this.players.values()) {
       if (!t.alive || !this.isEnemy(p, t) || this.time < t.protectUntil) continue;
@@ -818,24 +844,31 @@ export class GameRoom {
     return best;
   }
 
+  /** The frame a player's weapons are sighted in: the airframe itself, or for a ship the direction its mounts are trained. */
+  private sightQuat(p: Player, out: Quaternion): Quaternion {
+    return p.def.ship ? out.setFromEuler(ea.set(p.aimPitch, p.aimYaw, 0, 'YXZ')) : out.copy(p.state.quat);
+  }
+
   private fireBullet(p: Player, def: AircraftDef, seek = -1): void {
-    const s = p.state;
+    const s = p.state, sh = def.ship;
     const m = def.gun.mounts[p.gunIdx++ % def.gun.mounts.length];
     va.set(m[0], m[1], m[2]).applyQuaternion(s.quat).add(s.pos);
-    const spread = seek >= 0 ? W.GUN_SPREAD * 0.3 : W.GUN_SPREAD;
-    if (seek >= 0) vf.copy(this.aim); else vf.copy(FWD).applyQuaternion(s.quat);
+    const spread = (seek >= 0 ? W.GUN_SPREAD * 0.3 : W.GUN_SPREAD) * (sh ? sh.spread : 1);
+    if (seek >= 0) vf.copy(this.aim); else if (sh) N.aimDir(p.aimYaw, p.aimPitch, vf); else vf.copy(FWD).applyQuaternion(s.quat);
     vf.x += (this.rng() - 0.5) * spread; vf.y += (this.rng() - 0.5) * spread; vf.z += (this.rng() - 0.5) * spread;
     vf.normalize().multiplyScalar(W.BULLET_SPEED).add(s.vel);
     this.bullets.push({
       owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z,
-      ttl: W.BULLET_LIFE, dmg: def.gun.damage * (p.bot ? W.BOT_DAMAGE : p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek, gnd: def.groundGun ?? 1,
+      ttl: sh ? sh.gunLife : W.BULLET_LIFE, dmg: def.gun.damage * (p.bot || p.fleet ? W.BOT_DAMAGE : p.drone ? W.DRONE_DAMAGE : 1), lag: Math.round(p.lag / TICK_MS), seek, gnd: def.groundGun ?? 1,
+      flak: !!sh,
     });
   }
 
   private launchMissile(p: Player, def: AircraftDef, target: number): void {
-    const slot = p.pylons.findIndex((c) => c <= 0);
-    if (slot < 0 || p.missiles <= 0) return;
+    const slot = p.pylons.findIndex((c) => c <= 0), sh = def.ship;
+    if (slot < 0 || p.missiles <= 0 || (sh && p.launchCd > 0)) return;
     p.missiles--;
+    if (sh) p.launchCd = sh.salvo;
     // A guided shot needs a lock the server has tracked itself; otherwise the missile flies straight.
     const t = this.players.get(target);
     const locked = t && t.alive && this.isEnemy(p, t) && p.lockId === t.id
@@ -845,7 +878,9 @@ export class GameRoom {
     this.missileId = (this.missileId % 65000) + 1;
     this.missiles.push({
       id: this.missileId, owner: p.id, team: p.team, target: locked ? t.id : -1, pos,
-      dir: new Vector3(0, 0, -1).applyQuaternion(p.state.quat), speed: p.state.vel.length() + 20, ttl: W.MISSILE_LIFE, age: 0, decoy: -1,
+      // A ship's missile leaves its launcher climbing, clear of the sea and of its own masts, then turns onto the target.
+      dir: sh ? N.aimDir(p.aimYaw, Math.max(p.aimPitch, 0.5), new Vector3()) : new Vector3(0, 0, -1).applyQuaternion(p.state.quat),
+      speed: p.state.vel.length() + (sh ? 60 : 20), ttl: W.MISSILE_LIFE, age: 0, decoy: -1,
     });
     // A flare the target already has burning can spoil the shot, though less often than one timed to the launch.
     if (locked) {
@@ -865,6 +900,18 @@ export class GameRoom {
     if (p.bombs === def.bombs) p.bombRegen = def.bombReload;
     p.bombs--; p.bombCd = W.BOMB_CD; p.protectUntil = 0; p.shotAt = this.time;
     this.events.push({ k: 'bomb', id: this.bombId, o: p.id, x: va.x, y: va.y, z: va.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z });
+  }
+
+  /** One round from the naval cannon: it flies where the mounts are trained and falls like a bomb, onto ships and shore targets alike. */
+  private fireShell(p: Player, def: AircraftDef): void {
+    const s = p.state, sh = def.ship as NonNullable<AircraftDef['ship']>;
+    va.set(0, sh.top * 0.45, -sh.len * 0.3).applyQuaternion(s.quat).add(s.pos);
+    N.aimDir(p.aimYaw, p.aimPitch, vf).multiplyScalar(N.SHELL_SPEED).add(s.vel);
+    this.bombId = (this.bombId % 60000) + 1;
+    this.bombs.push({ id: this.bombId, owner: p.id, team: p.team, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z, blast: sh.shell.blast / W.BOMB_BLAST, shell: sh.shell.damage * (p.fleet ? W.BOT_DAMAGE : 1) });
+    if (p.bombs === def.bombs) p.bombRegen = def.bombReload;
+    p.bombs--; p.bombCd = sh.shell.cd; p.protectUntil = 0; p.shotAt = this.time;
+    this.events.push({ k: 'bomb', id: this.bombId, o: p.id, x: va.x, y: va.y, z: va.z, vx: vf.x, vy: vf.y, vz: vf.z, s: 1 });
   }
 
   /** Releases one flare behind and below the aircraft; every missile homing on it gets one chance to be drawn off. */
@@ -915,12 +962,16 @@ export class GameRoom {
       if (p.flareCd > 0) p.flareCd = Math.max(0, p.flareCd - DT);
       if (p.bombs < def.bombs && (p.bombRegen -= DT) <= 0) { p.bombs++; p.bombRegen = def.bombReload; }
       for (let i = 0; i < p.pylons.length; i++) if (p.pylons[i] > 0) p.pylons[i] = Math.max(0, p.pylons[i] - DT);
+      if (p.launchCd > 0) p.launchCd -= DT;
       const s = p.state.pos;
-      if (s.y < Math.max(0, terrainHeight(s.x, s.z)) + 2.5) { this.kill(p, -1, 'crash'); continue; }
-      const outside = Math.abs(s.x) > MAP_HALF || Math.abs(s.z) > MAP_HALF || s.y > MAP_CEILING + 300;
-      p.oob = outside ? p.oob + DT : 0;
-      if (p.oob > OOB_LIMIT || Math.abs(s.x) > HARD_LIMIT || Math.abs(s.z) > HARD_LIMIT) { this.kill(p, -1, 'boundary'); continue; }
-      if (!p.drone || p.bot) { this.trackLock(p); this.resupply(p); }
+      // A ship cannot crash or leave the map: its own step keeps it afloat and inside.
+      if (!def.ship) {
+        if (s.y < Math.max(0, terrainHeight(s.x, s.z)) + 2.5) { this.kill(p, -1, 'crash'); continue; }
+        const outside = Math.abs(s.x) > MAP_HALF || Math.abs(s.z) > MAP_HALF || s.y > MAP_CEILING + 300;
+        p.oob = outside ? p.oob + DT : 0;
+        if (p.oob > OOB_LIMIT || Math.abs(s.x) > HARD_LIMIT || Math.abs(s.z) > HARD_LIMIT) { this.kill(p, -1, 'boundary'); continue; }
+      }
+      if (!p.drone || p.bot || p.fleet) { this.trackLock(p); if (def.ship) this.navalSupply(p); else this.resupply(p); }
       const i = this.tickN % HISTORY;
       p.hist[i * 3] = s.x; p.hist[i * 3 + 1] = s.y; p.hist[i * 3 + 2] = s.z; p.histTick[i] = this.tickN;
     }
@@ -962,16 +1013,39 @@ export class GameRoom {
     }
   }
 
+  /**
+   * A ship lying slow or stopped in its own side's naval base is repaired and re-armed. As at an airfield, nothing protects
+   * it while it is there, and the work stops for a while whenever it is hit or fires.
+   */
+  private navalSupply(p: Player): void {
+    const pos = p.state.pos, def = p.def;
+    const b = this.phase === 'ended' ? null : N.navalAt(pos.x, pos.z);
+    if (!b || !N.navalOpen(this.mode, p.team, b)) { p.supply = SUPPLY_NONE; return; }
+    const full = p.hp >= def.hp && p.missiles >= def.missiles && p.bombs >= def.bombs;
+    const hot = this.time - p.hurtAt < S.SUPPLY_QUIET_MS || this.time - p.shotAt < S.SUPPLY_FIRE_MS, fast = p.state.vel.length() > N.NAVAL_SPEED;
+    if (full) { p.supply = hot || fast ? SUPPLY_NONE : SUPPLY_FULL; return; }
+    if (hot) { p.supply = SUPPLY_COMBAT; return; }
+    if (fast) { p.supply = SUPPLY_FAST; return; }
+    p.supply = SUPPLY_ACTIVE;
+    p.hp = Math.min(def.hp, p.hp + def.hp * N.NAVAL_HULL * DT);
+    if ((p.supT += DT) >= N.NAVAL_ITEM) {
+      p.supT = 0;
+      if (p.missiles < def.missiles) p.missiles++;
+      p.bombs = Math.min(def.bombs, p.bombs + 2);
+    }
+  }
+
   /** Server-side missile lock timer, so a modified client cannot skip the lock-on time. */
   private trackLock(p: Player): void {
-    vf.copy(FWD).applyQuaternion(p.state.quat);
+    const sh = p.def.ship, reach = (sh ? sh.lockRange : W.LOCK_RANGE) * 1.15;
+    if (sh) N.aimDir(p.aimYaw, p.aimPitch, vf); else vf.copy(FWD).applyQuaternion(p.state.quat);
     const lagTicks = Math.round(p.lag / TICK_MS);
     let best = -1, bestAng = W.LOCK_CONE * 1.35, wanted = false;
     for (const t of this.players.values()) {
       if (!t.alive || !this.isEnemy(p, t)) continue;
       this.histPos(t, lagTicks, va).sub(p.state.pos);
       const d = va.length();
-      if (d > W.LOCK_RANGE * 1.15 || d < 1) continue;
+      if (d > reach || d < 1) continue;
       const ang = Math.acos(clamp(va.dot(vf) / d, -1, 1));
       if (t.id === p.wantTarget && ang < W.LOCK_CONE * 1.35) wanted = true;
       if (ang < bestAng) { bestAng = ang; best = t.id; }
@@ -983,23 +1057,42 @@ export class GameRoom {
   }
 
   private spawn(p: Player): void {
-    p.aircraft = p.nextAircraft;
+    // A warship that cannot be had (no sea in this match, or the side's limit at sea is reached) is replaced by the stock aircraft for this life.
+    const no = aircraftDef(p.nextAircraft).ship ? this.shipDenied(p) : 0;
+    p.aircraft = no ? 0 : p.nextAircraft;
     p.skin = equippedSkin(p.skins, aircraftDef(p.aircraft).key);
     const base = aircraftDef(p.aircraft), levels = p.upgrades?.[base.key] ?? null;
     // The sleigh being escorted is far tougher than the one a pilot can fly, and a bigger target.
     const def = p.def = p.santa ? { ...base, hp: santaHp(this.escortSize), hitRadius: 9 } : upgradedDef(base, levels);
-    if (!p.drone && p.connected) this.send(p.id, JSON.stringify({ t: 'loadout', a: p.aircraft, lv: levels ?? [] }));
-    const sp = this.pickSpawn(p);
-    const s = p.state;
-    s.pos.set(sp.x, sp.y, sp.z);
-    s.quat.setFromAxisAngle(UP, Math.atan2(-sp.dx, -sp.dz));
-    s.vel.set(sp.dx, 0, sp.dz).normalize().multiplyScalar(def.maxSpeed * 0.75);
+    if (!p.drone && p.connected) this.send(p.id, JSON.stringify(no ? { t: 'loadout', a: p.aircraft, lv: levels ?? [], no } : { t: 'loadout', a: p.aircraft, lv: levels ?? [] }));
+    const s = p.state, nb = def.ship ? N.navalBase(p.team) : null;
     s.ang.set(0, 0, 0);
-    s.throttle = p.input.throttle = 0.8;
+    if (nb) {
+      // Alongside at the side's naval base: the first berth with no other ship lying in it.
+      let k = 0;
+      for (; k < 3; k++) {
+        N.berth(nb, k, slot);
+        let free = true;
+        for (const o of this.players.values()) if (o !== p && o.alive && o.def.ship && Math.hypot(o.state.pos.x - slot.x, o.state.pos.z - slot.z) < 90) free = false;
+        if (free) break;
+      }
+      N.berth(nb, k, slot);
+      s.pos.set(slot.x, 0, slot.z);
+      s.quat.setFromAxisAngle(UP, nb.dir);
+      s.vel.set(0, 0, 0);
+      s.throttle = p.input.throttle = 0; p.input.yaw = 0; p.input.brake = false;
+      p.aimYaw = nb.dir; p.aimPitch = 0.1;
+    } else {
+      const sp = this.pickSpawn(p);
+      s.pos.set(sp.x, sp.y, sp.z);
+      s.quat.setFromAxisAngle(UP, Math.atan2(-sp.dx, -sp.dz));
+      s.vel.set(sp.dx, 0, sp.dz).normalize().multiplyScalar(def.maxSpeed * 0.75);
+      s.throttle = p.input.throttle = 0.8;
+    }
     p.alive = true; p.hp = def.hp; p.ammo = def.gun.ammo; p.reloadLeft = 0; p.gunCd = 0;
     p.pylons = def.pylons.map(() => 0);
     p.missiles = def.missiles; p.bombs = def.bombs; p.bombRegen = def.bombReload; p.bombCd = 0;
-    p.flares = flaresOf(def); p.flareCd = 0; p.boost = 0; p.boostCd = 0;
+    p.flares = flaresOf(def); p.flareCd = 0; p.boost = 0; p.boostCd = 0; p.launchCd = 0;
     p.run = 0; p.runAt = -1e9;
     p.supply = SUPPLY_NONE; p.supT = 0; p.ammoAcc = 0; p.hurtAt = p.shotAt = -1e9; p.landed = false;
     p.protectUntil = this.time + W.SPAWN_PROTECT_MS;
@@ -1008,6 +1101,119 @@ export class GameRoom {
     p.histTick.fill(-1);
     this.events.push({ k: 'spawn', id: p.id });
     this.rosterDirty = true;
+  }
+
+  /** Why `p` may not have the warship asked for: 0 = it may, 1 = this match has no sea for it, 2 = the side has its limit of crewed ships at sea. */
+  private shipDenied(p: Player): number {
+    if (!N.shipMode(this.mode) || MAP.naval.length === 0) return 1;
+    if (p.fleet || this.mode === 'practice') return 0;
+    let n = 0;
+    for (const o of this.players.values()) if (o !== p && o.alive && !o.fleet && o.def.ship && o.team === p.team) n++;
+    return n >= N.SHIP_LIMIT ? 2 : 0;
+  }
+
+  /** An AI-crewed destroyer for one side. It is not one of the AI pilots: it is never moved between sides or counted to fill the room. */
+  private addFleet(name: string, team: number): Player | null {
+    const p = this.addPlayer(name, SHIPS[Math.min(1, SHIPS.length - 1)].id, true);
+    if (!p) return null;
+    p.fleet = true; p.team = team;
+    return p;
+  }
+
+  /** Team games on a map with a sea: one AI warship a side while people are playing and AI are allowed, none otherwise. */
+  private syncFleet(): void {
+    const want = this.bots && this.teams && MAP.naval.length > 1 && this.humanCount() > 0;
+    for (const side of [0, 1]) {
+      let have: Player | null = null;
+      for (const p of this.players.values()) if (p.fleet && p.team === side) have = p;
+      if (have && !want) this.removePlayer(have.id);
+      else if (!have && want) { const p = this.addFleet(side === 0 ? 'RNS Kraken' : 'BNS Leviathan', side); if (p) p.respawnAt = this.time + 1500; }
+    }
+  }
+
+  /**
+   * The helm and the gunnery of an AI warship. It keeps to open water near the middle of the sea between the two bases, trains its
+   * mounts on the nearest enemy aircraft (guns, and a missile once the lock is on), and shells enemy ships and shore targets otherwise.
+   * Returns the buttons pressed this tick.
+   */
+  private shipThink(p: Player): number {
+    const s = p.state, pos = s.pos, nav = p.nav, def = p.def, sh = def.ship as NonNullable<AircraftDef['ship']>, now = this.time;
+    const h = N.headingOf(s.quat), fx = -Math.sin(h), fz = -Math.cos(h);
+    // Helm: a waypoint in deep water, a new one when it is reached, has gone stale, or the way to it is blocked.
+    const sp = s.vel.length();
+    nav.still = sp < 1.5 && now > nav.astern ? nav.still + DT : 0;
+    const shoal = N.aground(pos.x + fx * (sh.len * 0.5 + 160), pos.z + fz * (sh.len * 0.5 + 160));
+    if (nav.still > 4) { nav.astern = now + 5000; nav.still = 0; nav.until = 0; }
+    if (now > nav.until || Math.hypot(nav.wx - pos.x, nav.wz - pos.z) < 150 || shoal) {
+      const home = N.navalBase(p.team);
+      for (let tries = 0; tries < 12; tries++) {
+        const a = this.rng() * Math.PI * 2, r = 300 + this.rng() * 1500;
+        const x = clamp((home ? home.x * 0.6 : 0) + Math.cos(a) * r, -MAP_HALF + 400, MAP_HALF - 400), z = clamp((home ? home.z * 0.6 : 0) + Math.sin(a) * r, -MAP_HALF + 400, MAP_HALF - 400);
+        let open = !N.aground(x, z);
+        // The straight course there must be water all the way.
+        for (let f = 0.15; open && f < 1; f += 0.15) open = !N.aground(pos.x + (x - pos.x) * f, pos.z + (z - pos.z) * f);
+        if (open || tries === 11) { nav.wx = x; nav.wz = z; break; }
+      }
+      nav.until = now + 40_000;
+    }
+    const want = Math.atan2(-(nav.wx - pos.x), -(nav.wz - pos.z));
+    let off = want - h;
+    off -= 2 * Math.PI * Math.round(off / (2 * Math.PI));
+    const astern = now < nav.astern;
+    p.input.yaw = clamp(-off * 2, -1, 1) * (astern ? -1 : 1);
+    p.input.throttle = astern ? 1 : shoal ? 0.3 : 0.75;
+    p.input.brake = astern;
+
+    // Gunnery. Aircraft first: they are what a destroyer is for.
+    let air: Player | null = null, ad = sh.lockRange, sea: Player | null = null, sd = 2600;
+    for (const o of this.players.values()) {
+      if (!o.alive || !this.isEnemy(p, o) || this.time < o.protectUntil) continue;
+      const d = o.state.pos.distanceTo(pos);
+      if (o.def.ship) { if (d < sd) { sd = d; sea = o; } } else if (d < ad) { ad = d; air = o; }
+    }
+    let fire = false, shell = false, pressed = 0;
+    p.wantTarget = NO_TARGET;
+    if (now >= nav.errAt) { nav.ex = (this.rng() - 0.5) * 0.07; nav.ey = (this.rng() - 0.5) * 0.07; nav.errAt = now + 600 + this.rng() * 800; }
+    va.set(0, sh.top * 0.5, 0).add(pos);
+    if (air) {
+      vb.copy(air.state.pos).sub(va);
+      const tof = W.leadTime(vb.x, vb.y, vb.z, air.state.vel.x - s.vel.x, air.state.vel.y, air.state.vel.z - s.vel.z, W.BULLET_SPEED);
+      vb.addScaledVector(air.state.vel, Math.max(0, tof)).normalize();
+      p.aimYaw = Math.atan2(-vb.x, -vb.z) + nav.ex; p.aimPitch = clamp(Math.asin(clamp(vb.y, -1, 1)) + nav.ey, N.AIM_MIN, N.AIM_MAX);
+      // Bursts, as the AI pilots fire them.
+      fire = ad < W.BULLET_SPEED * sh.gunLife * 0.9 && (now + p.id * 700) % 3200 < 1700;
+      p.wantTarget = air.id;
+      if (p.lockId === air.id && p.lockTime >= W.LOCK_TIME * air.def.lockTimeMul && now >= nav.missileAt && p.missiles > 0 && ad > 300) {
+        pressed |= BTN_MISSILE;
+        nav.missileAt = now + 7000 + this.rng() * 5000;
+      }
+    } else {
+      // No aircraft about: an enemy ship in reach, else the nearest enemy shore target.
+      let tx = 0, tz = 0, lead = 0, found = false;
+      if (sea) { tx = sea.state.pos.x; tz = sea.state.pos.z; lead = 1; found = true; }
+      else if (now >= nav.shellAt) {
+        let bd = 2400;
+        for (let i = 0; i < GROUND_TARGETS.length; i++) {
+          const g = GROUND_TARGETS[i];
+          if (!this.targets[i].alive || !this.canHitTarget(p.team, g) || this.owner(g) < 0) continue;
+          const d = Math.hypot(g.x - pos.x, g.z - pos.z);
+          if (d < bd) { bd = d; tx = g.x; tz = g.z; found = true; }
+        }
+      }
+      if (found) {
+        let range = Math.hypot(tx - va.x, tz - va.z);
+        if (lead && sea) {
+          const t = range / (N.SHELL_SPEED * Math.cos(N.shellElevation(range)));
+          tx += sea.state.vel.x * t; tz += sea.state.vel.z * t;
+          range = Math.hypot(tx - va.x, tz - va.z);
+        }
+        p.aimYaw = Math.atan2(-(tx - va.x), -(tz - va.z)) + nav.ex * 0.5; p.aimPitch = N.shellElevation(range) + nav.ey * 0.3;
+        shell = now >= nav.shellAt && p.bombs > 0;
+        if (shell) nav.shellAt = now + 2500 + this.rng() * 2500;
+      } else p.aimPitch = 0.1;
+    }
+    p.buttons = (fire ? BTN_FIRE : 0) | (shell ? BTN_BOMB : 0) | (astern ? BTN_BRAKE : 0);
+    return pressed;
   }
 
   /** Picks the spawn point furthest from enemies (and not on top of a team-mate). */
@@ -1050,20 +1256,32 @@ export class GameRoom {
         } else b.seek = -1;
       }
       b.x += b.vx * DT; b.y += b.vy * DT; b.z += b.vz * DT; b.ttl -= DT;
-      let dead = b.ttl <= 0 || b.y < 0 || (b.y < 1100 && b.y < terrainHeight(b.x, b.z));
+      // A round that ends its step in the sea or the ground can still have struck a ship on the way down.
+      const spent = b.y < 0 || (b.y < 1100 && b.y < terrainHeight(b.x, b.z));
+      let dead = b.ttl <= 0;
       if (!dead && live) {
         for (const t of this.players.values()) {
           if (!t.alive || t.id === b.owner || (b.team >= 0 && t.team === b.team)) continue;
+          const hull = t.def.ship;
+          if (hull) {
+            // Armour stops a share of every round; an attack aircraft's cannon is made for this.
+            if (segShip(x0, y0, z0, b.x, b.y, b.z, t) < 0) continue;
+            this.damage(t, b.dmg * hull.armor * b.gnd, b.owner, 'gun', b.x, Math.max(1, b.y), b.z);
+            dead = true;
+            break;
+          }
+          if (spent) continue;
           // Rewind the target to where the shooter saw it when the round was fired.
           this.histPos(t, b.lag, va);
           if (segSphere(x0, y0, z0, b.x, b.y, b.z, va.x, va.y, va.z, aircraftDef(t.aircraft).hitRadius * (t.id === b.seek ? 1.6 : 1)) >= 0) {
-            this.damage(t, b.dmg, b.owner, 'gun', t.state.pos.x, t.state.pos.y, t.state.pos.z);
+            this.damage(t, b.dmg * (b.flak ? t.def.aaTaken ?? 1 : 1), b.owner, 'gun', t.state.pos.x, t.state.pos.y, t.state.pos.z);
             dead = true;
             break;
           }
         }
-        if (!dead && b.y < 120) dead = this.bulletVsTargets(b, x0, y0, z0);
+        if (!dead && !spent && b.y < 120) dead = this.bulletVsTargets(b, x0, y0, z0);
       }
+      if (spent) dead = true;
       if (dead) { bs[i] = bs[bs.length - 1]; bs.pop(); }
     }
   }
@@ -1076,7 +1294,10 @@ export class GameRoom {
       m.speed = Math.min(W.MISSILE_SPEED, m.speed + W.MISSILE_ACCEL * DT);
       const t = m.target >= 0 ? this.players.get(m.target) : undefined;
       if (t && t.alive) {
-        const dist = va.copy(t.state.pos).sub(m.pos).length();
+        // At a ship it flies for the superstructure, not the waterline.
+        va.copy(t.state.pos);
+        if (t.def.ship) va.y += t.def.ship.top * 0.4;
+        const dist = va.sub(m.pos).length();
         va.addScaledVector(t.state.vel, (dist / m.speed) * W.MISSILE_LEAD).normalize();
         const ang = m.dir.angleTo(va);
         if (ang > W.MISSILE_GIMBAL) m.target = -1;
@@ -1104,14 +1325,14 @@ export class GameRoom {
         for (const p of this.players.values()) {
           if (!p.alive || p.id === m.owner || (m.team >= 0 && p.team === m.team)) continue;
           const c = p.state.pos;
-          const hit = segSphere(x0, y0, z0, m.pos.x, m.pos.y, m.pos.z, c.x, c.y, c.z, W.MISSILE_PROX);
+          const hit = p.def.ship ? segShip(x0, y0, z0, m.pos.x, m.pos.y, m.pos.z, p, 2) : segSphere(x0, y0, z0, m.pos.x, m.pos.y, m.pos.z, c.x, c.y, c.z, W.MISSILE_PROX);
           if (hit >= 0) { m.pos.set(x0 + (m.pos.x - x0) * hit, y0 + (m.pos.y - y0) * hit, z0 + (m.pos.z - z0) * hit); boom = true; break; }
         }
       }
       if (boom) {
         for (const p of this.players.values()) {
           if (!p.alive || p.id === m.owner || (m.team >= 0 && p.team === m.team)) continue;
-          const d = p.state.pos.distanceTo(m.pos);
+          const d = p.def.ship ? shipDist(m.pos.x, m.pos.y, m.pos.z, p) : p.state.pos.distanceTo(m.pos);
           if (d < W.MISSILE_BLAST) this.damage(p, W.MISSILE_DAMAGE * (1 - (0.6 * d) / W.MISSILE_BLAST), m.owner, 'missile', m.pos.x, m.pos.y, m.pos.z);
         }
         this.events.push({ k: 'boom', x: m.pos.x, y: m.pos.y, z: m.pos.z, s: 0.6 });
@@ -1210,18 +1431,35 @@ export class GameRoom {
       const b = bs[i];
       b.vy -= W.BOMB_GRAVITY * DT;
       b.x += b.vx * DT; b.y += b.vy * DT; b.z += b.vz * DT;
-      const ground = Math.max(0, terrainHeight(b.x, b.z));
-      if (b.y > ground) continue;
+      const x0 = b.x - b.vx * DT, y0 = b.y - b.vy * DT, z0 = b.z - b.vz * DT;
+      let ground = Math.max(0, terrainHeight(b.x, b.z)), struck = false;
+      // A shell (or a bomb) that meets a hull on the way down goes off there, not in the water beyond it.
+      for (const p of this.players.values()) {
+        if (!p.alive || !p.def.ship || p.id === b.owner || (b.team >= 0 && p.team === b.team)) continue;
+        const hit = segShip(x0, y0, z0, b.x, b.y, b.z, p);
+        if (hit < 0) continue;
+        b.x = x0 + (b.x - x0) * hit; b.y = y0 + (b.y - y0) * hit; b.z = z0 + (b.z - z0) * hit;
+        ground = Math.max(0, b.y); struck = true;
+        break;
+      }
+      if (!struck && b.y > ground) continue;
+      const w: Weapon = b.shell ? 'shell' : 'bomb';
       for (let k = 0; k < GROUND_TARGETS.length; k++) {
         const g = GROUND_TARGETS[k];
         if (!this.targets[k].alive || !this.canHitTarget(b.team, g)) continue;
         const d = Math.hypot(g.x - b.x, g.z - b.z) - TARGET_KINDS[g.type].radius * 0.5, blast = W.BOMB_BLAST * b.blast;
-        if (d < blast) this.damageTarget(k, W.BOMB_DAMAGE * (1 - 0.7 * clamp(d / blast, 0, 1)), b.owner, 'bomb');
+        if (d < blast) this.damageTarget(k, (b.shell ?? W.BOMB_DAMAGE) * (1 - 0.7 * clamp(d / blast, 0, 1)), b.owner, w);
       }
       for (const p of this.players.values()) {
         if (!p.alive || p.id === b.owner || (b.team >= 0 && p.team === b.team)) continue;
+        if (p.def.ship) {
+          // Ships cannot dodge: a bomb on the deck does full damage, and a near miss a good part of it.
+          const d = shipDist(b.x, ground, b.z, p), blast = (b.shell ? W.BOMB_BLAST : N.SHIP_BLAST) * b.blast;
+          if (d < blast) this.damage(p, (b.shell ?? N.SHIP_BOMB_DAMAGE) * (1 - 0.7 * d / blast), b.owner, w, b.x, ground, b.z);
+          continue;
+        }
         const d = Math.hypot(p.state.pos.x - b.x, p.state.pos.y - ground, p.state.pos.z - b.z);
-        if (d < W.BOMB_PLANE_BLAST) this.damage(p, W.BOMB_PLANE_DAMAGE * (1 - d / W.BOMB_PLANE_BLAST), b.owner, 'bomb', b.x, ground, b.z);
+        if (d < W.BOMB_PLANE_BLAST) this.damage(p, W.BOMB_PLANE_DAMAGE * (1 - d / W.BOMB_PLANE_BLAST), b.owner, w, b.x, ground, b.z);
       }
       this.events.push({ k: 'boom', x: b.x, y: ground, z: b.z, s: 1.5 * b.blast });
       bs[i] = bs[bs.length - 1]; bs.pop();
@@ -1248,7 +1486,7 @@ export class GameRoom {
       const field = MAP.siteField[site.id], holder = this.owner(site);
       let near: Player | null = null, nd = W.AA_RANGE;
       for (const p of this.players.values()) {
-        if (!p.alive || this.time < p.protectUntil || (holder >= 0 && p.team === holder)) continue;
+        if (!p.alive || p.def.ship || this.time < p.protectUntil || (holder >= 0 && p.team === holder)) continue;
         // A field that would service this pilot fires only if the pilot has just been using weapons.
         if (field >= 0 && this.time - p.shotAt > S.SUPPLY_TRUCE_MS && S.fieldOpen(this.mode, p.team, AIRFIELDS[field])) continue;
         const c = p.state.pos, reach = W.AA_RANGE + site.r;
@@ -1312,7 +1550,9 @@ export class GameRoom {
       const repeats = killer.killsOn.get(v.id) ?? 0;
       const cheap = !v.drone && v.activeTicks < W.COIN_IDLE_TICKS, farmed = !v.drone && repeats >= W.COIN_REPEAT_AFTER;
       killer.killsOn.set(v.id, repeats + 1);
-      if (this.pays(killer)) this.reward(killer, v.raider ? XMAS.killCoins : v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill', !v.bot && !v.drone && !cheap && !farmed ? 1 : 0);
+      // Sinking a warship pays a bounty on top of the kill, by its size; an AI crew's is worth less, and a parked or farmed hull nothing extra.
+      if (v.def.ship && this.pays(killer) && !cheap && !farmed) this.reward(killer, Math.round(v.def.ship.bounty * (v.drone ? N.SHIP_BOT_BOUNTY : 1)), 'ship');
+      if (this.pays(killer)) this.reward(killer, v.raider ? XMAS.killCoins : v.bot || v.fleet ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill', !v.bot && !v.drone && !cheap && !farmed ? 1 : 0);
       if (killer.alive && !cheap && !farmed && this.phase !== 'ended') streak = ++killer.streak;
       // The secret: a person shoots down a person flying Santa's sleigh, with their own weapon, in a public match that is under way.
       // Not an AI on either end, not a crash credited afterwards, not a parked or repeatedly farmed victim, not a private room.
@@ -1324,7 +1564,7 @@ export class GameRoom {
     for (const [id, rec] of v.dmgBy) {
       if (id === killer?.id || this.time - rec.t > W.ASSIST_MS || rec.dmg < W.ASSIST_MIN_DMG) continue;
       const a = this.players.get(id);
-      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, v.raider ? XMAS.assistCoins : v.bot ? W.COIN_ASSIST_BOT : W.COIN_ASSIST, 'assist'); }
+      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, v.raider ? XMAS.assistCoins : v.bot || v.fleet ? W.COIN_ASSIST_BOT : W.COIN_ASSIST, 'assist'); }
     }
     v.dmgBy.clear(); v.lastHitBy = -1;
     const s = v.state.pos;
@@ -1384,7 +1624,7 @@ export class GameRoom {
   private updateMatch(): void {
     if (this.mode === 'practice') return;
     if (this.event) { this.updateEvent(); return; }
-    if (this.tickN % 15 === 0) this.syncBots();
+    if (this.tickN % 15 === 0) { this.syncBots(); this.syncFleet(); }
     // A match needs two participants, at least one of them a person: AI pilots count as opponents.
     const people = this.humanCount(), humans = people > 0 ? people + this.botCount() : 0;
     if (this.phase === 'warmup') {
@@ -1638,7 +1878,9 @@ export class GameRoom {
         flags: (p.firing ? PF_FIRING : 0) | (this.time < p.protectUntil ? PF_PROTECTED : 0) | (p.input.brake ? PF_BRAKE : 0) | (p.boost > 0 ? PF_BOOST : 0),
         x: s.pos.x, y: s.pos.y, z: s.pos.z, qx: s.quat.x, qy: s.quat.y, qz: s.quat.z, qw: s.quat.w,
         vx: s.vel.x, vy: s.vel.y, vz: s.vel.z, hp: p.hp / p.def.hp,
-        throttle: s.throttle, pitch: p.input.pitch, yaw: p.input.yaw, roll: p.input.roll,
+        // A ship has no stick to show: those places carry where its mounts are trained, relative to the bow.
+        throttle: Math.abs(s.throttle), pitch: p.def.ship ? p.aimPitch / (Math.PI / 2) : p.input.pitch, yaw: p.input.yaw,
+        roll: p.def.ship ? relTurn(p.aimYaw - N.headingOf(s.quat)) / Math.PI : p.input.roll,
       });
       p.firing = false;
     }

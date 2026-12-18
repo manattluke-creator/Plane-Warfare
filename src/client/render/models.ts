@@ -14,12 +14,14 @@ import { aircraftDef, type AircraftDef, type Vec3Tuple as V3 } from '../../share
 import { clamp } from '../../shared/math.ts';
 
 import { SKINS, skinColour, type Skin } from '../../shared/skins.ts';
+import { SHIP_LIVERY, shipFrame, shipStill } from './shipModels.ts';
 export const TEAM_RED = 0xd8432f;
 export const TEAM_BLUE = 0x2f6fd8;
 export const TEAM_NONE = 0xe2a12c;
 
 const GLASS = 0x18222e, DARK = 0x2b2f36, METAL = 0x6a6f78, WHITE = 0xe6e6e6;
 export const LIVERY: Record<string, [number, number]> = {
+  ...SHIP_LIVERY,
   skylance: [0x8e9bab, 0x6d7a8a],
   razorwing: [0xb8a17a, 0x8d7a5b],
   ironhide: [0x6c744a, 0x535a39],
@@ -635,6 +637,9 @@ interface Parts {
   surfaces: { geo: BufferGeometry; pos: Vector3; quat: Quaternion; mix: V3; max: number }[];
   nozzles: Airframe['nozzles'];
   props: Airframe['props'];
+  /** Warships: the mounts that train with the aim, and the radar aerials. */
+  mounts?: { pos: V3; base: BufferGeometry; gun: BufferGeometry; hinge: V3; maxEl: number; fixedEl?: number }[];
+  radars?: { pos: V3; geo: BufferGeometry; rate: number }[];
 }
 const cache = new Map<string, Parts>();
 const X_AXIS = new Vector3(1, 0, 0);
@@ -683,7 +688,14 @@ function parts(def: AircraftDef, accent: number, skin = 0): Parts {
     p = {
       body: repaint(base.body, def, sk), lo: repaint(base.lo, def, sk), nozzles: base.nozzles, props: base.props,
       surfaces: base.surfaces.map((s) => ({ ...s, geo: repaint(s.geo, def, sk, s.pos, s.quat) })),
+      mounts: base.mounts?.map((m) => ({ ...m, base: repaint(m.base, def, sk) })), radars: base.radars,
     };
+    cache.set(key, p);
+    return p;
+  }
+  if (def.ship) {
+    const sf = shipFrame(def, accent);
+    p = { body: mergeGeometries(sf.body)!, lo: shipStill(sf), surfaces: [], nozzles: [], props: [], mounts: sf.mounts, radars: sf.radars };
     cache.set(key, p);
     return p;
   }
@@ -718,6 +730,9 @@ export class PlaneModel {
   private props: Mesh[] = [];
   private missiles: Mesh[] = [];
   private spin = 0;
+  private mounts: { base: Object3D; gun: Mesh; maxEl: number; fixedEl: number }[] = [];
+  private radars: { mesh: Mesh; rate: number }[] = [];
+  private az = 0; private el = 0; private sway = Math.random() * 6;
 
   constructor(aircraft: number, accent: number, skin = 0) {
     this.def = aircraftDef(aircraft);
@@ -746,7 +761,22 @@ export class PlaneModel {
       this.hi.add(mesh);
       this.props.push(mesh);
     }
-    for (const py of this.def.pylons) {
+    for (const m of p.mounts ?? []) {
+      const base = new Mesh(m.base, planeMaterial), gun = new Mesh(m.gun, planeMaterial);
+      base.position.set(...m.pos);
+      gun.position.set(...m.hinge);
+      gun.rotation.x = m.fixedEl ?? 0;
+      base.add(gun);
+      this.hi.add(base);
+      this.mounts.push({ base, gun, maxEl: m.maxEl, fixedEl: m.fixedEl ?? -1 });
+    }
+    for (const r of p.radars ?? []) {
+      const mesh = new Mesh(r.geo, planeMaterial);
+      mesh.position.set(...r.pos);
+      this.hi.add(mesh);
+      this.radars.push({ mesh, rate: r.rate });
+    }
+    for (const py of this.def.ship ? [] : this.def.pylons) {
       const m = new Mesh(missileGeometry, planeMaterial);
       m.position.set(py[0], py[1] - 0.18, py[2]);
       this.hi.add(m);
@@ -764,6 +794,26 @@ export class PlaneModel {
   update(dt: number, pitch: number, yaw: number, roll: number, throttle: number, ready: number, detail: boolean): void {
     this.hi.visible = detail;
     this.lo.visible = !detail;
+    if (this.def.ship) {
+      // A ship: `pitch` and `roll` carry where its weapons point (elevation over a quarter turn, bearing off the bow over a half turn).
+      // The hull rides the swell a little, more for a small one.
+      this.sway += dt;
+      const lift = 0.5 / Math.sqrt(this.def.ship.len);
+      const rock = this.hi.rotation.set(Math.sin(this.sway * 0.9) * lift * 0.18, 0, Math.sin(this.sway * 0.63 + 1) * lift * 0.3 - yaw * Math.min(1, throttle) * lift * 0.5);
+      this.lo.rotation.copy(rock);
+      if (!detail) return;
+      const want = roll * Math.PI, turn = Math.min(1, dt * 7);
+      let d = want - this.az;
+      d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
+      this.az += d * turn;
+      this.el += (pitch * (Math.PI / 2) - this.el) * turn;
+      for (const m of this.mounts) {
+        m.base.rotation.y = this.az;
+        if (m.fixedEl < 0) m.gun.rotation.x = clamp(this.el, -0.08, m.maxEl);
+      }
+      for (const r of this.radars) r.mesh.rotation.y += dt * r.rate;
+      return;
+    }
     if (!detail) return;
     const k = Math.min(1, dt * 12);
     for (const s of this.surfaces) {

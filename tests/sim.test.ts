@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vector3 } from 'three';
-import { AIRCRAFT, UPGRADE_CATS, aircraftDef, cleanLevels, upgradeCost, upgradedDef } from '../src/shared/aircraft.ts';
+import { PLANES, UPGRADE_CATS, aircraftDef, cleanLevels, upgradeCost, upgradedDef } from '../src/shared/aircraft.ts';
 import { createFlightState, stepFlight, type FlightInput } from '../src/shared/flight.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP_HALF, SITES, TARGET_KINDS, inSite, spawnPoints, terrainHeight, type GroundTarget, type Site } from '../src/shared/map.ts';
 import {
@@ -61,7 +61,7 @@ function lineUp(a: Player, b: Player, dist: number, x = 0): void {
 test('protocol: input and snapshot survive a round trip', () => {
   const pkt: InputPacket = { seq: 77, viewTime: 123456, pitch: 0.5, yaw: -1, roll: 0.25, throttle: 0.6, buttons: 5, target: 3 };
   const back = decodeInput(new DataView(encodeInput(pkt)));
-  assert.deepEqual(back, quantizeInput({ ...pkt }));
+  assert.deepEqual(back, { ...quantizeInput({ ...pkt }), aimYaw: 0, aimPitch: 0 });
   assert.equal(decodeInput(new DataView(new ArrayBuffer(3))), null);
 
   const h = harness('ffa');
@@ -85,7 +85,7 @@ test('names are sanitised', () => {
 });
 
 test('flight: every aircraft reaches its top speed and holds altitude', () => {
-  for (const def of AIRCRAFT) {
+  for (const def of PLANES) {
     const s = createFlightState();
     s.pos.set(0, 2000, 0); s.vel.set(0, 0, -100); s.throttle = 1;
     const inp: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 1, brake: false };
@@ -99,7 +99,7 @@ test('flight: every aircraft reaches its top speed and holds altitude', () => {
 });
 
 test('flight: controls respond smoothly, in the right direction, without instant turns', () => {
-  for (const def of AIRCRAFT) {
+  for (const def of PLANES) {
     const fresh = () => { const s = createFlightState(); s.pos.set(0, 2000, 0); s.vel.set(0, 0, -def.maxSpeed * 0.7); return s; };
     const fwd = new Vector3(), right = new Vector3();
     let s = fresh();
@@ -125,7 +125,7 @@ test('flight: controls respond smoothly, in the right direction, without instant
 });
 
 test('flight: a stalled aircraft drops its nose and recovers', () => {
-  const def = AIRCRAFT[0];
+  const def = PLANES[0];
   const s = createFlightState();
   s.pos.set(0, 2500, 0);
   s.quat.setFromAxisAngle(new Vector3(1, 0, 0), Math.PI / 2);
@@ -300,7 +300,7 @@ test('practice: drones fly for two minutes without crashing and are labelled as 
   const h = harness('practice', 5);
   const me = h.join('Me');
   h.run(120, () => h.input(me, { throttle: 0.2 }));
-  const drones = [...h.room.players.values()].filter((p) => p.drone);
+  const drones = [...h.room.players.values()].filter((p) => p.drone && !p.fleet);
   assert.equal(drones.length, 5);
   assert.ok(drones.every((d) => d.name.startsWith('Drone')));
   const crashes = h.events.filter((e) => e.k === 'kill' && e.w !== 'gun' && e.victim !== me.id);
@@ -327,7 +327,7 @@ test('upgrades: five levels, rising prices, modest and bounded stat gains', () =
   assert.ok(costs.every((c, i) => c > 0 && (i === 0 || c > costs[i - 1])), 'prices rise');
   assert.equal(upgradeCost(5), 0);
   assert.deepEqual(cleanLevels([9, -3, 'x', 2.7]), [5, 0, 0, 2, 0, 0, 0, 0, 0, 0]);
-  for (const base of AIRCRAFT) {
+  for (const base of PLANES) {
     assert.equal(upgradedDef(base, cleanLevels(null)), base, 'no upgrades = stock aircraft');
     const max = upgradedDef(base, UPGRADE_CATS.map(() => 5));
     assert.ok(max.maxSpeed / base.maxSpeed > 1.03 && max.maxSpeed / base.maxSpeed < 1.08);

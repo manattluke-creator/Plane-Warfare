@@ -3,7 +3,8 @@
  * room as Practice Mode (so nothing in it can reach the server or earn anything), stages each lesson
  * with the room's training aids, and watches what the pilot does to tick the steps off.
  */
-import { gunLockRange } from '../shared/aircraft.ts';
+import { SHIPS, gunLockRange } from '../shared/aircraft.ts';
+import { NAVAL_SPEED, SHIP_LIMIT } from '../shared/ship.ts';
 import { AIRFIELDS, SITES } from '../shared/map.ts';
 import { SUPPLY_ACTIVE, SUPPLY_FULL, type GameEvent } from '../shared/protocol.ts';
 import type { GameRoom, Player } from '../shared/room.ts';
@@ -13,7 +14,7 @@ import type { Game } from './game.ts';
 import type { LocalLink } from './net.ts';
 import type { Session } from './session.ts';
 import { GUN_LOCK } from './gunLock.ts';
-import { CAMERAS, activeKeys, keyFlight, keyName } from './settings.ts';
+import { CAMERAS, activeKeys, keyFlight, keyName, shipAim, shipHelm } from './settings.ts';
 
 const KEY = 'planeWarfare.tutorial.v1';
 
@@ -51,7 +52,7 @@ interface Step {
   /** Finished when this returns true. A step without it is a page to read: Enter continues. */
   done?: (c: Ctx) => boolean;
 }
-export interface Lesson { id: string; name: string; blurb: string; setup: (c: Ctx) => void; steps: Step[] }
+export interface Lesson { id: string; name: string; blurb: string; setup: (c: Ctx) => void; steps: Step[]; /** Taken at the helm of a Patrol Boat rather than in the pilot's aircraft. */ ship?: boolean }
 
 function keyOf(game: Game, a: keyof Game['settings']['keys']): string { return keyName(activeKeys(game.settings)[a]); }
 const turned = (from: number, to: number): number => { let d = to - from; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; };
@@ -83,6 +84,22 @@ function keepAhead(c: Ctx, want: number, aircraft: number): void {
     c.room.drillPlace(d.id, x, y, z, c.v.heading, 110);
     c.m.re = c.t + 5;
   });
+}
+
+/**
+ * Naval Training: one passive drone kept within reach of the ship's weapons, crossing ahead of where they point. A missing one is
+ * replaced and one that has flown off is brought back, never while it is close enough to be under fire.
+ */
+function droneForShip(c: Ctx): void {
+  if (c.t < (c.m.re ?? 0)) return;
+  const me = c.v.pos, fx = -Math.sin(c.v.aimYaw), fz = -Math.cos(c.v.aimYaw), x = me.x + fx * 650, z = me.z + fz * 650, y = 260;
+  let d = [...c.room.players.values()].find((p) => p.drone && !p.def.ship);
+  if (!d) d = c.room.drillDrone('Target drone', 2, true, x - fz * 9000, y, z + fx * 9000) ?? undefined;
+  else if (d.alive && Math.hypot(d.state.pos.x - me.x, d.state.pos.z - me.z) < 1100 && d.state.pos.y > 120) return;
+  if (!d) return;
+  d.waypoint.set(x - fz * 9000, y, z + fx * 9000);
+  c.room.drillPlace(d.id, x + fz * 350, y, z - fx * 350, c.v.aimYaw + Math.PI / 2, 75);
+  c.m.re = c.t + 5;
 }
 
 /** A calm stretch of sky, well above every peak, heading north. */
@@ -325,6 +342,41 @@ export const LESSONS: Lesson[] = [
     ],
   },
   {
+    id: 'naval', name: 'Naval Training', blurb: 'Taking a warship to sea: the helm, the weapons and the naval base.', ship: true,
+    setup: (c) => { c.room.drillClear(); c.room.drillStores(c.me.id, 1, 99, 99, 0); },
+    steps: [
+      {
+        text: (c) => `You are at the helm of a Patrol Boat at your side's naval base. Warships are far tougher and better armed than aircraft, but slow, and bound to the sea. The helm: ${shipHelm(c.game.settings.control)}. The engine order stays where you leave it, so your hands are free for the weapons; X stops the engines. Get under way: bring her above 20 knots on the SPD read-out.`,
+        done: (c) => c.v.speed > 10.4,
+      },
+      {
+        text: () => 'Now put the rudder over and turn through a quarter of a circle. A ship answers slowly, and she will not sail into the shallows: she stops short, and you back her off with the engines astern.',
+        enter: (c) => { c.m.h0 = c.v.heading; },
+        done: (c) => Math.abs(turned(c.m.h0, c.v.heading)) > 1.2,
+      },
+      {
+        text: (c) => `The weapons are aimed on their own, whatever the hull is doing: ${shipAim(c.game.settings.control)}, and the crosshair shows where they point. The camera swings round the ship with them. Train them a quarter turn to either side.`,
+        enter: (c) => { c.m.a0 = c.v.aimYaw; },
+        done: (c) => Math.abs(turned(c.m.a0, c.v.aimYaw)) > 1.1,
+      },
+      {
+        text: (c) => `A target drone is crossing ahead. Put the crosshair on it, or just ahead of it where the green aim box appears, and hold ${c.k('fire')}: the anti-aircraft guns have a deep magazine and reload themselves. Hit the drone.`,
+        tick: droneForShip,
+        done: (c) => mine(c, (e) => e.k === 'hit' && e.a === c.me.id),
+      },
+      {
+        text: (c) => `Missiles: keep the crosshair on the drone until its marker reads LOCK, then press ${c.k('missile')}. Each launcher needs a few seconds before it can fire again, so a ship's magazine cannot be emptied at once. Launch a missile.`,
+        tick: droneForShip,
+        done: (c) => mine(c, (e) => e.k === 'launch' && e.id === c.me.id),
+      },
+      {
+        text: (c) => `The naval cannon is for ships and shore targets. ${c.k('bomb')} fires a shell, which falls like a bomb: the orange ring on the water or the shore shows where it will land, and raising the guns throws it farther. Fire a shell.`,
+        done: (c) => mine(c, (e) => e.k === 'bomb' && e.o === c.me.id),
+      },
+      { text: () => `On the right of the screen: hull, anti-aircraft rounds, missiles and shells. On the left: speed in knots and the engine order. The minimap shows ships as long hulls and naval bases as anchors. To repair and re-arm, lie inside your own base's ring of buoys at under ${Math.round(NAVAL_SPEED * 1.944)} knots. A side may have ${SHIP_LIMIT} crewed warships at sea at once, and ships sail only on the island maps. Watch the sky: bombers and attack aircraft are what sink ships.` },
+    ],
+  },
+  {
     id: 'progress', name: 'Coins, upgrades, ranks and accounts', blurb: 'What you earn online and where to spend it.',
     setup: openSky,
     steps: [
@@ -343,12 +395,15 @@ export class Tutorial {
   /** 0 = in a step, 1 = step just passed (short pause), 2 = lesson finished and waiting for Enter. */
   private phase = 0; private wait = 0; private wasAlive = false; private placed = false;
   private done = lessonsDone();
+  /** The aircraft the pilot brought to the school: every lesson but the naval one is flown in it. */
+  private home: number;
   /** Called when the last lesson is finished or the pilot leaves the school. */
   onLeave: (() => void) | null = null;
 
   constructor(game: Game, session: Session, link: LocalLink, start = 0) {
     this.game = game; this.session = session; this.room = link.room;
     this.me = this.room.players.get(link.playerId)!;
+    this.home = this.me.nextAircraft;
     this.el = document.getElementById('tutor')!;
     this.title = document.getElementById('tutor-title')!;
     this.text = document.getElementById('tutor-text')!;
@@ -406,6 +461,9 @@ export class Tutorial {
     if (!this.wasAlive || !this.placed) {
       const again = this.placed && !this.wasAlive;
       this.wasAlive = true; this.placed = true;
+      // The naval lesson is taken in a Patrol Boat, launched from the naval base; every other in the pilot's own aircraft.
+      const want = L.ship ? SHIPS[0].id : this.home;
+      if (this.me.aircraft !== want) this.room.drillVehicle(this.me.id, want);
       L.setup(c);
       this.session.resync();
       if (this.phase !== 2) { this.step = again ? 0 : this.step; this.phase = 0; this.begin(c); }

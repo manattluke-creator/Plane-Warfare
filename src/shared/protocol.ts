@@ -5,15 +5,15 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice' | 'xmas';
 /** Team Deathmatch and Ground War are fought between two sides; so is the Christmas event, with every pilot on the same one. */
 export const isTeamMode = (m: string | undefined): boolean => m === 'tdm' || m === 'gw' || m === 'xmas';
 export const MODE_NAME: Record<GameMode, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', gw: 'Ground War', practice: 'Practice', xmas: 'Operation: Save Santa' };
 export type Phase = 'warmup' | 'playing' | 'ended';
-export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
-export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death' | 'thief';
+export type Weapon = 'gun' | 'missile' | 'bomb' | 'shell' | 'aa' | 'crash' | 'boundary';
+export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death' | 'thief' | 'ship';
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -81,7 +81,7 @@ export type GameEvent =
   | { k: 'spirit'; id: number; ids: number[] }
   | { k: 'start' }
   /** A bomb was released; clients fly it locally from this state until the matching boom. */
-  | { k: 'bomb'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
+  | { k: 'bomb'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; /** 1 = a shell from a naval cannon. */ s?: number }
   /** Ground target `id` now has `hp` percent of its health left. */
   | { k: 'tgt'; id: number; hp: number }
   | { k: 'tdead'; id: number; by: number; w: Weapon }
@@ -153,7 +153,7 @@ export type ServerMessage =
   /** Health percent of every ground target (0 = destroyed), sent on joining and at match start. */
   | { t: 'targets'; s: number[] }
   /** Aircraft and upgrade levels the server applied at this player's latest spawn. */
-  | { t: 'loadout'; a: number; lv: number[] }
+  | { t: 'loadout'; a: number; lv: number[]; /** Why the warship asked for was not given: 1 = no sea to sail in this match, 2 = the side already has its limit at sea. */ no?: number }
   /** A gun lock the room does not allow (too far for the range bought, not an enemy, over time): the client lets go. */
   | { t: 'gunlock'; id: number }
   /**
@@ -175,6 +175,8 @@ export interface InputPacket {
   pitch: number; yaw: number; roll: number; throttle: number;
   buttons: number;
   target: number;
+  /** Warships: where the weapons point, as a compass heading and an elevation, radians. Aircraft leave both out. */
+  aimYaw?: number; aimPitch?: number;
 }
 
 const q8 = (v: number): number => Math.round(clamp(v, -1, 1) * 127);
@@ -190,7 +192,8 @@ export function quantizeInput(p: InputPacket): InputPacket {
   return p;
 }
 
-const INPUT_BYTES = 15;
+const INPUT_BYTES = 19;
+const wrapPi = (a: number): number => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
 export function encodeInput(p: InputPacket): ArrayBuffer {
   const buf = new ArrayBuffer(INPUT_BYTES);
@@ -204,6 +207,8 @@ export function encodeInput(p: InputPacket): ArrayBuffer {
   v.setUint8(12, u8f(p.throttle));
   v.setUint8(13, p.buttons & 0xff);
   v.setUint8(14, p.target & 0xff);
+  v.setInt16(15, i16((wrapPi(p.aimYaw ?? 0) / Math.PI) * 32767), true);
+  v.setInt16(17, i16(((p.aimPitch ?? 0) / (Math.PI / 2)) * 32767), true);
   return buf;
 }
 
@@ -218,6 +223,8 @@ export function decodeInput(v: DataView): InputPacket | null {
     throttle: v.getUint8(12) / 255,
     buttons: v.getUint8(13),
     target: v.getUint8(14),
+    aimYaw: (v.getInt16(15, true) / 32767) * Math.PI,
+    aimPitch: (v.getInt16(17, true) / 32767) * (Math.PI / 2),
   };
 }
 
