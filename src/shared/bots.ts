@@ -33,6 +33,8 @@ export function botAircraft(r: number, mode = 'tdm', strike = false): number {
 }
 /** What an AI pilot is for in a Ground War: 0 = no orders (other modes), 1 = strike enemy sites, 2 = defend its own, 3 = hunt enemy aircraft. */
 export const ROLE_NONE = 0, ROLE_STRIKE = 1, ROLE_DEFEND = 2, ROLE_HUNT = 3;
+/** Escort missions: 4 = go for the protected aircraft whatever else is about, 5 = stay with it and take on whatever threatens it. */
+export const ROLE_RAID = 4, ROLE_ESCORT = 5;
 
 const PATROL = 0, ATTACK = 1, BOMB = 2, EVADE = 3, EGRESS = 4, RESUPPLY = 5;
 
@@ -54,6 +56,8 @@ export interface BotState {
   field: number; approach: number; stage: number; supplyAt: number;
   /** Ground War orders (ROLE_*). */
   role: number;
+  /** Escort missions: when a raider stops fighting the escort and turns on the protected aircraft (room clock, ms). */
+  raidAt: number;
 }
 
 export function newBot(rng: () => number): BotState {
@@ -62,7 +66,7 @@ export function newBot(rng: () => number): BotState {
     mode: PATROL, modeUntil: 0, thinkAt: 0, targetId: NO_TARGET, groundId: -1,
     errX: 0, errY: 0, errAt: 0, burstUntil: 0, restUntil: 0, missileAt: 4000 + rng() * 6000, lockSince: 0,
     seenMissile: -1, flareSeen: -1, ex: 0, ey: 0, ez: -1, wx: 0, wy: 900, wz: 0, waypointUntil: 0, clear: 1000, clearAt: 0,
-    field: -1, approach: 1, stage: 0, supplyAt: 15_000 + rng() * 20_000, role: ROLE_NONE,
+    field: -1, approach: 1, stage: 0, supplyAt: 15_000 + rng() * 20_000, role: ROLE_NONE, raidAt: 0,
   };
 }
 
@@ -81,6 +85,8 @@ export interface BotWorld {
   objective?(p: Player): number;
   /** Ground War: the site of `p`'s own side that most needs cover (index into SITES), or -1. */
   guard?(p: Player): number;
+  /** Escort missions: the aircraft one side is protecting and the other is after. */
+  vip?: Player | null;
 }
 
 const FWD = new Vector3(0, 0, -1), RIGHT = new Vector3(1, 0, 0), UPV = new Vector3(0, 1, 0);
@@ -99,8 +105,22 @@ function pickEnemy(w: BotWorld, p: Player, range: number): Player | null {
     if (!o.alive || !w.isEnemy(p, o) || w.time < o.protectUntil) continue;
     let score = o.state.pos.distanceTo(p.state.pos);
     if (score > range) continue;
+    // Raiders with no orders to go for the protected aircraft take on its escorts first.
+    if (o === w.vip) score += 1200;
     // Spread out: an enemy other AI are already chasing is less attractive, so one pilot is not mobbed.
     for (const m of w.players.values()) if (m !== p && m.bot && m.alive && m.bot.mode === ATTACK && m.bot.targetId === o.id) score += 900;
+    if (score < bestScore) { bestScore = score; best = o; }
+  }
+  return best;
+}
+
+/** For an escort: the enemy nearest the protected aircraft, sharing the work out among the escorts. */
+function pickThreat(w: BotWorld, p: Player, vip: Player): Player | null {
+  let best: Player | null = null, bestScore = 3600;
+  for (const o of w.players.values()) {
+    if (!o.alive || !w.isEnemy(p, o) || w.time < o.protectUntil) continue;
+    let score = o.state.pos.distanceTo(vip.state.pos) + 0.25 * o.state.pos.distanceTo(p.state.pos);
+    for (const m of w.players.values()) if (m !== p && m.bot && m.alive && m.bot.mode === ATTACK && m.bot.targetId === o.id) score += 700;
     if (score < bestScore) { bestScore = score; best = o; }
   }
   return best;
@@ -160,8 +180,26 @@ function decide(w: BotWorld, p: Player, b: BotState): void {
     }
     b.supplyAt = now + 30_000;
   }
+  const vip = w.vip && w.vip.alive ? w.vip : null;
+  if (vip && ((b.role === ROLE_RAID && now >= b.raidAt) || b.role === ROLE_ESCORT)) {
+    const t = b.role === ROLE_RAID ? vip : pickThreat(w, p, vip);
+    if (t) {
+      if (b.mode !== ATTACK || b.targetId !== t.id) b.lockSince = 0;
+      b.mode = ATTACK; b.targetId = t.id;
+      return;
+    }
+    // Nothing to shoot at: weave ahead of the sleigh, which is far slower than any escort.
+    b.targetId = NO_TARGET; b.mode = PATROL;
+    if (now > b.waypointUntil || Math.hypot(b.wx - pos.x, b.wz - pos.z) < 250) {
+      const v = vip.state.vel, sp = Math.hypot(v.x, v.z) || 1, ahead = 250 + rng() * 650, side = (rng() - 0.5) * 900;
+      b.wx = vip.state.pos.x + (v.x / sp) * ahead - (v.z / sp) * side; b.wz = vip.state.pos.z + (v.z / sp) * ahead + (v.x / sp) * side;
+      b.wy = vip.state.pos.y + 40 + rng() * 220;
+      b.waypointUntil = now + 7000;
+    }
+    return;
+  }
   // Strike pilots keep their eyes on the target, hunters range across the whole front, and defenders stay near what they guard.
-  const enemy = pickEnemy(w, p, b.role === ROLE_STRIKE && p.bombs > 0 ? 420 : b.bomber && p.bombs > 0 ? 900 : b.role === ROLE_HUNT ? 5200 : 2300 + 700 * b.skill);
+  const enemy = pickEnemy(w, p, b.role === ROLE_STRIKE && p.bombs > 0 ? 420 : b.bomber && p.bombs > 0 ? 900 : b.role === ROLE_HUNT || b.role === ROLE_RAID ? 5200 : 2300 + 700 * b.skill);
   if (enemy) {
     if (b.mode !== ATTACK || b.targetId !== enemy.id) b.lockSince = 0;
     b.mode = ATTACK; b.targetId = enemy.id;

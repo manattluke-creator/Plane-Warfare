@@ -16,14 +16,15 @@ export interface GunDef {
   mounts: Vec3Tuple[];
 }
 
-export type AircraftClass = 'fighter' | 'interceptor' | 'bomber' | 'attack' | 'multirole';
-/** The five classes, in the order the Hangar lists them, each with the trait every aircraft of the class shares. */
+export type AircraftClass = 'fighter' | 'interceptor' | 'bomber' | 'attack' | 'multirole' | 'event';
+/** The classes, in the order the Hangar lists them, each with the trait every aircraft of the class shares. */
 export const CLASSES: { id: AircraftClass; name: string; plural: string; blurb: string; trait: string }[] = [
   { id: 'fighter', name: 'Fighter', plural: 'Fighters', blurb: 'Balanced speed and agility for winning dogfights.', trait: 'Dogfight radar: locks missiles 25% faster.' },
   { id: 'interceptor', name: 'Interceptor', plural: 'Interceptors', blurb: 'The fastest aircraft, built to run enemies down.', trait: 'Afterburner: a four-second burst of speed, then a 16-second cool-down.' },
   { id: 'bomber', name: 'Bomber', plural: 'Bombers', blurb: 'Slow and tough, with a deep bomb bay.', trait: 'Heavy bombs with a 35% wider blast, and six flares instead of four.' },
   { id: 'attack', name: 'Attack', plural: 'Attack aircraft', blurb: 'Armoured ground-attack aircraft.', trait: 'Armoured hull: 40% less damage from anti-aircraft guns, and cannon rounds hit ground targets 60% harder.' },
   { id: 'multirole', name: 'Multirole', plural: 'Multirole fighters', blurb: 'Capable in the air and against the ground.', trait: 'Quick turnaround: airfields repair and re-arm it 40% faster.' },
+  { id: 'event', name: 'Event', plural: 'Event aircraft', blurb: 'Earned in limited-time events. Never sold, and kept for good.', trait: 'Quick turnaround: airfields repair and re-arm it 40% faster.' },
 ];
 
 export interface AircraftDef {
@@ -38,6 +39,8 @@ export interface AircraftDef {
   /** Coins to unlock (0 = every pilot has it) and the lowest rank (index into RANKS) that may buy it. */
   price: number;
   rank: number;
+  /** An event reward: never free and never sold; owned only once the server has granted it. The text is shown in the Hangar. */
+  event?: string;
   // Class traits. Every aircraft of a class has the same one; they are plain numbers so the server and the client agree.
   /** Fighters: how fast this aircraft's own missile lock builds (1 = stock). */
   lockRate?: number;
@@ -91,7 +94,7 @@ const BOOST = { speed: 1.2, accel: 2.2, secs: 4, cd: 16 };
 /**
  * The first five aircraft are free for everyone and always will be. The rest are bought with coins
  * once the pilot holds the rank shown; they are specialised rather than stronger, and each gives
- * something up for what it does best.
+ * something up for what it does best. The last is an event reward: granted by the server, never sold.
  */
 export const AIRCRAFT: AircraftDef[] = [
   {
@@ -250,6 +253,17 @@ export const AIRCRAFT: AircraftDef[] = [
     cockpit: [0, 1.4, -4.2],
     rating: { speed: 6, agility: 6, armor: 8, firepower: 8 },
   },
+  {
+    // The reward for winning Operation: Save Santa. A multirole in all but looks: its numbers sit between the Skylance and the Cyclone.
+    id: 15, key: 'sleigh', name: 'Santa Sleigh', cls: 'event', role: 'Christmas 2026 exclusive', price: 0, rank: 0, event: 'Christmas 2026', supplyRate: 1.4,
+    blurb: 'A red-and-gold sleigh drawn by flying reindeer, with presents in the back and a full war load underneath. Earned by bringing Santa home in Operation: Save Santa.',
+    maxSpeed: 232, minSpeed: 55, accel: 30, pitchRate: 1.42, rollRate: 3.2, yawRate: 0.44, response: 3.3, gLimit: 30,
+    hp: 124, hitRadius: 6.4, lockTimeMul: 1,
+    gun: { damage: 6, rpm: 1100, ammo: 400, reload: 3, mounts: [[-1.15, -0.1, -1.2], [1.15, -0.1, -1.2]] },
+    pylons: [[-1.5, -1.0, 2.2], [1.5, -1.0, 2.2], [-1.5, -1.0, 4.2], [1.5, -1.0, 4.2]], missileReload: 9.5, missiles: 4, bombs: 4, bombReload: 10.5, turnDrag: 1.02,
+    cockpit: [0, 1.7, 0.75],
+    rating: { speed: 7, agility: 7, armor: 6, firepower: 7 },
+  },
 ];
 
 export function aircraftDef(id: number): AircraftDef {
@@ -267,14 +281,25 @@ export const flaresOf = (def: AircraftDef): number => def.flares ?? FLARES_STOCK
  * aircraft keys in the pilot's server-held profile.
  */
 export function ownsAircraft(def: AircraftDef, owned: readonly string[] | null | undefined): boolean {
-  return def.price === 0 || (owned?.includes(def.key) ?? false);
+  return (def.price === 0 && !def.event) || (owned?.includes(def.key) ?? false);
 }
 
-/** Reads the owned-aircraft list out of a save: only real, purchasable aircraft, each once. */
+/**
+ * Adds an event aircraft to a pilot's owned list. False, and nothing changed, for anything that is not an
+ * event reward or is already there: a reward is given once, and nothing else can be given this way.
+ */
+export function grantEvent(owned: string[], key: string): boolean {
+  const def = AIRCRAFT.find((a) => a.key === key);
+  if (!def?.event || owned.includes(def.key)) return false;
+  owned.push(def.key);
+  return true;
+}
+
+/** Reads the owned-aircraft list out of a save: only real aircraft that have to be bought or earned, each once. */
 export function cleanOwned(raw: unknown): string[] {
   const out: string[] = [];
   if (!Array.isArray(raw)) return out;
-  for (const a of AIRCRAFT) if (a.price > 0 && raw.includes(a.key)) out.push(a.key);
+  for (const a of AIRCRAFT) if ((a.price > 0 || a.event) && raw.includes(a.key)) out.push(a.key);
   return out;
 }
 

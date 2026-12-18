@@ -5,7 +5,9 @@
  * every other aircraft and missile is drawn from.
  */
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef, GUN_LOCK_TRACK, gunLockRange } from '../shared/aircraft.ts';
+import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, ownsAircraft, upgradedDef, type AircraftDef, GUN_LOCK_TRACK, gunLockRange } from '../shared/aircraft.ts';
+import { XMAS, santaPath } from '../shared/xmas.ts';
+import { hideEventResult, showEventResult } from './ui/eventUi.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
@@ -47,7 +49,7 @@ interface PlaneView {
   id: number; model: PlaneModel; track: Track; aircraft: number; accent: number;
   pos: Vector3; quat: Quaternion; vel: Vector3;
   hp: number; flags: number; throttle: number; pitch: number; yaw: number; roll: number;
-  seen: number; shown: boolean; gunT: number; gunIdx: number; smokeT: number;
+  seen: number; shown: boolean; gunT: number; gunIdx: number; smokeT: number; sparkT: number;
 }
 interface MissileView { mesh: Mesh; track: Track; pos: Vector3; vel: Vector3; target: number; seen: number; trailT: number }
 
@@ -64,6 +66,9 @@ export class Session {
   private roster = new Map<number, RosterRow>();
   private rows: RosterRow[] = [];
   private match: MatchInfo | null = null;
+  /** Christmas event: the latest word on the sleigh, how low its health has been called out, and an aircraft the server has just granted. */
+  private xm: Extract<ServerMessage, { t: 'xmas' }> | null = null;
+  private santaCalled = 1; private unlocked = '';
   private planes = new Map<number, PlaneView>();
   private missiles = new Map<number, MissileView>();
   // Server clock estimate.
@@ -207,6 +212,7 @@ export class Session {
     this.game.hud.onVote = null;
     this.game.hud.show(false);
     this.game.sfx.setEngine(false, 0, 0);
+    hideEventResult();
   }
 
   // ---- network ----------------------------------------------------------------------------
@@ -227,13 +233,27 @@ export class Session {
         this.rosterDirty = true;
         this.showSides();
         break;
-      case 'match':
+      case 'match': {
+        const was = this.match?.phase;
         if (m.phase !== 'playing') this.streak = 0;
         if (m.phase !== 'ended') this.voted = -1;
         this.match = m;
+        if (m.mode === 'xmas') {
+          if (m.phase === 'ended' && was === 'playing') this.eventOver(m.winner === 0);
+          else if (m.phase !== 'ended') { hideEventResult(); this.unlocked = ''; if (was !== 'playing') { this.xm = null; this.santaCalled = 1; } }
+        }
         if (m.map !== undefined && m.map !== MAP.id) this.changeMap(m.map);
         this.showSides();
         this.rosterDirty = true;
+        break;
+      }
+      case 'xmas':
+        this.xm = m;
+        this.santaAlert(m.max > 0 ? m.hp / m.max : 1);
+        break;
+      case 'unlocked':
+        this.unlocked = m.key;
+        if (this.match?.mode === 'xmas' && this.match.phase === 'ended') this.eventOver(this.match.winner === 0);
         break;
       case 'ev':
         this.onEvents(m.e);
@@ -252,6 +272,25 @@ export class Session {
         this.clocked = false;
         for (const v of this.planes.values()) v.track.clear();
         break;
+    }
+  }
+
+  /** The journey is over: the victory or defeat card, with the reward if the server has just granted it. */
+  private eventOver(won: boolean): void {
+    const g = this.game, reward = AIRCRAFT.find((a) => a.key === XMAS.reward);
+    if (won) g.sfx.jingle(); else g.sfx.lament();
+    showEventResult(won, this.unlocked, !!reward && ownsAircraft(reward, profile()?.air), (canvas) => { if (reward) g.setStage(reward.id, 0, canvas); }, () => g.clearStage());
+  }
+
+  /** Calls out the sleigh's health the first time it falls through a half and a quarter. */
+  private santaAlert(frac: number): void {
+    const hud = this.game.hud;
+    for (const mark of [0.5, 0.25]) {
+      if (frac > mark || this.santaCalled <= mark || frac <= 0) continue;
+      this.santaCalled = mark;
+      hud.center(mark === 0.5 ? 'THE SLEIGH IS TAKING HITS' : 'SANTA IS IN DANGER', `Sleigh at ${Math.round(frac * 100)}% · shoot the raiders off it`, 3000);
+      this.game.sfx.bells(mark === 0.5 ? 2 : 4);
+      return;
     }
   }
 
@@ -305,7 +344,7 @@ export class Session {
         v = {
           id: p.id, model, track: v?.track ?? new Track(), aircraft: p.aircraft, accent,
           pos: v?.pos ?? new Vector3(), quat: v?.quat ?? new Quaternion(), vel: v?.vel ?? new Vector3(),
-          hp: 1, flags: 0, throttle: 0, pitch: 0, yaw: 0, roll: 0, seen: v?.seen ?? -1, shown: false, gunT: 0, gunIdx: 0, smokeT: 0,
+          hp: 1, flags: 0, throttle: 0, pitch: 0, yaw: 0, roll: 0, seen: v?.seen ?? -1, shown: false, gunT: 0, gunIdx: 0, smokeT: 0, sparkT: 0,
         };
         this.planes.set(p.id, v);
       }
@@ -429,7 +468,12 @@ export class Session {
         case 'start':
           this.streak = 0;
           this.earned = 0;
+          if (this.match?.mode === 'xmas') { hud.center('OPERATION: SAVE SANTA', 'Escort the sleigh to Yulestad · shoot down the raiders before they turn on it', 5200); g.sfx.bells(4); break; }
           hud.center('MATCH START', this.match?.mode === 'gw' ? `Ground War · ${MAP.name} · destroy the enemy's bases` : `${MODE_NAME[this.match?.mode ?? 'ffa']} · ${MAP.name}`, this.match?.mode === 'gw' ? 4200 : 2500);
+          break;
+        case 'wave':
+          hud.center(`RAID ${e.n} OF ${this.xm?.waves ?? 9}`, 'Raiders inbound: stop them before they reach the sleigh', 2800);
+          g.sfx.bells(3);
           break;
         case 'bomb':
           g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz));
@@ -705,6 +749,11 @@ export class Session {
       if (stage && near && (v.smokeT -= dt) <= 0) {
         v.smokeT = g.fx.damageInterval(stage);
         g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage);
+      }
+      // The Santa Sleigh leaves a thin trail of sparks behind its runners.
+      if (v.model.def.event && near && (v.sparkT -= dt) <= 0) {
+        v.sparkT = 0.07;
+        g.fx.sparkle(vb.set((Math.random() - 0.5) * 2.2, -1.1, 5.2).applyQuaternion(v.quat).add(v.pos));
       }
     }
     for (const m of this.missiles.values()) {
@@ -1028,6 +1077,7 @@ export class Session {
 
       for (const v of this.planes.values()) {
         if (!v.shown || v.id === this.myId) continue;
+        if (v.id === this.xm?.id && this.match?.mode === 'xmas') { hud.vip(v.pos, 'SANTA', v.pos.distanceTo(this.pos), v.hp); continue; }
         hud.marker(v.pos, this.name(v.id), v.pos.distanceTo(this.pos), this.isFriend(v.id), v.id === this.lockId ? lock : -1, v.hp, v === sel);
       }
       const shown = sel ?? target ?? null;
@@ -1084,14 +1134,15 @@ export class Session {
       if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
       if (g.settings.minimap) {
         const map = hud.map, zoom = g.settings.mapZoom, me = this.roster.get(this.myId)?.[2] ?? -1, teams = isTeamMode(this.match?.mode);
-        map.begin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z), zoom, teams ? me : -1, this.match?.mode === 'gw');
+        map.begin(this.pos.x, this.pos.z, Math.atan2(-fwd.x, -fwd.z), zoom, teams ? me : -1, this.match?.mode === 'gw', this.match?.mode === 'xmas' ? santaPath(terrainHeight).pts : null);
         for (const s of SITES) {
           map.site(s.x - this.pos.x, s.z - this.pos.z, s.kind, this.friendlySite(s) ? 'friend' : teams && this.holder(s) >= 0 ? 'enemy' : 'neutral', this.siteAlive[s.id] > 0);
         }
         if (zoom === 0) for (const t of this.near) map.ground(t.x - this.pos.x, t.z - this.pos.z, this.friendlyTarget(t));
         if (this.wantsSupply() > 0) { const mask = this.supplyMask(); AIRFIELDS.forEach((a, i) => { if (mask & (1 << i)) map.supply(a.x - this.pos.x, a.z - this.pos.z); }); }
         for (const v of this.planes.values()) {
-          if (v.shown && v.id !== this.myId) map.plane(v.pos.x - this.pos.x, v.pos.z - this.pos.z, v.vel.x, v.vel.z, this.isFriend(v.id), v.id === this.targetSel);
+          if (v.shown && v.id === this.xm?.id && this.match?.mode === 'xmas') map.vip(v.pos.x - this.pos.x, v.pos.z - this.pos.z);
+          else if (v.shown && v.id !== this.myId) map.plane(v.pos.x - this.pos.x, v.pos.z - this.pos.z, v.vel.x, v.vel.z, this.isFriend(v.id), v.id === this.targetSel);
         }
         for (const m of this.missiles.values()) map.missile(m.pos.x - this.pos.x, m.pos.z - this.pos.z);
         map.end(zoom);
@@ -1153,6 +1204,7 @@ export class Session {
   private resultTitle(): string {
     const m = this.match;
     if (!m || m.winner < 0) return 'DRAW';
+    if (m.mode === 'xmas') return m.winner === 0 ? 'SANTA IS SAFE · VICTORY' : 'THE SLEIGH WAS SHOT DOWN · DEFEAT';
     if (isTeamMode(m.mode)) {
       const won = this.roster.get(this.myId)?.[2] === m.winner;
       return `${SIDE_NAME[won ? 'friend' : 'enemy']} WINS${m.gw ? ' THE GROUND WAR' : ''} · ${won ? 'VICTORY' : 'DEFEAT'}`;
@@ -1171,7 +1223,7 @@ export class Session {
   }
 
   private updateStatus(dt: number): void {
-    const g = this.game, m = this.match, def = this.def;
+    const g = this.game, m = this.match, def = this.def, xm = this.xm;
     const speed = this.alive ? this.pred.vel.length() : 0;
     const outside = this.alive && (Math.abs(this.pos.x) > MAP_HALF || Math.abs(this.pos.z) > MAP_HALF || this.pos.y > MAP_CEILING + 300);
     this.oob = outside ? this.oob + dt : 0;
@@ -1205,14 +1257,17 @@ export class Session {
     let scoreLine = '', timer = '', note = '';
     if (m) {
       if (m.mode === 'tdm') scoreLine = `RED ${m.teamScores[0]}  :  ${m.teamScores[1]} BLUE   ·   first to ${m.scoreLimit}`;
+      else if (m.mode === 'xmas') scoreLine = `OPERATION: SAVE SANTA   ·   RAIDERS SHOT DOWN ${m.teamScores[0]}`;
       else if (m.mode === 'gw') scoreLine = `GROUND WAR   ·   RED ${m.teamScores[0]}  :  ${m.teamScores[1]} BLUE`;
       else if (m.mode === 'ffa') {
         const top = this.rows.reduce<RosterRow | null>((a, r) => (!a || r[4] > a[4] ? r : a), null);
         scoreLine = `KILLS ${me?.[4] ?? 0} / ${m.scoreLimit}` + (top && top[0] !== this.myId ? `   ·   Leader: ${top[1]} ${top[4]}` : '');
       } else scoreLine = this.training ? 'FLIGHT SCHOOL   ·   no coins or XP here' : `PRACTICE   ·   Drones destroyed: ${me?.[4] ?? 0}`;
       if (!practice) {
-        if (m.phase === 'playing') timer = mmss(m.endsAt - serverNow);
-        else if (m.phase === 'ended') timer = `Next match in ${Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000))}`;
+        const xmas = m.mode === 'xmas';
+        if (m.phase === 'playing') timer = `${xmas ? 'ARRIVAL IN ' : ''}${mmss(m.endsAt - serverNow)}`;
+        else if (m.phase === 'ended') timer = `Next ${xmas ? 'journey' : 'match'} in ${Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000))}`;
+        else if (xmas) timer = 'THE SLEIGH IS BEING LOADED';
         else { timer = 'WARM-UP'; note = `Waiting for another pilot (no coins in warm-up). Invite code: ${m.code}`; }
       }
     }
@@ -1226,6 +1281,7 @@ export class Session {
       missileWarn, damage: hurt, stall: this.alive && speed < def.minSpeed * 1.15 && !this.onWheels(),
       pullUp: this.alive && this.pos.y - ground < 150 && this.pred.vel.y < -15,
       scoreLine, timer, note, gw: m?.gw ? { s: m.gw.s, open: m.gw.open, mine: me?.[2] ?? -1 } : null,
+      xmas: xm && m?.mode === 'xmas' && m.phase === 'playing' ? { hp: xm.max > 0 ? xm.hp / xm.max : 0, prog: xm.len > 0 ? xm.d / xm.len : 0, toGo: Math.max(0, xm.len - xm.d), wave: xm.w, waves: xm.waves, left: xm.left } : null,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
       flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(activeKeys(g.settings).flare),
       boost: def.boost ? this.own?.boost ?? 0 : -1, boostCd: this.own?.boostCd ?? 0, boostKey: keyName(activeKeys(g.settings).boost),

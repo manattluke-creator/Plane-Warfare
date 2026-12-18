@@ -5,6 +5,9 @@ export class Sfx {
   /** Everything except the engine goes through `fx`; the engine has its own bus so it can be silenced alone. */
   private fx: GainNode | null = null;
   private engineBus: GainNode | null = null;
+  /** Seasonal sounds have a bus of their own, so they can be turned down or off without touching anything else. */
+  private festive: GainNode | null = null;
+  private festiveLevel = 0.8;
   private levels = { sfx: 1, engineOn: true, engine: 0.7 };
   private noise: AudioBuffer | null = null;
   private engine: { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
@@ -23,6 +26,9 @@ export class Sfx {
       this.fx.connect(this.master);
       this.engineBus = ctx.createGain();
       this.engineBus.connect(this.master);
+      this.festive = ctx.createGain();
+      this.festive.gain.value = this.festiveLevel;
+      this.festive.connect(this.master);
       this.setLevels(this.levels.sfx, this.levels.engineOn, this.levels.engine);
       this.noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const d = this.noise.getChannelData(0);
@@ -52,6 +58,46 @@ export class Sfx {
       this.engineBus.gain.value = engineOn ? engine : 0;
     }
   }
+
+  /** Festive sounds: off, or at `vol` (0..1). */
+  setFestive(on: boolean, vol: number): void {
+    this.festiveLevel = on ? vol : 0;
+    if (this.festive) this.festive.gain.value = this.festiveLevel;
+  }
+
+  /** Current festive level (0 when switched off), for tests. */
+  festiveGain(): number { return this.festive ? this.festive.gain.value : this.festiveLevel; }
+
+  /** One bell-like note, `at` seconds from now. */
+  private chime(freq: number, at: number, dur: number, gain: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.festive || this.festiveLevel <= 0) return;
+    const osc = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0004, t + dur);
+    osc.connect(g).connect(this.festive);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  }
+
+  /** Sleigh bells: a few bright shakes. */
+  bells(shakes = 3, at = 0): void {
+    for (let i = 0; i < shakes; i++) for (const f of [2637, 3136, 3951]) this.chime(f * (0.99 + Math.random() * 0.02), at + i * 0.16, 0.15, 0.03);
+  }
+
+  /** The first line of Jingle Bells (1857, long in the public domain), for a journey safely ended. */
+  jingle(): void {
+    const E = 659.25, G = 783.99, C = 523.25, D = 587.33;
+    const tune: [number, number][] = [[E, 0], [E, 0.22], [E, 0.44], [E, 0.88], [E, 1.1], [E, 1.32], [E, 1.76], [G, 1.98], [C, 2.2], [D, 2.42], [E, 2.64]];
+    tune.forEach(([f, at], i) => { this.chime(f, at, i === tune.length - 1 ? 1.1 : 0.32, 0.085); this.chime(f * 2, at, 0.2, 0.025); });
+    for (const at of [0, 0.88, 1.76]) this.bells(2, at);
+  }
+
+  /** Two falling notes: the sleigh is lost. */
+  lament(): void { this.chime(392, 0, 0.6, 0.08); this.chime(311.13, 0.4, 1.1, 0.08); }
 
   /** Current engine output level (0 when switched off), for tests. */
   engineLevel(): number { return this.engineBus ? this.engineBus.gain.value * (this.engine?.gain.gain.value ?? 0) : 0; }

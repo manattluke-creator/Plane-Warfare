@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { relation, sideOrder, SIDE_NAME } from '../src/client/sides.ts';
-import { AIRFIELDS, MAP_COUNT, SITES, spawnPoints, useMap } from '../src/shared/map.ts';
+import { AIRFIELDS, BATTLE_MAPS, SITES, spawnPoints, useMap } from '../src/shared/map.ts';
 import { GameRoom, type Player } from '../src/shared/room.ts';
 import { fieldOpen } from '../src/shared/supply.ts';
 
@@ -15,7 +15,7 @@ const players = (r: GameRoom): Player[] => [...(r as unknown as { players: Map<n
 
 test('every pilot, person or AI, always spawns at its own side\'s spawn points: both sides, all four maps, Team Deathmatch and Ground War', () => {
   const rooms: Watched[] = [];
-  for (const mode of ['tdm', 'gw', 'ffa'] as const) for (let m = 0; m < MAP_COUNT; m++) {
+  for (const mode of ['tdm', 'gw', 'ffa'] as const) for (let m = 0; m < BATTLE_MAPS; m++) {
     if (mode === 'ffa' && m > 0) continue;
     const room = new GameRoom({ code: `${mode}${m}`, name: 'T', mode, isPublic: true, bots: true, map: m, rotate: true }, () => { /* nobody listening */ });
     // A pilot alone and a party of two, joined while another room's map is the current one.
@@ -56,13 +56,13 @@ test('every pilot, person or AI, always spawns at its own side\'s spawn points: 
     }
   }
   assert.ok(spawns > 400, `enough spawns were checked (${spawns})`);
-  for (const mode of ['tdm', 'gw']) for (let m = 0; m < MAP_COUNT; m++) for (const side of [0, 1]) for (const who of ['ai', 'p']) {
+  for (const mode of ['tdm', 'gw']) for (let m = 0; m < BATTLE_MAPS; m++) for (const side of [0, 1]) for (const who of ['ai', 'p']) {
     assert.ok(perSide.has(`${mode}${m}${side}${who}`), `${mode} map ${m} side ${side}: ${who === 'ai' ? 'AI pilots' : 'people'} were seen spawning`);
   }
 });
 
 test('each side\'s ground is on its own half of every map, and only its own airfields resupply it', () => {
-  for (let m = 0; m < MAP_COUNT; m++) {
+  for (let m = 0; m < BATTLE_MAPS; m++) {
     useMap(m);
     for (const side of [0, 1]) {
       const west = side === 0;

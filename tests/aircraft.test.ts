@@ -17,7 +17,8 @@ test('roster: fifteen aircraft in five classes, every one distinct, the original
   AIRCRAFT.forEach((a, i) => assert.equal(a.id, i));
   assert.equal(new Set(AIRCRAFT.map((a) => a.key)).size, AIRCRAFT.length);
   assert.equal(new Set(AIRCRAFT.map((a) => a.name)).size, AIRCRAFT.length);
-  for (const c of CLASSES) assert.ok(AIRCRAFT.filter((a) => a.cls === c.id).length >= 2, `${c.plural}: at least two to choose from`);
+  // Every class a pilot can buy into offers a choice; event aircraft are rewards, one per event.
+  for (const c of CLASSES) assert.ok(AIRCRAFT.filter((a) => a.cls === c.id).length >= (c.id === 'event' ? 1 : 2), `${c.plural}: at least two to choose from`);
   // No two aircraft handle alike.
   const sig = (a: (typeof AIRCRAFT)[number]): string => [a.maxSpeed, a.pitchRate, a.rollRate, a.hp, a.missiles, a.bombs].join('/');
   assert.equal(new Set(AIRCRAFT.map(sig)).size, AIRCRAFT.length);
@@ -37,7 +38,8 @@ test('classes: every aircraft of a class has that class trait, and nobody else d
     assert.equal(!!a.boost, a.cls === 'interceptor', `${a.name} afterburner`);
     assert.equal((a.blast ?? 1) > 1 && flaresOf(a) > 4, a.cls === 'bomber', `${a.name} bomb bay`);
     assert.equal((a.aaTaken ?? 1) < 1 && (a.groundGun ?? 1) > 1, a.cls === 'attack', `${a.name} armour`);
-    assert.equal((a.supplyRate ?? 1) > 1, a.cls === 'multirole', `${a.name} turnaround`);
+    // An event aircraft is a multirole in all but name, and shares its trait.
+    assert.equal((a.supplyRate ?? 1) > 1, a.cls === 'multirole' || a.cls === 'event', `${a.name} turnaround`);
   }
 });
 

@@ -5,12 +5,12 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
-export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice';
-/** Team Deathmatch and Ground War are fought between two sides. */
-export const isTeamMode = (m: string | undefined): boolean => m === 'tdm' || m === 'gw';
-export const MODE_NAME: Record<GameMode, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', gw: 'Ground War', practice: 'Practice' };
+export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice' | 'xmas';
+/** Team Deathmatch and Ground War are fought between two sides; so is the Christmas event, with every pilot on the same one. */
+export const isTeamMode = (m: string | undefined): boolean => m === 'tdm' || m === 'gw' || m === 'xmas';
+export const MODE_NAME: Record<GameMode, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', gw: 'Ground War', practice: 'Practice', xmas: 'Operation: Save Santa' };
 export type Phase = 'warmup' | 'playing' | 'ended';
 export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
 export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death';
@@ -42,6 +42,8 @@ export const NO_TARGET = 255;
 /** Roster flag bits. */
 export const RF_DRONE = 1;
 export const RF_OFFLINE = 2;
+/** The aircraft everyone is there to protect (Santa's sleigh in the Christmas event). */
+export const RF_VIP = 4;
 
 export interface RoomInfo {
   code: string; name: string; mode: GameMode; players: number; max: number; phase: Phase; timeLeft: number; isPublic: boolean;
@@ -73,6 +75,8 @@ export type GameEvent =
   | { k: 'boom'; x: number; y: number; z: number; s: number }
   | { k: 'launch'; id: number; x: number; y: number; z: number }
   | { k: 'spawn'; id: number }
+  /** Christmas event: raid `n` (1-based) has set out for the sleigh. */
+  | { k: 'wave'; n: number }
   | { k: 'start' }
   /** A bomb was released; clients fly it locally from this state until the matching boom. */
   | { k: 'bomb'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
@@ -150,6 +154,13 @@ export type ServerMessage =
   | { t: 'loadout'; a: number; lv: number[] }
   /** A gun lock the room does not allow (too far for the range bought, not an enemy, over time): the client lets go. */
   | { t: 'gunlock'; id: number }
+  /**
+   * Christmas event, twice a second: Santa's player id, health and full health, metres flown and the
+   * length of the route, the wave now attacking (1-based, 0 before the first) of `waves`, and raiders left in it.
+   */
+  | { t: 'xmas'; id: number; hp: number; max: number; d: number; len: number; w: number; waves: number; left: number }
+  /** The server has just added an event aircraft to this pilot's profile. */
+  | { t: 'unlocked'; key: string }
   | ({ t: 'profile' } & ProfileMessage)
   /** The session presented with `hello` could not be used: it ended, or the account service is not answering. */
   | { t: 'acct'; state: 'expired' | 'unavailable' }

@@ -85,6 +85,7 @@ const FLASH = new Color(1, 0.95, 0.75), SPARK = new Color(1, 0.8, 0.3);
 const SMOKE_DARK = new Color(0.1, 0.1, 0.11), SMOKE_MID = new Color(0.32, 0.32, 0.34), SMOKE_LIGHT = new Color(0.78, 0.8, 0.83);
 const DEBRIS = new Color(0.12, 0.12, 0.13);
 const FLARE = new Color(1, 0.62, 0.3);
+const TINSEL = [new Color(1, 0.84, 0.35), new Color(1, 0.3, 0.25), new Color(0.4, 1, 0.5), new Color(1, 1, 1)];
 const rand = (a: number): number => (Math.random() - 0.5) * 2 * a;
 
 const TRACERS = 360;
@@ -238,6 +239,12 @@ export class Effects {
         this.smoke.spawn(v, rand(1.2), 1 + rand(1.2), rand(1.2), 0.9 + Math.random() * 0.5, 0.7, 3, SMOKE_LIGHT, SMOKE_LIGHT);
       }
     }
+  }
+
+  /** One glint of the Santa Sleigh's trail: a small festive spark that hangs and fades. */
+  sparkle(p: Vector3): void {
+    const c = TINSEL[Math.floor(Math.random() * TINSEL.length)];
+    this.glow.spawn(p, rand(2.2), rand(2.2) - 1.2, rand(2.2), 0.7 + Math.random() * 0.6, 0.55, 0.05, c, c);
   }
 
   missileTrail(p: Vector3): void {

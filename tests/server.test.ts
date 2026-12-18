@@ -15,7 +15,9 @@ import {
 } from '../src/shared/protocol.ts';
 import { MAX_PLAYERS } from '../src/shared/room.ts';
 import { BOT_FILL_GW } from '../src/shared/bots.ts';
-import { MAP_COUNT, MAP_INFO } from '../src/shared/map.ts';
+import { BATTLE_MAPS, MAP_INFO } from '../src/shared/map.ts';
+import { RF_VIP } from '../src/shared/protocol.ts';
+import { XMAS } from '../src/shared/xmas.ts';
 import { BULLET_SPEED, COIN_KILL_IDLE } from '../src/shared/weapons.ts';
 import { upgradeCost } from '../src/shared/aircraft.ts';
 import { createHmac } from 'node:crypto';
@@ -308,7 +310,7 @@ test('Ground War and map choice over the network: private rooms keep the host\'s
   const wq = await q.enter({ t: 'quick', mode: 'gw' });
   assert.deepEqual([wq.mode, wq.isPublic], ['gw', true]);
   assert.notEqual(wq.code, w.code, 'never into a private room');
-  assert.ok(Number.isInteger(wq.map) && wq.map! >= 0 && wq.map! < MAP_COUNT);
+  assert.ok(Number.isInteger(wq.map) && wq.map! >= 0 && wq.map! < BATTLE_MAPS, 'a battle map, never the event\'s');
   const q2 = await new Bot('Quick 2').connect();
   assert.equal((await q2.enter({ t: 'quick', mode: 'gw' })).code, wq.code, 'the next Ground War pilot joins the same room');
   const list = await q.ask({ t: 'list' }, 'rooms');
@@ -920,4 +922,49 @@ test('squadrons, friends and parties over the network: tags in the roster, parti
   // None of it touched anybody's progress.
   assert.equal(wing.profile!.coins, 200);
   for (const b of [lead, wing, third, out, guest]) b.close();
+});
+
+test('Christmas event: its own rooms on its own map, a shared escort of people and AI, and a sleigh that cannot be bought', async () => {
+  const a = await new Bot('Elf One').connect(), b = await new Bot('Elf Two').connect();
+  const sleigh = AIRCRAFT.find((x) => x.key === XMAS.reward)!;
+  const w = await a.enter({ t: 'event' });
+  assert.deepEqual([w.mode, w.map, w.isPublic], ['xmas', XMAS.map, true]);
+  assert.equal((await b.enter({ t: 'event' })).code, w.code, 'the next pilot joins the same escort');
+  a.fly(); b.fly();
+  await until(() => a.match?.phase === 'playing' && a.roster.some((r) => (r[9] & RF_VIP) !== 0) && a.roster.length === 2 + XMAS.escorts - 1, 6000, 'the journey to start with Santa and four AI wingmen');
+  const santa = a.roster.find((r) => (r[9] & RF_VIP) !== 0)!;
+  assert.deepEqual([santa[1], santa[2], santa[3]], ['Santa', 0, sleigh.id]);
+  assert.ok(a.roster.every((r) => r[2] === 0), 'everyone starts on the escort\'s side');
+  assert.equal(a.me()![3], 0);
+  // Both clients are sent the same sleigh in the same place.
+  await until(() => !!a.snap?.planes.some((p) => p.id === santa[0]) && !!b.snap?.planes.some((p) => p.id === santa[0]), 4000, 'Santa in both clients\' snapshots');
+  await sleep(400);
+  const pa = a.snap!.planes.find((p) => p.id === santa[0])!, pb = b.snap!.planes.find((p) => p.id === santa[0])!;
+  assert.ok(Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) < XMAS.speed * 0.5, 'the two clients agree where the sleigh is');
+  assert.ok(Math.abs(Math.hypot(pa.vx, pa.vy, pa.vz) - XMAS.speed) < 1);
+  // The sleigh is not for sale, cannot be picked by someone who has not earned it, and is not in a fresh profile.
+  const coins = a.profile!.coins;
+  const no = await a.ask({ t: 'unlock', a: sleigh.id }, 'profile', 'error');
+  assert.ok(no.t === 'error' && /earned/.test(no.msg));
+  a.send({ t: 'aircraft', id: sleigh.id });
+  await sleep(300);
+  assert.equal(a.profile!.coins, coins);
+  assert.ok(!(a.profile!.air ?? []).includes(sleigh.key));
+  assert.equal(a.me()![3], 0);
+  // A private escort is a different room; Quick Play never lands in the event; the browser lists the public escort with six seats.
+  const c = await new Bot('Elf Three').connect();
+  const solo = await c.enter({ t: 'event', alone: true });
+  assert.deepEqual([solo.mode, solo.isPublic, solo.code !== w.code], ['xmas', false, true]);
+  const q = await new Bot('Passer-by').connect();
+  const wq = await q.enter({ t: 'quick' });
+  assert.notEqual(wq.mode, 'xmas');
+  const list = await q.ask({ t: 'list' }, 'rooms');
+  assert.ok(list.t === 'rooms');
+  const row = list.rooms.find((r: RoomInfo) => r.code === w.code)!;
+  assert.deepEqual([row.mode, row.max, row.players, row.map], ['xmas', XMAS.maxPlayers, 2, XMAS.map]);
+  assert.ok(!list.rooms.some((r: RoomInfo) => r.code === solo.code));
+  // A friend joins the private escort with its code.
+  const d = await new Bot('Elf Four').connect();
+  assert.equal((await d.enter({ t: 'join', code: solo.code })).mode, 'xmas');
+  for (const x of [a, b, c, d, q]) x.close();
 });

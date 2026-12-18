@@ -29,6 +29,8 @@ export interface HudStatus {
   scoreLine: string; timer: string; note: string;
   /** Ground War: each side's remaining strength in percent, whether its headquarters can be attacked, and the pilot's own side. */
   gw: { s: [number, number]; open: [boolean, boolean]; mine: number } | null;
+  /** Christmas event: the sleigh's health and the journey done (both 0..1), metres still to fly, the raid now on (of `waves`) and raiders left in it. */
+  xmas: { hp: number; prog: number; toGo: number; wave: number; waves: number; left: number } | null;
   /** Missiles left this life; bombs ready, capacity, and progress (0..1 remaining) of the bomb being re-armed. */
   missiles: number; bombs: number; bombMax: number; bombRegen: number;
   /** Flares left, release cooldown remaining (0..1) and the key that releases one. */
@@ -103,6 +105,7 @@ export class Hud {
   private shownText = new Map<HTMLElement, string>();
   private score: HTMLElement; private timer: HTMLElement; private note: HTMLElement;
   private gwEl: HTMLElement; private gwFill: HTMLElement[] = []; private gwText: HTMLElement[] = []; private gwKey = '';
+  private xmEl: HTMLElement; private xmFill: HTMLElement[] = []; private xmText: HTMLElement[] = []; private xmKey = '';
   private voteEl: HTMLElement; private voteKey = '';
   /** Called with a map index when the pilot votes on the results screen. */
   onVote: ((map: number) => void) | null = null;
@@ -125,6 +128,9 @@ export class Hud {
     this.gwEl = el('div', 'hud-gw', top);
     this.gwEl.hidden = true;
     for (const side of ['friend', 'enemy']) { const bar = el('div', `hud-gw-bar ${side}`, this.gwEl); this.gwFill.push(el('i', '', bar)); this.gwText.push(el('b', '', bar)); }
+    this.xmEl = el('div', 'hud-gw hud-xmas', top);
+    this.xmEl.hidden = true;
+    for (const kind of ['santa', 'route']) { const bar = el('div', `hud-gw-bar ${kind}`, this.xmEl); this.xmFill.push(el('i', '', bar)); this.xmText.push(el('b', '', bar)); }
     this.timer = el('div', 'hud-timer', top);
     this.note = el('div', 'hud-note', top);
     this.feedEl = el('div', 'hud-feed', root);
@@ -337,6 +343,32 @@ export class Hud {
       g.stroke();
       if (lock >= 1) this.label('LOCK', x, y + r + 16, '#ff2d2d', true);
     }
+  }
+
+  /** The aircraft being escorted: a gold ring with its name, health and range, and an arrow at the edge of the view when it is out of sight. */
+  vip(p: Vector3, name: string, dist: number, hp: number): void {
+    const g = this.g, front = this.project(p), gold = '#ffd04a', m = 40;
+    if (!front || this.sx < m || this.sx > this.w - m || this.sy < m || this.sy > this.h - m) {
+      const ang = Math.atan2(this.sy - this.h / 2, this.sx - this.w / 2), r = Math.min(this.w, this.h) * 0.36;
+      const x = this.w / 2 + Math.cos(ang) * r, y = this.h / 2 + Math.sin(ang) * r;
+      g.fillStyle = gold;
+      g.beginPath();
+      g.moveTo(x + Math.cos(ang) * 16, y + Math.sin(ang) * 16);
+      g.lineTo(x + Math.cos(ang + 2.5) * 13, y + Math.sin(ang + 2.5) * 13);
+      g.lineTo(x + Math.cos(ang - 2.5) * 13, y + Math.sin(ang - 2.5) * 13);
+      g.fill();
+      this.label(name, x - Math.cos(ang) * 26, y - Math.sin(ang) * 26, gold, true, false, km(dist));
+      return;
+    }
+    const x = this.sx, y = this.sy, s = Math.max(12, Math.min(44, 9000 / Math.max(dist, 60)));
+    g.strokeStyle = gold;
+    g.lineWidth = 2.5;
+    g.beginPath();
+    g.arc(x, y, s, 0, 7);
+    g.stroke();
+    g.lineWidth = 2;
+    this.label(name, x, y - s - 9, gold, true, false, km(dist));
+    this.bar(x, y + s + 6, Math.max(48, s * 2.4), 6, hp, hp > 0.5 ? '#3fbf6b' : hp > 0.25 ? '#e0b030' : '#ff4a3d');
   }
 
   /** Extra corner brackets on the target the pilot has selected. */
@@ -615,6 +647,19 @@ export class Hud {
         this.gwFill[i].style.width = `${s.gw!.s[t]}%`;
         this.gwText[i].textContent = `${i === 0 ? 'YOUR SIDE' : 'ENEMY'} ${s.gw!.s[t]}%${s.gw!.open[t] ? ' · HQ EXPOSED' : ''}`;
       });
+    }
+    const x = s.xmas, xmKey = x ? `${Math.round(x.hp * 100)}|${Math.round(x.prog * 200)}|${x.wave}|${x.left}` : '';
+    if (xmKey !== this.xmKey) {
+      this.xmKey = xmKey;
+      this.xmEl.hidden = !x;
+      if (x) {
+        const hp = Math.round(x.hp * 100);
+        this.xmFill[0].style.width = `${hp}%`;
+        this.xmFill[0].style.background = hp > 50 ? '#2f9e55' : hp > 25 ? '#c99a1e' : '#c8372d';
+        this.xmText[0].textContent = `SANTA ${hp}%${x.left > 0 ? `  ·  ${x.left} RAIDER${x.left === 1 ? '' : 'S'}` : ''}`;
+        this.xmFill[1].style.width = `${Math.round(x.prog * 100)}%`;
+        this.xmText[1].textContent = `${(x.toGo / 1000).toFixed(1)} km TO GO  ·  RAID ${x.wave}/${x.waves}`;
+      }
     }
     this.text(this.timer, s.timer);
     this.text(this.note, s.note);

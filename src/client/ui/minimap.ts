@@ -85,7 +85,7 @@ export class Minimap {
    * Disc, terrain, map boundary and runways. (x, z) = player position, heading = atan2(-fwd.x, -fwd.z).
    * `sides`: Ground War, where every airfield belongs to the side that holds it.
    */
-  begin(x: number, z: number, heading: number, zoom: number, myTeam: number, sides = false): void {
+  begin(x: number, z: number, heading: number, zoom: number, myTeam: number, sides = false, route: Float32Array | null = null): void {
     const g = this.g, cx = this.cx, cy = this.cy, k = MAP_R / MAP_ZOOMS[validZoom(zoom)];
     this.heading = heading; this.k = k;
     g.save();
@@ -112,8 +112,30 @@ export class Minimap {
       g.lineTo(a.x * k, (a.z + a.length / 2) * k);
       g.stroke();
     }
+    if (route) {
+      // The sleigh's route (x, y, z samples): a dotted gold line from village to village.
+      g.strokeStyle = 'rgba(255,208,74,0.95)';
+      g.lineWidth = 1.6;
+      g.setLineDash([4, 3]);
+      g.beginPath();
+      for (let i = 0; i < route.length; i += 15) { if (i) g.lineTo(route[i] * k, route[i + 2] * k); else g.moveTo(route[i] * k, route[i + 2] * k); }
+      g.lineTo(route[route.length - 3] * k, route[route.length - 1] * k);
+      g.stroke();
+      g.setLineDash([]);
+    }
     g.restore();
     g.lineWidth = 1.5;
+  }
+
+  /** The aircraft everyone is protecting: a gold star, kept on the rim when out of range. */
+  vip(dx: number, dz: number): void {
+    this.at(dx, dz, 6);
+    const g = this.g, { x, y } = this.p;
+    g.fillStyle = '#ffd04a'; g.strokeStyle = '#3a2a00'; g.lineWidth = 1;
+    g.beginPath();
+    for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, q = i % 2 ? 2.8 : 6.5; if (i) g.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); else g.moveTo(x + Math.cos(a) * q, y + Math.sin(a) * q); }
+    g.closePath();
+    g.fill(); g.stroke();
   }
 
   private at(dx: number, dz: number, margin: number): boolean {
@@ -134,7 +156,7 @@ export class Minimap {
     g.lineWidth = 1.5;
     g.beginPath();
     if (kind === 'camp') { g.moveTo(x, y - r); g.lineTo(x + r, y + r * 0.8); g.lineTo(x - r, y + r * 0.8); g.closePath(); }
-    else if (kind === 'town') g.rect(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7);
+    else if (kind === 'town' || kind === 'village') g.rect(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7);
     else if (kind === 'industry' || kind === 'supply') { g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); }
     else if (kind === 'defense') { g.moveTo(x, y + r); g.lineTo(x + r, y - r * 0.8); g.lineTo(x - r, y - r * 0.8); g.closePath(); }
     else if (kind === 'harbor' || kind === 'fleet') { g.moveTo(x - r, y - r * 0.5); g.lineTo(x + r, y - r * 0.5); g.lineTo(x + r * 0.55, y + r * 0.6); g.lineTo(x - r * 0.55, y + r * 0.6); g.closePath(); }

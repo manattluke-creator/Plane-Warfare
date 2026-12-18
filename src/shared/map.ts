@@ -49,9 +49,13 @@ export const MAP_INFO = [
   { id: 1, key: 'desert', name: 'Desert Frontier', blurb: 'Open dunes split by a rocky plateau and its canyons, with forts, desert towns and airstrips.' },
   { id: 2, key: 'highlands', name: 'Frozen Highlands', blurb: 'A snowbound mountain range with two passes, frozen lakes and fortified valley bases.' },
   { id: 3, key: 'pacific', name: 'Pacific Archipelago', blurb: 'Tropical islands around a volcano, with harbours, island airstrips and warships at sea.' },
+  { id: 4, key: 'northpole', name: 'North Pole Run', blurb: 'Snowfields, pine forests and festive villages between two mountain walls, from the North Pole to Yulestad.' },
 ] as const;
 export const MAP_COUNT = MAP_INFO.length;
 export const validMap = (v: unknown): number => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < MAP_COUNT ? (v as number) : 0);
+/** The first maps are the battle maps every mode may use; any after them are flown only by the event they were made for. */
+export const BATTLE_MAPS = 4;
+export const battleMap = (v: unknown): number => { const m = validMap(v); return m < BATTLE_MAPS ? m : 0; };
 
 function hash(i: number, j: number): number {
   const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
@@ -152,9 +156,41 @@ function highlandHeight(x: number, z: number): number {
   return h;
 }
 
+const NP_PEAKS: Peak[] = [[-4500, 4400, 1150, 820], [4500, 1400, 900, 560]];
+/** A frozen river: a chain of small lakes close enough to run together. */
+const river = (x0: number, x1: number, z: (x: number) => number, level: number): Lake[] => {
+  const out: Lake[] = [];
+  for (let x = x0; x <= x1; x += 150) out.push({ x, z: Math.round(z(x)), r: 120, level });
+  return out;
+};
+const NP_LAKES: Lake[] = [
+  { x: 700, z: -3500, r: 520, level: 84 }, { x: -1300, z: 150, r: 430, level: 86 }, { x: 800, z: 3900, r: 480, level: 84 }, { x: 4100, z: -2300, r: 380, level: 86 },
+  ...river(1150, 3000, (x) => -3900 - 200 * Math.sin((x - 1150) * 0.0035), 84),
+  ...river(-1900, 400, (x) => 4150 + 180 * Math.sin(x * 0.004), 84),
+];
+/**
+ * North Pole Run: snowfields in three broad valleys, parted by two mountain walls that each stop
+ * short of one edge of the map, so a low road winds from the north-west corner to the south-east.
+ */
+function northPoleHeight(x: number, z: number): number {
+  let h = 34 * noise2(x * 0.0012 + 11, z * 0.0012) + 12 * noise2(x * 0.006, z * 0.006 + 5);
+  for (const [z0, there] of [[-1300, 1 - smoothstep(1500, 2300, x)], [1900, smoothstep(-2300, -1500, x)]]) {
+    const d = Math.abs(z - z0 - 200 * Math.sin(x * 0.0011));
+    if (d < 700 && there > 0) h += 640 * (0.72 + 0.28 * noise2(x * 0.003 + 3, z * 0.003)) * there * Math.pow(1 - smoothstep(0, 700, d), 1.5);
+  }
+  h = Math.max(h, peaks(NP_PEAKS, x, z));
+  h = HIGH_BASE + h * rim(x, z);
+  for (const l of NP_LAKES) {
+    const dx = x - l.x, dz = z - l.z, lim = l.r * 1.2;
+    if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
+    h = lerp(h, l.level, 1 - smoothstep(l.r * 0.8, l.r * 1.15, Math.sqrt(dx * dx + dz * dz)));
+  }
+  return h;
+}
+
 // ---- military sites ---------------------------------------------------------------------------
 
-export type SiteKind = 'airbase' | 'camp' | 'town' | 'industry' | 'outpost' | 'hq' | 'supply' | 'radar' | 'defense' | 'harbor' | 'fleet';
+export type SiteKind = 'airbase' | 'camp' | 'town' | 'industry' | 'outpost' | 'hq' | 'supply' | 'radar' | 'defense' | 'harbor' | 'fleet' | 'village';
 /**
  * hx/hz: half-extents of a strip site laid out beside a runway (0 for round sites of radius r).
  * team: who owns it in Team Deathmatch (-1 = neutral). side: who holds it in Ground War.
@@ -164,9 +200,9 @@ interface SiteDef { kind: SiteKind; name: string; x: number; z: number; r: numbe
 /** What each kind of site is called on the HUD, and what it is worth to its team's strength in Ground War. */
 export const SITE_LABEL: Record<SiteKind, string> = {
   hq: 'Headquarters', airbase: 'Airfield', camp: 'Military camp', supply: 'Supply complex', industry: 'Supply complex', radar: 'Radar station',
-  outpost: 'Radar outpost', defense: 'Defensive position', town: 'Garrison town', harbor: 'Harbour', fleet: 'Naval group',
+  outpost: 'Radar outpost', defense: 'Defensive position', town: 'Garrison town', harbor: 'Harbour', fleet: 'Naval group', village: 'Village',
 };
-export const SITE_VALUE: Record<SiteKind, number> = { hq: 30, airbase: 20, harbor: 14, fleet: 14, camp: 12, supply: 12, industry: 12, town: 8, radar: 8, defense: 8, outpost: 5 };
+export const SITE_VALUE: Record<SiteKind, number> = { hq: 30, airbase: 20, harbor: 14, fleet: 14, camp: 12, supply: 12, industry: 12, town: 8, radar: 8, defense: 8, outpost: 5, village: 6 };
 
 /** +1 / -1: the side of the runway (along x) that the hangars stand on. */
 export function airfieldSide(a: Airfield): number {
@@ -212,6 +248,12 @@ export interface Site {
   decor: [number, number, number][];
 }
 
+/** The villages of the event map, in the order Santa's route visits them: [x, z, name]. The first is the North Pole, the last his destination. */
+export const EVENT_VILLAGES: [number, number, string][] = [
+  [-3200, -3600, 'North Pole'], [-1200, -2500, 'Snowdrift'], [2700, -2900, 'Tinsel Hollow'], [3200, -300, 'Candlewick'],
+  [300, 400, 'Frostbell'], [-2900, 900, 'Gingerbread Gap'], [-2600, 3300, 'Starlight'], [2900, 3500, 'Yulestad'],
+];
+
 const LAYOUTS: Record<SiteKind, [TargetType, number][]> = {
   airbase: [['command', 1], ['hangar', 3], ['fuel', 3], ['barracks', 2], ['radar', 1], ['truck', 2], ['tank', 1], ['aa', 3], ['tower', 2]],
   camp: [['command', 1], ['barracks', 3], ['tent', 5], ['depot', 1], ['radar', 1], ['tank', 2], ['truck', 1], ['aa', 3], ['tower', 1]],
@@ -224,8 +266,9 @@ const LAYOUTS: Record<SiteKind, [TargetType, number][]> = {
   defense: [['bunker', 2], ['tank', 2], ['aa', 4], ['tower', 2]],
   harbor: [['depot', 3], ['fuel', 2], ['command', 1], ['truck', 1], ['ship', 1], ['boat', 3], ['aa', 2], ['tower', 1]],
   fleet: [['ship', 2], ['boat', 4]],
+  village: [['house', 7], ['depot', 1], ['truck', 1], ['aa', 1], ['tower', 1]],
 };
-const DECOR: Record<SiteKind, number> = { airbase: 4, camp: 4, town: 10, industry: 5, outpost: 0, hq: 3, supply: 3, radar: 0, defense: 0, harbor: 4, fleet: 0 };
+const DECOR: Record<SiteKind, number> = { airbase: 4, camp: 4, town: 10, industry: 5, outpost: 0, hq: 3, supply: 3, radar: 0, defense: 0, harbor: 4, fleet: 0, village: 10 };
 /** Seconds-free bonus: bigger and better defended sites pay more. */
 export const siteBonus = (targets: number, guns: number): number => 40 + 4 * targets + 20 * guns;
 
@@ -546,6 +589,26 @@ const SPECS: MapSpec[] = [
       pair('defense', 'Battery Point', 'Shoal Battery', -4200, 3300, 140);
       pair('outpost', 'Outpost Gull', 'Outpost Tern', -400, -3560, 85);
       pair('outpost', 'Outpost Heron', 'Outpost Petrel', -2440, 4240, 85);
+    },
+  },
+  {
+    // Operation: Save Santa. Everything here belongs to the one side the pilots fly for.
+    sea: false, islands: [], lakes: NP_LAKES, natural: northPoleHeight,
+    airfields: [
+      { x: -4100, z: -3000, elev: 112, length: 800, width: 45, team: 0, side: 0, apron: -1 },
+      { x: 1300, z: 300, elev: 112, length: 620, width: 35, team: 0, side: 0, apron: -1 },
+      { x: 3900, z: 3300, elev: 112, length: 800, width: 45, team: 0, side: 0, apron: 1 },
+    ],
+    look: {
+      skyHorizon: 0xf1dccf, skyZenith: 0x44669f, shore: 0xc4d2d4, ground: 0xe8eef2, upland: 0xf3f6f9, rock: 0x6c727b, peak: 0xffffff,
+      shoreAt: 96, uplandAt: 300, rockAt: 1e9, peakAt: 640, sea: null, far: 0xe3e8ec, ice: 0x9fcfe6, scenery: 'snow', clouds: 1.1,
+      chart: [[176, 196, 204], [228, 234, 240], [242, 246, 250], [128, 134, 144]],
+    },
+    sites: ({ strip, round }, fields) => {
+      strip(fields[0], 'airbase', 'North Pole Airfield', 330);
+      strip(fields[1], 'supply', 'Frostbell Airstrip', 260);
+      strip(fields[2], 'airbase', 'Yulestad Airfield', 330);
+      EVENT_VILLAGES.forEach(([x, z, name], i) => round('village', i === 0 ? 'North Pole Village' : name, x, z, i === 0 || i === EVENT_VILLAGES.length - 1 ? 230 : 190, 0, 0));
     },
   },
 ];

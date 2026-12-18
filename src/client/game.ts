@@ -54,6 +54,8 @@ export class Game {
   /** Pause-menu paint preview: a small second pass of the same renderer, copied onto a 2D canvas in the Hangar. */
   private stage: { scene: Scene; cam: PerspectiveCamera; model: PlaneModel | null; ctx: CanvasRenderingContext2D; spin: number; due: number } | null = null;
   private stageOn = false;
+  /** The turntable is on a card shown during play (the event reward), not in the pause menu. */
+  private stageFree = false;
   private showT = 0;
   private stats = $('stats');
   private last = performance.now();
@@ -106,6 +108,7 @@ export class Game {
     this.input.setBinds(activeKeys(s));
     this.input.wantLock = s.control === 'mouseAim' || s.control === 'direct';
     this.sfx.setLevels(s.sfxVol, s.engineOn, s.engineVol);
+    this.sfx.setFestive(s.festive, s.festiveVol);
     if (!this.input.wantLock) this.input.unlock();
     document.body.classList.toggle('pointer-steer', s.control === 'pointer');
     document.body.classList.toggle('no-map', !s.minimap);
@@ -191,10 +194,17 @@ export class Game {
    * Mid-match paint preview: shows `aircraft` in paint scheme `skin` turning slowly on the small
    * canvas in the pause-menu Hangar. Drawn only while that canvas is on screen.
    */
-  setStage(aircraft: number, skin: number): void {
-    const canvas = $('skin-stage') as HTMLCanvasElement;
+  setStage(aircraft: number, skin: number, id = 'skin-stage'): void {
+    const canvas = $(id) as HTMLCanvasElement;
     if (!this.session) { this.clearStage(); return; }
     let st = this.stage;
+    // The same turntable serves the reward screen: it simply draws to whichever canvas asked last.
+    if (st && st.ctx.canvas !== canvas) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      st.ctx.canvas.hidden = true;
+      st.ctx = ctx;
+    }
     if (!st) {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
@@ -216,14 +226,14 @@ export class Game {
       st.scene.add(st.model.root);
     }
     canvas.hidden = false;
-    this.stageOn = true;
+    this.stageOn = true; this.stageFree = id !== 'skin-stage';
     st.due = 0;
   }
 
   clearStage(): void {
     if (!this.stageOn) return;
     this.stageOn = false;
-    ($('skin-stage') as HTMLCanvasElement).hidden = true;
+    (this.stage?.ctx.canvas ?? ($('skin-stage') as HTMLCanvasElement)).hidden = true;
   }
 
   /** Draws the paint preview into a corner of the frame buffer and copies it out before the real frame covers it. */
@@ -325,7 +335,7 @@ export class Game {
     this.fx.update(dt);
     this.world.update(this.camera.position, this.session?.focus() ?? null, this.session?.supplyMask() ?? 0, this.session?.supplyPulse() ?? 0);
     if ((this.cullT -= dt) <= 0) { this.cullT = 0.5; this.targets.cull(this.camera.position, this.quality.viewDist); }
-    if (this.stageOn && this.paused) this.drawStage(raw);
+    if (this.stageOn && (this.paused || this.stageFree)) this.drawStage(raw);
     if (this.cold) this.warm();
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();

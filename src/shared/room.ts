@@ -2,16 +2,16 @@
  * Authoritative match simulation for one room. It has no network or DOM dependencies:
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
-import { Quaternion, Vector3 } from 'three';
+import { Euler, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, GUN_LOCK_CONE, GUN_LOCK_TIME, GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
-  AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_COUNT, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, spawnPoints, terrainHeight, useMap, validMap,
+  AIRFIELDS, BATTLE_MAPS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, battleMap, spawnPoints, terrainHeight, useMap, validMap,
   type GroundTarget, type SpawnPoint,
 } from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
 import {
-  BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE,
+  BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE, RF_VIP,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, SUPPLY_NONE,
   decodeInput, encodeBody, encodeSnapshot,
   type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
@@ -20,7 +20,8 @@ import {
 import * as W from './weapons.ts';
 import * as S from './supply.ts';
 import { PARTY_TILT } from './social.ts';
-import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_HUNT, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
+import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_ESCORT, ROLE_HUNT, ROLE_RAID, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
+import { WAVE_AT, XMAS, pathAt, raidDelay, raiderSlots, santaHp, santaPath, santaSeconds, waveFor, type SantaPath } from './xmas.ts';
 import { SKINS, equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
@@ -31,7 +32,7 @@ export const SNAP_EVERY = 2;
 export const MAX_PLAYERS = 12;
 export const MATCH_MS = 8 * 60_000;
 export const RESULTS_MS = 12_000;
-export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, gw: 0, practice: 0 };
+export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, gw: 0, practice: 0, xmas: 0 };
 /** A dropped player keeps their slot and score this long so they can reconnect. */
 export const RECONNECT_MS = 30_000;
 
@@ -49,7 +50,9 @@ export const GUN_LOCK_HOLD_MS = 8750, GUN_LOCK_REST_MS = 3250, GUN_LOCK_SLACK = 
 export const GUN_LOCK_ACQ_MS = GUN_LOCK_TIME * 1000 - 600, GUN_LOCK_CONE_SLACK = 0.1;
 const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
-const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion();
+const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion(), ea = new Euler(0, 0, 0, 'YXZ');
+/** What the AI wingmen of the Christmas event fly (indices into AIRCRAFT). */
+const ESCORT_AIRCRAFT = [0, 3, 13, 1, 14, 4];
 
 export interface RoomOptions {
   code: string; name: string; mode: GameMode; isPublic: boolean; drones?: number;
@@ -64,6 +67,8 @@ export interface RoomOptions {
   /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
   /** `n` is 1 for a full kill on a real pilot, and the run length for a streak. */
   onReward?: (playerId: number, coins: number, why: RewardReason, n?: number) => void;
+  /** Called when a pilot has earned an event aircraft (its key in AIRCRAFT). The caller decides whether it is new to them. */
+  onUnlock?: (playerId: number, aircraft: string) => void;
 }
 export type SendFn = (playerId: number, msg: string | Uint8Array) => void;
 
@@ -114,6 +119,8 @@ export class Player {
   run = 0; runAt = -1e9;
   /** Practice drones only: flies its route and never shoots (a target for the tutorial). */
   passive = false;
+  /** Christmas event: the sleigh being escorted, or one of the raiders after it (taken off the roster at `goneAt` once shot down). */
+  santa = false; raider = false; goneAt = 0;
   supply = SUPPLY_NONE; supT = 0; ammoAcc = 0; hurtAt = -1e9; shotAt = -1e9; landed = false;
   /** Ticks with real control input this match. Used to keep idle players from earning or being farmed. */
   activeTicks = 0;
@@ -162,15 +169,24 @@ export class GameRoom {
   private botWorld: BotWorld | null = null;
   private botSeq = 0;
   private calm: boolean;
+  /** Christmas event: the sleigh, its route, metres flown, raids sent so far, raiders still to arrive, and the escort size the match was scaled for. */
+  private santa: Player | null = null;
+  private path: SantaPath | null = null;
+  santaDist = 0; wave = 0;
+  private raidQueue: { aircraft: number; skill: number; raid: boolean }[] = [];
+  private raidLeft = 0; private raiderSeq = 0; private escortSize = 1;
+  private onUnlock: RoomOptions['onUnlock'];
 
   constructor(opts: RoomOptions, send: SendFn) {
     this.code = opts.code; this.name = opts.name; this.mode = opts.mode; this.isPublic = opts.isPublic;
     this.send = send;
-    this.onReward = opts.onReward;
-    this.map = validMap(opts.map);
-    this.rotate = opts.rotate === true && opts.mode !== 'practice';
+    this.onReward = opts.onReward; this.onUnlock = opts.onUnlock;
+    const event = opts.mode === 'xmas';
+    this.map = event ? XMAS.map : battleMap(opts.map);
+    this.rotate = opts.rotate === true && opts.mode !== 'practice' && !event;
     this.loadMap();
-    this.bots = opts.bots === true && opts.mode !== 'practice';
+    if (event) this.path = santaPath(terrainHeight);
+    this.bots = opts.bots === true && opts.mode !== 'practice' && !event;
     this.rng = mulberry32(hashString(opts.code) || 1);
     this.calm = opts.calm === true && opts.mode === 'practice';
     if (opts.mode === 'practice') {
@@ -181,6 +197,12 @@ export class GameRoom {
 
   /** Two sides (Team Deathmatch and Ground War) rather than everyone for themselves. */
   get teams(): boolean { return this.mode === 'tdm' || this.mode === 'gw'; }
+  /** The Christmas event: one side of people and their wingmen, one of raiders, and nobody changes sides. */
+  get event(): boolean { return this.mode === 'xmas'; }
+  /** Christmas event: how much of the journey is done, 0 to 1. */
+  get journey(): number { return this.path ? clamp(this.santaDist / this.path.length, 0, 1) : 0; }
+  /** Most people a room of this mode holds. */
+  get capacity(): number { return this.event ? XMAS.maxPlayers : MAX_PLAYERS; }
 
   /** Makes this room's map the current one and sets up its targets afresh. */
   private loadMap(): void {
@@ -213,13 +235,13 @@ export class GameRoom {
   /** One vote for the next map, on the results screen of a rotating room. Voting for the map just played is not possible. */
   vote(id: number, map: unknown): void {
     const p = this.players.get(id);
-    if (!p || p.drone || !this.rotate || this.phase !== 'ended' || !Number.isInteger(map) || validMap(map) !== map || map === this.map) return;
+    if (!p || p.drone || !this.rotate || this.phase !== 'ended' || !Number.isInteger(map) || validMap(map) !== map || (map as number) >= BATTLE_MAPS || map === this.map) return;
     this.votes.set(id, map as number);
     this.matchDirty = true;
   }
 
   private tally(): number[] {
-    const n = Array.from({ length: MAP_COUNT }, () => 0);
+    const n = Array.from({ length: BATTLE_MAPS }, () => 0);
     for (const [pid, m] of this.votes) if (this.players.get(pid)?.connected) n[m]++;
     return n;
   }
@@ -227,8 +249,8 @@ export class GameRoom {
   /** The map with the most votes; ties and no votes go to whichever comes next in the rotation. Never the same map twice running. */
   private nextMap(): number {
     const n = this.tally();
-    let best = (this.map + 1) % MAP_COUNT;
-    for (let k = 1; k < MAP_COUNT; k++) { const m = (this.map + k) % MAP_COUNT; if (n[m] > n[best]) best = m; }
+    let best = (this.map + 1) % BATTLE_MAPS;
+    for (let k = 1; k < BATTLE_MAPS; k++) { const m = (this.map + k) % BATTLE_MAPS; if (n[m] > n[best]) best = m; }
     return best;
   }
 
@@ -301,14 +323,14 @@ export class GameRoom {
   /** `group` marks a party: its members are put on the same side while that leaves the sides close enough. */
   addPlayer(name: string, aircraft: number, drone = false, group = 0): Player | null {
     useMap(this.map);
-    if (!drone && this.humanCount(true) >= MAX_PLAYERS) return null;
+    if (!drone && this.humanCount(true) >= this.capacity) return null;
     let id = 0;
     while (this.players.has(id)) id++;
     if (id >= NO_TARGET) return null;
     const p = new Player(id, name, drone);
     p.aircraft = p.nextAircraft = aircraftDef(aircraft).id;
     p.group = group;
-    p.team = this.teams ? this.partyTeam(group) : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
+    p.team = this.teams ? this.partyTeam(group) : this.event ? 0 : this.mode === 'practice' ? (drone ? 1 : 0) : -1;
     p.respawnAt = this.time + (drone ? 800 + id * 500 : 300);
     this.players.set(id, p);
     this.rosterDirty = this.matchDirty = true;
@@ -520,7 +542,7 @@ export class GameRoom {
 
   info(): RoomInfo {
     return {
-      code: this.code, name: this.name, mode: this.mode, players: this.humanCount(), max: MAX_PLAYERS,
+      code: this.code, name: this.name, mode: this.mode, players: this.humanCount(), max: this.capacity,
       phase: this.phase, timeLeft: this.phase === 'playing' ? Math.max(0, this.endsAt - this.time) : 0, isPublic: this.isPublic,
       bots: this.botCount(), map: this.map,
     };
@@ -539,7 +561,7 @@ export class GameRoom {
     const rows: RosterRow[] = [];
     for (const p of this.players.values()) {
       const row: RosterRow = [p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
-        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE), p.skin, p.rank];
+        (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE) | (p.santa ? RF_VIP : 0), p.skin, p.rank];
       if (p.tag) row.push(p.tag);
       rows.push(row);
     }
@@ -587,12 +609,12 @@ export class GameRoom {
     const w = (this.botWorld ??= {
       time: 0, players: this.players, missiles: this.missiles, rng: this.rng,
       isEnemy: (a, b) => this.isEnemy(a, b),
-      canBomb: (p, i) => this.targets[i].alive && this.canHitTarget(p.team, GROUND_TARGETS[i]),
-      canSupply: (p, a) => S.fieldOpen(this.mode, p.team, a),
+      canBomb: (p, i) => !this.event && this.targets[i].alive && this.canHitTarget(p.team, GROUND_TARGETS[i]),
+      canSupply: (p, a) => !this.event && S.fieldOpen(this.mode, p.team, a),
       objective: (p) => this.objective(p.team),
       guard: (p) => this.guardPost(p.team),
     });
-    w.time = this.time;
+    w.time = this.time; w.vip = this.santa;
     return w;
   }
 
@@ -603,6 +625,7 @@ export class GameRoom {
    * alone are lopsided.
    */
   private syncBots(): void {
+    if (this.event) { this.syncEscort(); return; }
     const people = this.humanCount(true);
     let want = this.bots && this.humanCount() > 0 ? Math.max(0, Math.min(this.mode === 'gw' ? BOT_FILL_GW : BOT_FILL, MAX_PLAYERS) - people) : 0;
     if (this.bots && this.teams && this.humanCount() > 0) {
@@ -673,7 +696,8 @@ export class GameRoom {
     for (const p of this.players.values()) {
       if (p.drone) {
         if (p.alive) {
-          if (p.bot) { const pressed = botThink(this.world(), p, p.bot); this.stepPlayer(p, p.buttons, pressed, p.wantTarget); }
+          if (p.santa) this.moveSanta(p);
+          else if (p.bot) { const pressed = botThink(this.world(), p, p.bot); this.stepPlayer(p, p.buttons, pressed, p.wantTarget); }
           else { this.droneThink(p); this.stepPlayer(p, p.buttons, 0, NO_TARGET); }
         }
         continue;
@@ -941,7 +965,8 @@ export class GameRoom {
     p.aircraft = p.nextAircraft;
     p.skin = equippedSkin(p.skins, aircraftDef(p.aircraft).key);
     const base = aircraftDef(p.aircraft), levels = p.upgrades?.[base.key] ?? null;
-    const def = p.def = upgradedDef(base, levels);
+    // The sleigh being escorted is far tougher than the one a pilot can fly, and a bigger target.
+    const def = p.def = p.santa ? { ...base, hp: santaHp(this.escortSize), hitRadius: 9 } : upgradedDef(base, levels);
     if (!p.drone && p.connected) this.send(p.id, JSON.stringify({ t: 'loadout', a: p.aircraft, lv: levels ?? [] }));
     const sp = this.pickSpawn(p);
     const s = p.state;
@@ -966,6 +991,7 @@ export class GameRoom {
 
   /** Picks the spawn point furthest from enemies (and not on top of a team-mate). */
   private pickSpawn(p: Player): SpawnPoint {
+    if (this.event) return this.eventSpawn(p);
     const cands = spawnPoints(this.mode, p.team);
     let best = cands[0], bestScore = -Infinity;
     for (const c of cands) {
@@ -1233,6 +1259,7 @@ export class GameRoom {
 
   private damage(t: Player, dmg: number, from: number, w: Weapon, x: number, y: number, z: number): void {
     if (!t.alive || this.time < t.protectUntil || this.phase === 'ended') return;
+    if (t.santa && w === 'missile') dmg *= XMAS.missileTaken;
     t.hp -= dmg;
     if (from >= 0 && from !== t.id) {
       t.hurtAt = this.time;
@@ -1249,18 +1276,20 @@ export class GameRoom {
   private kill(v: Player, from: number, w: Weapon): void {
     if (!v.alive) return;
     v.alive = false; v.hp = 0; v.deaths++; v.streak = 0;
-    v.respawnAt = this.time + W.RESPAWN_MS;
+    // The sleigh has one life, and a raider that is shot down is not replaced: the next raid is.
+    v.respawnAt = v.santa || v.raider ? Infinity : this.time + W.RESPAWN_MS;
+    if (v.raider) { v.goneAt = this.time + 2500; this.raidLeft = Math.max(0, this.raidLeft - 1); }
     let killerId = from, streak = 0;
     if ((killerId < 0 || killerId === v.id) && v.lastHitBy >= 0 && this.time - v.lastHitAt < W.CRASH_CREDIT_MS) killerId = v.lastHitBy;
     const killer = killerId >= 0 && killerId !== v.id ? this.players.get(killerId) : undefined;
     if (killer) {
       killer.kills++; killer.score += 100;
-      if (this.teams && killer.team >= 0) { this.teamScores[killer.team] += this.mode === 'gw' ? W.GW_KILL_POINTS : 1; this.matchDirty = true; }
+      if ((this.teams || this.event) && killer.team >= 0) { this.teamScores[killer.team] += this.mode === 'gw' ? W.GW_KILL_POINTS : 1; this.matchDirty = true; }
       // Shooting a parked or repeatedly farmed aircraft pays little and never builds a streak.
       const repeats = killer.killsOn.get(v.id) ?? 0;
       const cheap = !v.drone && v.activeTicks < W.COIN_IDLE_TICKS, farmed = !v.drone && repeats >= W.COIN_REPEAT_AFTER;
       killer.killsOn.set(v.id, repeats + 1);
-      if (this.pays(killer)) this.reward(killer, v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill', !v.bot && !v.drone && !cheap && !farmed ? 1 : 0);
+      if (this.pays(killer)) this.reward(killer, v.raider ? XMAS.killCoins : v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill', !v.bot && !v.drone && !cheap && !farmed ? 1 : 0);
       if (killer.alive && !cheap && !farmed && this.phase !== 'ended') streak = ++killer.streak;
     } else if (w === 'crash' || w === 'boundary') v.score = Math.max(0, v.score - 25);
     if (this.pays(v)) this.reward(v, 0, 'death');
@@ -1268,7 +1297,7 @@ export class GameRoom {
     for (const [id, rec] of v.dmgBy) {
       if (id === killer?.id || this.time - rec.t > W.ASSIST_MS || rec.dmg < W.ASSIST_MIN_DMG) continue;
       const a = this.players.get(id);
-      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, v.bot ? W.COIN_ASSIST_BOT : W.COIN_ASSIST, 'assist'); }
+      if (a) { a.assists++; a.score += 50; assists.push(id); if (this.pays(a)) this.reward(a, v.raider ? XMAS.assistCoins : v.bot ? W.COIN_ASSIST_BOT : W.COIN_ASSIST, 'assist'); }
     }
     v.dmgBy.clear(); v.lastHitBy = -1;
     const s = v.state.pos;
@@ -1281,6 +1310,7 @@ export class GameRoom {
     }
     this.events.push({ k: 'boom', x: s.x, y: s.y, z: s.z, s: 1 });
     this.rosterDirty = true;
+    if (v.santa && this.phase === 'playing') { this.endMatch(1); return; }
     const limit = SCORE_LIMIT[this.mode];
     if (this.phase === 'playing' && limit > 0 && killer) {
       if ((this.teams ? Math.max(this.teamScores[0], this.teamScores[1]) : killer.kills) >= limit) this.endMatch();
@@ -1326,6 +1356,7 @@ export class GameRoom {
 
   private updateMatch(): void {
     if (this.mode === 'practice') return;
+    if (this.event) { this.updateEvent(); return; }
     if (this.tickN % 15 === 0) this.syncBots();
     // A match needs two participants, at least one of them a person: AI pilots count as opponents.
     const people = this.humanCount(), humans = people > 0 ? people + this.botCount() : 0;
@@ -1343,6 +1374,7 @@ export class GameRoom {
 
   private startMatch(): void {
     this.phase = 'playing'; this.endsAt = this.time + (this.mode === 'gw' ? W.GW_MATCH_MS : MATCH_MS);
+    if (this.event) this.startEvent();
     this.teamScores = [0, 0]; this.winner = -1; this.startedAt = this.time;
     this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0;
     this.targets.forEach((st, i) => { st.alive = true; st.hp = TARGET_KINDS[GROUND_TARGETS[i].type].hp; st.cd = 0; });
@@ -1380,6 +1412,9 @@ export class GameRoom {
       // Time has run out: the side with more of its forces left wins, then the side that scored more.
       const a = this.strength(0), b = this.strength(1), [x, y] = this.teamScores;
       this.winner = won >= 0 ? won : a !== b ? (a > b ? 0 : 1) : x !== y ? (x > y ? 0 : 1) : -1;
+    } else if (this.event) {
+      // The escort (side 0) wins when the sleigh arrives; the raiders (side 1) win when it is shot down.
+      this.winner = won === 0 ? 0 : 1;
     } else if (this.mode === 'tdm') {
       this.winner = this.teamScores[0] === this.teamScores[1] ? -1 : this.teamScores[0] > this.teamScores[1] ? 0 : 1;
     } else {
@@ -1396,11 +1431,141 @@ export class GameRoom {
         if (p.activeTicks < W.COIN_MIN_ACTIVE_TICKS && p.kills + p.assists === 0) continue;
         const gw = this.mode === 'gw';
         this.reward(p, gw ? W.COIN_MATCH_GW : W.COIN_MATCH, 'match');
-        if (this.winner >= 0 && (this.teams ? p.team === this.winner : p.id === this.winner)) this.reward(p, this.humanCount() >= 2 ? (gw ? W.COIN_WIN_GW : W.COIN_WIN) : W.COIN_WIN_BOTS, 'win');
+        if (this.winner >= 0 && (this.teams || this.event ? p.team === this.winner : p.id === this.winner)) this.reward(p, this.humanCount() >= 2 ? (gw ? W.COIN_WIN_GW : W.COIN_WIN) : W.COIN_WIN_BOTS, 'win');
       }
+    }
+    // The event's reward goes to every pilot who is here and has really flown the escort.
+    if (this.event && this.winner === 0) {
+      for (const p of this.players.values()) if (!p.drone && p.connected && p.activeTicks >= XMAS.minActive * TICK_RATE) this.onUnlock?.(p.id, XMAS.reward);
     }
     this.phase = 'ended';
     this.rosterDirty = this.matchDirty = true;
+    if (this.event) this.sendEvent();
+  }
+
+  // ---- Christmas event: Operation: Save Santa ------------------------------------------------
+
+  private raiders(): Player[] { return [...this.players.values()].filter((p) => p.raider); }
+
+  /** Keeps the sleigh on the roster and the escort at strength: AI wingmen fly wherever people do not. */
+  private syncEscort(): void {
+    if (!this.santa || this.players.get(this.santa.id) !== this.santa) {
+      const s = this.santa = this.addPlayer('Santa', AIRCRAFT.find((a) => a.key === XMAS.reward)?.id ?? 0, true);
+      if (s) { s.santa = true; s.respawnAt = Infinity; }
+    }
+    const wing = [...this.players.values()].filter((p) => p.bot && !p.raider);
+    const want = this.humanCount() > 0 ? Math.max(0, XMAS.escorts - this.humanCount(true)) : 0;
+    while (wing.length > want) {
+      wing.sort((a, b) => Number(a.alive) - Number(b.alive));
+      this.removePlayer(wing.shift()!.id);
+    }
+    while (wing.length < want) {
+      const used = new Set(wing.map((b) => b.name));
+      const p = this.addPlayer(`Bot ${BOT_NAMES.find((n) => !used.has(`Bot ${n}`)) ?? ++this.botSeq}`, ESCORT_AIRCRAFT[wing.length % ESCORT_AIRCRAFT.length], true);
+      if (!p) break;
+      p.bot = newBot(this.rng);
+      p.bot.role = ROLE_ESCORT; p.bot.bomber = false; p.bot.skill = 0.4 + this.rng() * 0.2;
+      p.respawnAt = this.time + 600 + wing.length * 500;
+      wing.push(p);
+    }
+  }
+
+  /** A new journey: the sleigh back at the North Pole, the sky empty of raiders. */
+  private startEvent(): void {
+    for (const r of this.raiders()) this.removePlayer(r.id);
+    this.santaDist = 0; this.wave = 0; this.raidQueue.length = 0; this.raidLeft = 0;
+    this.escortSize = clamp(this.humanCount(), 1, XMAS.maxPlayers);
+    this.syncEscort();
+    this.endsAt = this.time + 1500 + santaSeconds(this.path!) * 1000;
+  }
+
+  /** The sleigh flies its route on rails: nothing a raider does can turn it, only stop it. */
+  private moveSanta(p: Player): void {
+    const s = p.state, path = this.path!;
+    if (this.phase !== 'warmup') this.santaDist += XMAS.speed * DT;
+    // Past the last village it simply flies on the way it was going (the results screen is up by then).
+    const over = Math.max(0, this.santaDist - path.length);
+    pathAt(path, this.santaDist, s.pos, vf);
+    s.pos.addScaledVector(vf, over);
+    s.pos.y += Math.sin(this.time * 0.0013) * 3;
+    s.vel.copy(vf).multiplyScalar(XMAS.speed);
+    s.quat.setFromEuler(ea.set(Math.asin(clamp(vf.y, -1, 1)), Math.atan2(-vf.x, -vf.z), 0));
+    s.throttle = 0.6;
+  }
+
+  private updateEvent(): void {
+    if (this.tickN % 15 === 0) this.syncEscort();
+    const people = this.humanCount();
+    if (this.phase === 'warmup') { if (people > 0) this.startMatch(); return; }
+    if (this.phase === 'ended') {
+      if (this.time < this.endsAt) return;
+      if (people > 0) this.startMatch();
+      else { this.stopEvent(); }
+      return;
+    }
+    if (people === 0) { this.stopEvent(); return; }
+    const path = this.path!;
+    if (this.santaDist >= path.length || this.time >= this.endsAt + 3000) { this.endMatch(this.santa?.alive ? 0 : 1); return; }
+    // The next raid sets out when the sleigh reaches its mark on the route.
+    while (this.wave < WAVE_AT.length && this.santaDist >= WAVE_AT[this.wave] * path.length) {
+      const w = waveFor(this.wave++, people);
+      w.aircraft.forEach((aircraft, i) => this.raidQueue.push({ aircraft, skill: w.skill, raid: i < w.raiders }));
+      this.raidLeft += w.count;
+      this.events.push({ k: 'wave', n: this.wave });
+    }
+    for (const r of this.raiders()) if (!r.alive && r.goneAt > 0 && this.time >= r.goneAt) this.removePlayer(r.id);
+    if (this.tickN % 10 === 0 && this.raidQueue.length > 0 && this.santa?.alive && this.raiders().length < raiderSlots()) {
+      const q = this.raidQueue.shift()!, p = this.addPlayer(`Raider ${++this.raiderSeq}`, q.aircraft, true);
+      if (p) {
+        p.raider = true; p.team = 1;
+        p.bot = newBot(this.rng);
+        p.bot.skill = clamp(q.skill + (this.rng() - 0.5) * 0.1, 0.3, 0.85); p.bot.bomber = false; p.bot.role = q.raid ? ROLE_RAID : ROLE_HUNT;
+        p.bot.raidAt = this.time + raidDelay(people) * (1 + this.rng() * 0.5);
+        p.respawnAt = this.time + 200;
+      }
+    }
+    if (this.tickN % 15 === 0) this.sendEvent();
+  }
+
+  /** Everyone has gone: the journey is abandoned and the room waits for the next escort. */
+  private stopEvent(): void {
+    for (const r of this.raiders()) this.removePlayer(r.id);
+    this.raidQueue.length = 0; this.raidLeft = 0;
+    if (this.santa) { this.santa.alive = false; this.santa.respawnAt = Infinity; }
+    this.phase = 'warmup';
+    this.rosterDirty = this.matchDirty = true;
+  }
+
+  private sendEvent(): void {
+    const s = this.santa, path = this.path;
+    if (!s || !path) return;
+    this.broadcast(JSON.stringify({
+      t: 'xmas', id: s.id, hp: Math.max(0, Math.round(s.alive ? s.hp : 0)), max: s.def.hp, d: Math.round(Math.min(this.santaDist, path.length)), len: path.length,
+      w: this.wave, waves: WAVE_AT.length, left: this.raidLeft,
+    }));
+  }
+
+  /** Where an aircraft of the event starts: the sleigh at the North Pole, its escort close behind it, raiders a few kilometres out and coming in. */
+  private eventSpawn(p: Player): SpawnPoint {
+    const path = this.path!, s = this.santa;
+    if (p.santa || !s || !s.alive) {
+      pathAt(path, p.santa ? 0 : this.santaDist, va, vf);
+      const k = p.santa ? 0 : 1 + (p.id % 5);
+      return { x: va.x - vf.x * 260 * Math.sign(k) + vf.z * (k - 3) * 90 * Math.sign(k), y: va.y + (p.santa ? 0 : 60), z: va.z - vf.z * 260 * Math.sign(k) - vf.x * (k - 3) * 90 * Math.sign(k), dx: vf.x, dz: vf.z };
+    }
+    const c = s.state.pos, v = s.state.vel, sp = Math.hypot(v.x, v.z) || 1, fx = v.x / sp, fz = v.z / sp;
+    if (!p.raider) {
+      const k = p.id % 5, back = 240 + (p.id % 3) * 90, side = (k - 2) * 110;
+      const x = c.x - fx * back - fz * side, z = c.z - fz * back + fx * side;
+      return { x, y: Math.max(c.y + 40 + (p.id % 4) * 35, terrainHeight(x, z) + 250), z, dx: fx, dz: fz };
+    }
+    // Raiders come from ahead and from the flanks, never from inside the escort.
+    const a = Math.atan2(fz, fx) + (this.rng() - 0.5) * 4.4, d = 2600 + this.rng() * 600, lim = MAP_HALF - 400;
+    const x = clamp(c.x + Math.cos(a) * d, -lim, lim), z = clamp(c.z + Math.sin(a) * d, -lim, lim);
+    const tx = c.x + v.x * 8 - x, tz = c.z + v.z * 8 - z, tl = Math.hypot(tx, tz) || 1;
+    let top = terrainHeight(x, z);
+    for (let f = 250; f <= 1500; f += 250) top = Math.max(top, terrainHeight(x + (tx / tl) * f, z + (tz / tl) * f));
+    return { x, y: Math.max(c.y + (this.rng() - 0.3) * 300, top + 380), z, dx: tx / tl, dz: tz / tl };
   }
 
   // ---- output -----------------------------------------------------------------------------

@@ -6,7 +6,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { AIRCRAFT, UPGRADE_CATS, cleanLevels, ownsAircraft, upgradeCost, upgradeMax } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, UPGRADE_CATS, cleanLevels, grantEvent, ownsAircraft, upgradeCost, upgradeMax } from '../src/shared/aircraft.ts';
 import {
   MODE_NAME, PROTOCOL_VERSION, sanitizeName,
   type GameMode, type RewardReason, type ServerMessage,
@@ -14,7 +14,8 @@ import {
 import { DAY_MS, claimMission, dayOf, missionsView, msToReset, rollMissions } from '../src/shared/missions.ts';
 import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
-import { MAP_COUNT, MAP_INFO, validMap } from '../src/shared/map.ts';
+import { BATTLE_MAPS, MAP_INFO, battleMap } from '../src/shared/map.ts';
+import { XMAS, xmasOpen } from '../src/shared/xmas.ts';
 import { DEFAULT_PREFS, isSquadBoard, type FriendRow, type PartyView, type Presence, type SocialState } from '../src/shared/social.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
 import { RANKS, rankIndex } from '../src/shared/ranks.ts';
@@ -227,6 +228,7 @@ function unlock(c: Client, aircraft: unknown): void {
   const p = c.profile, def = AIRCRAFT[Number(aircraft)];
   if (!p || !def) return;
   if (ownsAircraft(def, p.o)) { sendProfile(c); return; }
+  if (def.event) { send(c, { t: 'error', msg: `The ${def.name} cannot be bought: it is earned in its event.` }); return; }
   if (rankIndex(p.stats.xp) < def.rank) { send(c, { t: 'error', msg: `The ${def.name} needs the rank of ${RANKS[def.rank].name}.` }); return; }
   if (p.coins < def.price) { send(c, { t: 'error', msg: `Not enough coins for the ${def.name}.` }); return; }
   p.coins -= def.price;
@@ -239,6 +241,21 @@ function unlock(c: Client, aircraft: unknown): void {
 }
 
 /** The aircraft a connection may fly: the one it asked for when its profile owns it, else the first free one. */
+/**
+ * Adds an event aircraft that a room says this pilot has just earned. Only this server ever does so, only
+ * for an aircraft marked as an event reward, and once: a pilot who already has it is left exactly as they were.
+ */
+function grant(c: Client | undefined, key: string): void {
+  const p = c?.profile;
+  if (!c || !p || !grantEvent(p.o, key)) return;
+  p.n++;
+  send(c, { t: 'unlocked', key });
+  sendProfile(c);
+  storeSoon(p);
+  void flushStore();
+  void flushAccounts();
+}
+
 function allowed(c: Client, id: unknown): number {
   const def = AIRCRAFT[Number(id)];
   return def && ownsAircraft(def, c.profile?.o) ? def.id : 0;
@@ -691,6 +708,7 @@ function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPu
   const room = new GameRoom({
     code: makeCode(), name, mode, isPublic, bots: BOTS && bots, map, rotate: isPublic,
     onReward: (pid, coins, why, n) => reward(list.get(pid), coins, why, n),
+    onUnlock: (pid, key) => grant(list.get(pid), key),
   }, (pid, msg) => {
     const c = list.get(pid);
     if (c && c.ws.readyState === c.ws.OPEN) c.ws.send(msg);
@@ -727,6 +745,7 @@ function leaveRoom(c: Client, keepSlot: boolean): void {
 
 function joinRoom(c: Client, room: GameRoom): void {
   if (c.room === room) return;
+  if (room.event && !xmasOpen()) { send(c, { t: 'error', msg: EVENT_OVER }); return; }
   leaveRoom(c, false);
   if (!c.profile?.acct) c.name = guestCall(c.name);
   const acct = c.profile?.acct?.id, party = acct ? parties.get(acct) : null;
@@ -765,16 +784,36 @@ function quickPlay(c: Client, want: unknown): void {
   // A party member who presses Quick Play goes to the match the party is already in.
   if (party) {
     const on = online();
-    for (const m of party.members) { const r = on.get(m)?.room; if (m !== acct && r && r.humanCount(true) < MAX_PLAYERS) { best = r; break; } }
+    for (const m of party.members) { const r = on.get(m)?.room; if (m !== acct && r && r.humanCount(true) < r.capacity) { best = r; break; } }
   }
   // A leader needs a room with seats for everyone who will follow.
   const seats = 1 + followers(c).length;
   if (!best) for (const r of rooms.values()) {
-    if (!r.isPublic || (mode && r.mode !== mode) || r.humanCount(true) + seats > MAX_PLAYERS) continue;
+    if (!r.isPublic || r.event || (mode && r.mode !== mode) || r.humanCount(true) + seats > MAX_PLAYERS) continue;
     if (!best || r.humanCount() > best.humanCount()) best = r;
   }
   // Each new public room opens on the next map in turn, so the maps are all in play across the server.
-  best ??= createRoom(mode ?? 'tdm', `Public ${++publicCount}`, true, true, (publicCount - 1) % MAP_COUNT);
+  best ??= createRoom(mode ?? 'tdm', `Public ${++publicCount}`, true, true, (publicCount - 1) % BATTLE_MAPS);
+  if (best) joinRoom(c, best);
+  else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
+}
+
+const EVENT_OVER = `${XMAS.name} has ended. Thank you for flying! Every Santa Sleigh that was earned is kept.`;
+let eventCount = 0;
+
+/**
+ * Into the Christmas event: a public escort that still has a good part of its journey ahead (so the newcomer can
+ * earn the reward on it), or a new one; `alone` opens a private escort instead, for one pilot or a party with the code.
+ */
+function eventPlay(c: Client, alone: boolean): void {
+  if (!xmasOpen()) { send(c, { t: 'error', msg: EVENT_OVER }); return; }
+  const seats = 1 + followers(c).length;
+  let best: GameRoom | null = null;
+  if (!alone) for (const r of rooms.values()) {
+    if (!r.event || !r.isPublic || r.humanCount(true) + seats > r.capacity || (r.phase === 'playing' && r.journey > 0.5)) continue;
+    if (!best || r.humanCount() > best.humanCount()) best = r;
+  }
+  best ??= createRoom('xmas', alone ? 'Santa escort' : `Santa escort ${++eventCount}`, !alone, false);
   if (best) joinRoom(c, best);
   else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
 }
@@ -816,8 +855,11 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
     case 'quick':
       quickPlay(c, m.mode);
       break;
+    case 'event':
+      eventPlay(c, m.alone === true);
+      break;
     case 'create': {
-      const room = createRoom(m.mode === 'ffa' ? 'ffa' : m.mode === 'gw' ? 'gw' : 'tdm', sanitizeName(m.name, 'Room', 24), m.pub === true, typeof m.bots === 'boolean' ? m.bots : m.pub === true, validMap(m.map));
+      const room = createRoom(m.mode === 'ffa' ? 'ffa' : m.mode === 'gw' ? 'gw' : 'tdm', sanitizeName(m.name, 'Room', 24), m.pub === true, typeof m.bots === 'boolean' ? m.bots : m.pub === true, battleMap(m.map));
       if (room) joinRoom(c, room);
       else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
       break;

@@ -96,9 +96,25 @@ Two teams of up to six (AI pilots fill empty seats) fight a 15-minute war over e
 - Only your own side's airfields repair and re-arm you. AI strike aircraft bomb the most valuable site still standing, fighters cover their bases or hunt, and all of them go home to re-arm.
 - A finished Ground War pays 70 coins and a win 100 more (other modes: 40 and 60 for matches about half as long).
 
+## Christmas event: Operation: Save Santa (until 5 January 2027)
+
+Open it with the **Christmas Event** button on the main menu.
+
+- One to six pilots escort Santa's sleigh from the North Pole to Yulestad on a snowy map of its own, North Pole Run. AI wingmen fly in every seat a person does not, so it can be played alone. *Join an Escort* puts you with other players; *Private Escort* opens a room for you and anyone you give the code to.
+- Raiders arrive in nine raids that grow through the journey and with the size of the party. They fight the escort first, then turn on the sleigh. The sleigh follows a marked route (gold markers in the sky, a dotted line on the minimap) and takes about nine minutes.
+- The top of the screen shows the sleigh's health, raiders left, distance to go and the raid number. You respawn beside the sleigh a few seconds after being shot down.
+- **Win** if the sleigh arrives, **lose** if it is shot down. Either way the next journey starts shortly after.
+- **Reward: the Santa Sleigh**, a Christmas 2026 exclusive aircraft with guns, missiles and bombs, flying like a multirole fighter. Every pilot who is there when the sleigh arrives and has flown the escort for at least 90 seconds gets it, once, for good. It appears in the Hangar under *Event aircraft* and can be flown in every mode, also after the event. It cannot be bought, and only the server gives it. Anyone can test-fly it in Practice from the event panel.
+- When the event ends the button disappears and the server stops opening escorts; sleighs already earned are kept. The dates are in `src/shared/xmas.ts`.
+- Festive sounds have their own switch and volume in Settings.
+
+## Update Log
+
+The **Updates** button on the main menu lists every release, newest first. A NEW badge shows when there is one you have not read, and the newest is shown once when you next open the game. Entries are in `src/client/updates.ts`; every update adds one.
+
 ## Maps
 
-All four maps are the same size and use the same physics. Each has 18 to 22 destructible sites split evenly between the two sides (mirrored on the three newer maps), its own terrain, colours and scenery, and an accurate minimap. A browser only ever holds the map being played.
+All four battle maps are the same size and use the same physics. Each has 18 to 22 destructible sites split evenly between the two sides (mirrored on the three newer maps), its own terrain, colours and scenery, and an accurate minimap. A browser only ever holds the map being played.
 
 - **Archipelago**: the original islands, unchanged.
 - **Desert Frontier**: dunes, a central plateau cut by a canyon, buttes and no water.

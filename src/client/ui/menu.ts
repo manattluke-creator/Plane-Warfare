@@ -2,7 +2,7 @@
 import { AIRCRAFT, CLASSES, UPGRADE_CATS, UPGRADE_INFO, classInfo, cleanLevels, flaresOf, gunLockRange, ownsAircraft, upgradeCost, upgradeMax, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
-import { MAP_INFO, validMap } from '../../shared/map.ts';
+import { BATTLE_MAPS, MAP_INFO, battleMap, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, onSocial, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
@@ -14,6 +14,8 @@ import { SocialPanel } from './social.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
 import { LIVERY } from '../render/models.ts';
+import { XMAS, xmasOpen } from '../../shared/xmas.ts';
+import { UPDATES, latestUpdate, markUpdatesRead, updateDate, updateUnread } from '../updates.ts';
 import { ACTIONS, OBJ_TOGGLES, activeKeys, defaultArrowKeys, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type ObjectiveLabels, type Quality, type Settings } from '../settings.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -112,7 +114,7 @@ export class Menu {
     seg('create-mode', this.createMode, (v) => { this.createMode = v; $('create-mode-note').textContent = MODE_NOTES[v] ?? ''; });
     $('create-mode-note').textContent = MODE_NOTES[this.createMode];
     const maps = $('create-map'), pm = $<HTMLSelectElement>('practice-map');
-    for (const m of MAP_INFO) {
+    for (const m of MAP_INFO.slice(0, BATTLE_MAPS)) {
       const b = maps.appendChild(document.createElement('button'));
       b.dataset.v = String(m.id);
       b.className = `m${m.id}`;
@@ -126,7 +128,7 @@ export class Menu {
     seg('create-map', '0', (v) => { this.createMap = validMap(Number(v)); mapNote(); });
     mapNote();
     pm.value = String(this.s.practiceMap);
-    pm.addEventListener('change', () => { this.s.practiceMap = validMap(Number(pm.value)); saveSettings(this.s); });
+    pm.addEventListener('change', () => { this.s.practiceMap = battleMap(Number(pm.value)); saveSettings(this.s); });
     seg('create-vis', this.createVis, (v) => { this.createVis = v; mapNote(); });
     seg('create-bots', this.createBots, (v) => { this.createBots = v; });
     seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
@@ -135,7 +137,7 @@ export class Menu {
     // Steering is offered twice (main menu and settings); both controls show the same choice.
     const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); this.stopCapture(); this.buildBinds(); };
     const setSteer = seg('steer', this.s.control, steer), setControl = seg('set-control', this.s.control, steer);
-    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume' | 'sfxVol' | 'engineVol', fmt: (v: number) => string): void => {
+    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume' | 'sfxVol' | 'engineVol' | 'festiveVol', fmt: (v: number) => string): void => {
       const input = $<HTMLInputElement>(id), out = $(`${id}-v`);
       input.value = String(this.s[key]);
       out.textContent = fmt(this.s[key]);
@@ -144,7 +146,7 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | (typeof OBJ_TOGGLES)[number]): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | 'festive' | (typeof OBJ_TOGGLES)[number]): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
@@ -155,6 +157,9 @@ export class Menu {
     check('set-gunlock', 'gunLock');
     for (const k of OBJ_TOGGLES) check(`set-${k.toLowerCase()}`, k);
     check('set-engine', 'engineOn');
+    check('set-festive', 'festive');
+    range('set-festvol', 'festiveVol', (v) => `${Math.round(v * 100)}%`);
+    $('set-festvol').addEventListener('change', () => this.game.sfx.bells(2));
     check('set-invert', 'invertY');
     check('set-autolevel', 'autoLevel');
     this.setCamera = seg('set-camera', String(this.s.camera), (v) => { this.s.camera = Number(v); saveSettings(this.s); });
@@ -212,6 +217,8 @@ export class Menu {
     $('skin-go').addEventListener('click', () => void this.paint());
     $('unlock-go').addEventListener('click', () => void this.unlock());
     $('testfly-go').addEventListener('click', () => this.practice(this.view));
+    this.buildEvent();
+    this.buildUpdates();
     this.buildAircraft();
     this.buildBinds();
     this.showProfile();
@@ -232,6 +239,7 @@ export class Menu {
       void this.joinCode(room);
     }
     this.welcome(!!room);
+    this.whatsNew(!!room);
   }
 
   /** Invites a pilot who is not signed in to create an account: once per browser, and never again after an answer. */
@@ -241,7 +249,8 @@ export class Menu {
     const form = (tab: 'login' | 'register'): void => { close(); this.openPanel('account'); this.accounts.start(tab); };
     $('welcome-create').addEventListener('click', () => form('register'));
     $('welcome-login').addEventListener('click', () => form('login'));
-    $('welcome-guest').addEventListener('click', seen);
+    // A guest who has answered sees what is new next; someone on their way to the account form is left to it.
+    $('welcome-guest').addEventListener('click', () => { seen(); this.whatsNew(false); });
     // Whoever has signed in knows about accounts: logging out later does not bring the invitation back.
     onAccountSession((why) => { if (why === 'in') seen(); });
     if (accountSession()) markWelcomeSeen();
@@ -284,6 +293,7 @@ export class Menu {
   hide(): void {
     this.root.hidden = true;
     $('welcome').hidden = true;
+    $('whatsnew').hidden = true;
   }
 
   private openPanel(name: string): void {
@@ -293,6 +303,8 @@ export class Menu {
     if (name === 'settings') this.setCamera(String(this.s.camera));
     if (name === 'aircraft') this.showAircraft();
     if (name === 'training') this.buildLessons();
+    if (name === 'event') this.showEvent();
+    if (name === 'updates') this.readUpdates();
     this.accounts?.open(name);
     this.social?.open(name);
     this.previewSkin();
@@ -634,7 +646,8 @@ export class Menu {
       b.classList.toggle('on', a.id === this.view);
       b.classList.toggle('locked', !own);
       b.classList.toggle('flying', a.id === this.s.aircraft);
-      b.querySelector('.tag')!.textContent = a.id === this.s.aircraft ? 'Flying' : own ? '' : `${a.price} coins`;
+      b.classList.toggle('event', !!a.event);
+      b.querySelector('.tag')!.textContent = a.id === this.s.aircraft ? 'Flying' : a.event ? (own ? a.event : 'Event reward') : own ? '' : `${a.price} coins`;
     }
   }
 
@@ -659,6 +672,7 @@ export class Menu {
     const info = $('aircraft-info');
     info.replaceChildren();
     info.appendChild(document.createElement('h3')).textContent = `${a.name} · ${a.role}`;
+    if (a.event) { const badge = info.appendChild(document.createElement('div')); badge.className = 'event-badge'; badge.textContent = `★ ${a.event.toUpperCase()} · EVENT EXCLUSIVE`; }
     const trait = info.appendChild(document.createElement('div'));
     trait.className = 'trait';
     trait.textContent = `${cls.name} · ${cls.trait}`;
@@ -708,8 +722,11 @@ export class Menu {
       const rank = p ? rankIndex(p.stats.xp) : 0, go = $<HTMLButtonElement>('unlock-go');
       go.textContent = `Unlock · ${a.price} coins`;
       go.disabled = !p || rank < a.rank || p.coins < a.price;
+      // An event reward is never sold: it is earned in its event, or not at all once that has ended.
+      go.hidden = !!a.event;
       $('testfly-go').hidden = !!this.game.session;
-      $('unlock-info').textContent = !p ? 'Go online once to open your pilot profile.'
+      $('unlock-info').textContent = a.event ? (xmasOpen() ? `Not for sale. Win ${XMAS.name} once (Christmas Event on the main menu) and it is yours for good.` : `This was the reward for ${XMAS.name} (${a.event}). The event has ended; it can still be test-flown.`)
+        : !p ? 'Go online once to open your pilot profile.'
         : rank < a.rank ? `Requires the rank of ${RANKS[a.rank].name} (you are ${RANKS[rank].name}).`
           : p.coins < a.price ? `You need ${a.price - p.coins} more coins.`
             : practising ? 'You are test-flying it on the range; unlock it to fly it online.' : `Yours for good once unlocked. Needs ${RANKS[a.rank].name} or higher.`;
@@ -720,12 +737,90 @@ export class Menu {
 
   private async unlock(): Promise<void> {
     const a = AIRCRAFT[this.view], p = profile();
-    if (!p || this.owns(a)) return;
+    if (!p || this.owns(a) || a.event) return;
     if (!(await this.ask(`Unlock the ${a.name}?
 ${classInfo(a.cls).name} · ${a.role}
 Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours for good.`, `Unlock for ${a.price}`))) return;
     const r = await this.online('Unlocking…', { t: 'unlock', a: a.id }, 'profile');
     if (r?.t === 'profile' && this.owns(a)) { this.game.sfx.lockOn(); this.pickAircraft(a.id); }
+  }
+
+  // ---- Christmas event ---------------------------------------------------------------------
+
+  /** The way into the event: shown only while it is open (the server's clock has the last word on entry). */
+  private buildEvent(): void {
+    const open = xmasOpen(), ends = new Date(XMAS.end - 86_400_000);
+    const until = `until ${ends.getUTCDate()} ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][ends.getUTCMonth()]} ${ends.getUTCFullYear()}`;
+    document.body.classList.toggle('xmas', open);
+    $('nav-event').hidden = $('event-banner').hidden = !open;
+    $('event-banner-ends').textContent = `Limited time: ${until}`;
+    $('event-ends').textContent = `Limited time · ${until}`;
+    $('event-rule').textContent = `A private escort is for you alone or for friends: share its room code and they can join with Server Browser › Join with Code. The reward goes to every pilot who is there at the finish and has flown the escort for at least ${XMAS.minActive} seconds. It is given once and kept for good.`;
+    $('event-banner').addEventListener('click', () => this.openPanel('event'));
+    $('event-go').addEventListener('click', () => void this.enter('Finding an escort…', { t: 'event' }));
+    $('event-alone').addEventListener('click', () => void this.enter('Readying your escort…', { t: 'event', alone: true }));
+    $('event-fly').addEventListener('click', () => this.practice(AIRCRAFT.find((a) => a.key === XMAS.reward)?.id ?? 0));
+  }
+
+  private showEvent(): void {
+    const reward = AIRCRAFT.find((a) => a.key === XMAS.reward);
+    $('event-own').textContent = reward && this.owns(reward) ? '✓ You own it. It is in your Hangar under Event aircraft.' : 'Bring Santa home once and it is yours for good, in every game mode.';
+  }
+
+  // ---- update log ---------------------------------------------------------------------------
+
+  /** One update as a card: title, version, date, then what is new, improved and fixed. */
+  private updateCard(u: (typeof UPDATES)[number], isNew: boolean): HTMLElement {
+    const card = document.createElement('article');
+    card.className = `update${u.festive ? ' festive' : ''}`;
+    const head = card.appendChild(document.createElement('header'));
+    head.appendChild(document.createElement('h3')).textContent = u.title;
+    const ver = head.appendChild(document.createElement('span'));
+    ver.className = 'ver'; ver.textContent = `v${u.version}`;
+    if (isNew) { const n = head.appendChild(document.createElement('span')); n.className = 'new'; n.textContent = 'NEW'; }
+    const when = head.appendChild(document.createElement('time'));
+    when.dateTime = u.date; when.textContent = updateDate(u.date);
+    if (u.summary) card.appendChild(document.createElement('p')).textContent = u.summary;
+    for (const [label, items] of [['New features', u.features], ['Improvements', u.improvements], ['Bug fixes', u.fixes]] as [string, string[] | undefined][]) {
+      if (!items?.length) continue;
+      card.appendChild(document.createElement('h4')).textContent = label;
+      const ul = card.appendChild(document.createElement('ul'));
+      for (const item of items) ul.appendChild(document.createElement('li')).textContent = item;
+    }
+    return card;
+  }
+
+  private buildUpdates(): void {
+    const unread = updateUnread();
+    $('updates-list').replaceChildren(...UPDATES.map((u, i) => this.updateCard(u, i === 0 && unread)));
+    $('updates-note').textContent = `${UPDATES.length} updates · newest first`;
+    $('nav-updates').textContent = unread ? 'NEW' : '';
+    $('wn-ok').addEventListener('click', () => this.closeWhatsNew());
+    $('wn-more').addEventListener('click', () => { this.closeWhatsNew(); this.openPanel('updates'); });
+  }
+
+  /** The Update Log has been opened (or the card dismissed): the newest update no longer counts as unread. */
+  private readUpdates(): void {
+    if (!updateUnread()) return;
+    markUpdatesRead();
+    $('nav-updates').textContent = '';
+  }
+
+  private closeWhatsNew(): void {
+    $('whatsnew').hidden = true;
+    this.readUpdates();
+  }
+
+  /** Shows the newest update once to a pilot who has not seen it, after any account invitation has been answered. */
+  private whatsNew(joining: boolean): void {
+    if (joining || !updateUnread() || !$('welcome').hidden || !$('whatsnew').hidden || this.game.session) return;
+    const u = latestUpdate();
+    $('wn-kicker').textContent = `NEW UPDATE · v${u.version} · ${updateDate(u.date)}`;
+    $('wn-title').textContent = u.title;
+    $('wn-sub').textContent = u.summary ?? '';
+    $('wn-list').replaceChildren(...(u.features ?? []).slice(0, 5).map((f) => { const li = document.createElement('li'); li.textContent = f; return li; }));
+    $('whatsnew').hidden = false;
+    $('wn-ok').focus();
   }
 
   // ---- coins and upgrades -----------------------------------------------------------------
@@ -829,6 +924,13 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
    */
   private previewSkin(): void {
     const painting = !$('panel-aircraft').hidden && !$('hangar-paint').hidden;
+    // The event panel shows what there is to win: the sleigh, circling beside it.
+    if (!this.game.session && !$('panel-event').hidden) {
+      this.game.clearStage();
+      this.game.setPreview(true);
+      this.game.setShowcase(AIRCRAFT.find((a) => a.key === XMAS.reward)?.id ?? 0, 0);
+      return;
+    }
     if (this.game.session) {
       if (painting && !this.root.hidden) this.game.setStage(this.view, this.skinPick); else this.game.clearStage();
       return;

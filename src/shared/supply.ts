@@ -40,5 +40,6 @@ export function supplyField(x: number, z: number): Airfield | null {
  */
 export function fieldOpen(mode: string, team: number, a: Airfield): boolean {
   if (mode === 'gw') return (a.side ?? -1) < 0 || a.side === team;
+  if (mode === 'xmas') return team === 0;
   return mode !== 'tdm' || a.team < 0 || a.team === team;
 }

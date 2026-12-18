@@ -1,6 +1,6 @@
 import type { WebGLRenderer } from 'three';
 import { AIRCRAFT } from '../shared/aircraft.ts';
-import { validMap } from '../shared/map.ts';
+import { battleMap } from '../shared/map.ts';
 
 export type Quality = 'auto' | 'low' | 'medium' | 'high';
 export type QualityLevel = Exclude<Quality, 'auto'>;
@@ -95,6 +95,9 @@ export interface Settings {
   sfxVol: number;
   engineOn: boolean;
   engineVol: number;
+  /** Festive sounds (sleigh bells and the like, in seasonal events): on or off, and their own level. */
+  festive: boolean;
+  festiveVol: number;
   /** Rounds fired while the crosshair is inside the green lead box are guided onto the target. */
   aimAssist: boolean;
   /** HUD minimap, and its zoom level (index into MAP_ZOOMS). */
@@ -136,7 +139,7 @@ const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
   v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), arrowKeys: defaultArrowKeys(), autoLevel: true, sensitivity: 1, invertY: false,
   fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0,
-  gunLock: true, objLabels: 'all', objRange: 2, objNames: true, objDist: true, objHealth: true, objBars: true, objArrows: true, objWrecks: true,
+  festive: true, festiveVol: 0.8, gunLock: true, objLabels: 'all', objRange: 2, objNames: true, objDist: true, objHealth: true, objBars: true, objArrows: true, objWrecks: true,
 };
 
 export function loadSettings(): Settings {
@@ -152,9 +155,10 @@ export function loadSettings(): Settings {
   delete (s as Settings & { objMarkers?: string }).objMarkers;
   if (!OBJ_LABELS.includes(s.objLabels)) s.objLabels = 'all';
   if (!OBJ_RANGES.includes(s.objRange)) s.objRange = 2;
-  for (const k of [...OBJ_TOGGLES, 'gunLock'] as const) if (typeof s[k] !== 'boolean') s[k] = true;
+  for (const k of [...OBJ_TOGGLES, 'gunLock', 'festive'] as const) if (typeof s[k] !== 'boolean') s[k] = true;
+  if (!(s.festiveVol >= 0 && s.festiveVol <= 1)) s.festiveVol = 0.8;
   if (!AIRCRAFT[s.aircraft]) s.aircraft = 0;
-  s.practiceMap = validMap(s.practiceMap);
+  s.practiceMap = battleMap(s.practiceMap);
   if (!(s.camera >= 0 && s.camera < CAMERAS.length)) s.camera = 0;
   if (!s.name) s.name = `Pilot ${Math.floor(100 + Math.random() * 900)}`;
   return s;

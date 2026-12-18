@@ -16,6 +16,7 @@ import { clamp, mulberry32 } from '../../shared/math.ts';
 import { SUPPLY_HALF_WIDTH, SUPPLY_OVERRUN } from '../../shared/supply.ts';
 import type { QualityPreset } from '../settings.ts';
 import { TEAM_NONE, prep } from './models.ts';
+import { Festive } from './festive.ts';
 
 const tmpColor = new Color();
 
@@ -225,6 +226,8 @@ export class World {
   private sun: Mesh;
   private walls: { mesh: Mesh; mat: MeshBasicMaterial; axis: 'x' | 'z'; at: number }[] = [];
   private radius: number;
+  /** Christmas decorations, on the event map only. */
+  private festive: Festive | null = null;
 
   constructor(q: QualityPreset) {
     // `ground` is for what never moves and carries its daylight in its colours; `land` is lit, for the scattered scenery.
@@ -249,10 +252,10 @@ export class World {
       this.group.add(ocean);
     } else {
       // Homes gather round the towns and bases; trees and rocks are spread over four quarters of the map.
-      const towns = SITES.filter((s) => s.kind === 'town' || s.kind === 'airbase' || s.kind === 'camp' || s.kind === 'supply');
+      const towns = SITES.filter((s) => s.kind === 'town' || s.kind === 'village' || s.kind === 'airbase' || s.kind === 'camp' || s.kind === 'supply');
       towns.forEach((t, i) => {
-        const pick = (rnd: () => number): [number, number] => { const ang = rnd() * Math.PI * 2, r = t.r + 40 + Math.sqrt(rnd()) * (t.kind === 'town' ? 620 : 380); return [t.x + Math.cos(ang) * r, t.z + Math.sin(ang) * r]; };
-        add(scatter(pick, Math.round((q.houses * (t.kind === 'town' ? 2.2 : 0.6)) / towns.length), 900 + i * 77, sc.house, land, houseOk, (rnd) => [10 + rnd() * 9, 11 + rnd() * 6], sc.houseTint, on));
+        const pick = (rnd: () => number): [number, number] => { const ang = rnd() * Math.PI * 2, r = t.r + 40 + Math.sqrt(rnd()) * (t.kind === 'town' || t.kind === 'village' ? 620 : 380); return [t.x + Math.cos(ang) * r, t.z + Math.sin(ang) * r]; };
+        add(scatter(pick, Math.round((q.houses * (t.kind === 'town' || t.kind === 'village' ? 2.2 : 0.6)) / towns.length), 900 + i * 77, sc.house, land, houseOk, (rnd) => [10 + rnd() * 9, 11 + rnd() * 6], sc.houseTint, on));
       });
       for (let k = 0; k < 4; k++) {
         const qx = k % 2 ? 0 : -MAP_HALF, qz = k < 2 ? -MAP_HALF : 0;
@@ -261,6 +264,7 @@ export class World {
         add(scatter(pick, Math.round((q.trees * sc.trees) / 4), 3000 + k * 131, sc.tree, land, (x, z, h) => treeOk(x, z, h) && noise2(x * 0.0017 + 40, z * 0.0017) > -0.15, sc.treeSize, sc.treeTint, on));
       }
     }
+    if (MAP.key === 'northpole') { this.festive = new Festive(q); this.group.add(this.festive.group); }
     // Every airfield together: three draw calls for the lot.
     const slabs: BufferGeometry[] = [], marks: BufferGeometry[] = [], solid: BufferGeometry[] = [];
     for (const a of AIRFIELDS) airfieldGeometry(a, slabs, marks, solid);
@@ -329,6 +333,7 @@ export class World {
     for (let i = 0; i < this.supply.length; i++) this.supply[i].visible = (open & (1 << i)) !== 0;
     this.supplyMat.opacity = 0.42 + 0.4 * pulse;
     this.sky.position.copy(camera);
+    this.festive?.update(camera);
     this.sun.position.copy(camera).addScaledVector(SUN_DIR, this.radius * 0.9);
     this.sun.lookAt(camera);
     for (const w of this.walls) {
@@ -339,6 +344,7 @@ export class World {
   }
 
   dispose(): void {
+    this.festive?.dispose();
     this.group.traverse((o) => {
       const mesh = o as Mesh;
       if (!mesh.isMesh) return;

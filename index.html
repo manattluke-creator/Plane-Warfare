@@ -12,7 +12,26 @@
     <div id="hud" hidden></div>
     <div id="tutor" hidden><div id="tutor-title"></div><div id="tutor-text"></div><div id="tutor-foot"><span id="tutor-dots"></span><span id="tutor-keys"></span></div></div>
 
+    <div id="xmas-result" role="dialog" aria-labelledby="xr-title" hidden>
+      <div class="xr-sky" aria-hidden="true"><span class="xr-team">🦌🦌🛷</span><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="xr-box">
+        <h2 id="xr-title"></h2>
+        <p id="xr-sub"></p>
+        <div id="xr-reward" class="xr-reward" hidden>
+          <div class="xr-ribbon">REWARD UNLOCKED</div>
+          <canvas id="xr-stage" class="xr-stage" hidden></canvas>
+          <div class="xr-name" id="xr-name"></div>
+          <div class="xr-tag" id="xr-tag"></div>
+        </div>
+        <p id="xr-note" class="muted"></p>
+        <button id="xr-ok" class="primary small">Continue</button>
+      </div>
+    </div>
+
     <div id="menu">
+      <div class="festive-lights" aria-hidden="true"></div>
+      <div class="festive-snow" aria-hidden="true"></div>
+      <button id="event-banner" class="event-banner" hidden><b>CHRISTMAS EVENT</b><span>Escort Santa home and win the exclusive <u>Santa Sleigh</u></span><small id="event-banner-ends"></small></button>
       <div class="menu-col">
         <h1 class="logo"><span>PLANE</span><span>WARFARE</span></h1>
         <p class="tagline">Multiplayer dogfights, right in your browser</p>
@@ -29,6 +48,7 @@
           <div class="seg" id="quick-mode">
             <button data-v="any">Any mode</button><button data-v="tdm">Team Deathmatch</button><button data-v="ffa">Free-for-All</button><button data-v="gw">Ground War</button>
           </div>
+          <button data-panel="event" id="nav-event" class="event-btn" hidden>Christmas Event <span class="muted">Operation: Save Santa</span></button>
           <button data-panel="browser">Server Browser</button>
           <button data-panel="create">Create Private Server</button>
           <button data-panel="aircraft">Hangar &amp; Upgrades <span id="nav-aircraft" class="muted"></span></button>
@@ -42,9 +62,10 @@
             <button data-panel="social" title="Squadron, friends and parties">Friends <span id="nav-social" class="badge"></span></button>
             <button data-panel="account" title="Account">Account <span id="nav-account-who"></span></button>
           </div>
-          <div class="nav pair">
+          <div class="nav pair trio">
             <button data-panel="settings">Settings</button>
             <button data-panel="controls">Controls</button>
+            <button data-panel="updates" title="Update Log">Updates <span id="nav-updates" class="badge"></span></button>
           </div>
         </nav>
         <nav id="nav-pause" class="nav" hidden>
@@ -60,6 +81,27 @@
       </div>
 
       <div class="menu-panels">
+        <section class="panel event-panel" id="panel-event" hidden>
+          <header><h2>Operation: Save Santa</h2><span id="event-ends" class="muted"></span></header>
+          <p class="event-lead">Raiders are after the sleigh. Escort Santa from the North Pole to Yulestad and shoot them down before they turn on him.</p>
+          <ul class="event-list">
+            <li><b>Co-op, 1 to 6 pilots.</b> AI wingmen fly in every seat a person does not, so you can go alone.</li>
+            <li><b>Nine raids, about nine minutes.</b> They grow as the journey goes on, and with the size of your party.</li>
+            <li><b>Win if the sleigh arrives; lose if it is shot down.</b> You respawn beside it after a few seconds.</li>
+          </ul>
+          <div class="event-reward">
+            <div class="xr-ribbon">EXCLUSIVE REWARD</div>
+            <div class="xr-name">SANTA SLEIGH</div>
+            <div class="xr-tag">Christmas 2026 exclusive · Event aircraft</div>
+            <p id="event-own" class="muted"></p>
+          </div>
+          <div class="row"><button id="event-go" class="primary">Join an Escort</button><button id="event-alone">Private Escort</button><button id="event-fly" class="small">Test-fly the Sleigh</button></div>
+          <p class="muted" id="event-rule"></p>
+        </section>
+        <section class="panel" id="panel-updates" hidden>
+          <header><h2>Update Log</h2><span class="muted" id="updates-note"></span></header>
+          <div id="updates-list" class="updates"></div>
+        </section>
         <section class="panel" id="panel-browser" hidden>
           <header><h2>Server Browser</h2><button id="rooms-refresh" class="small">Refresh</button></header>
           <table class="rooms"><thead><tr><th>Room</th><th>Mode</th><th>Map</th><th>Players</th><th>Status</th><th></th></tr></thead><tbody id="rooms"></tbody></table>
@@ -217,6 +259,8 @@
           <label class="field">Sound effects <input id="set-sfx" type="range" min="0" max="1" step="0.05" /><span id="set-sfx-v" class="muted"></span></label>
           <label class="check"><input id="set-engine" type="checkbox" /> Engine sound</label>
           <label class="field">Engine volume <input id="set-engvol" type="range" min="0" max="1" step="0.05" /><span id="set-engvol-v" class="muted"></span></label>
+          <label class="check"><input id="set-festive" type="checkbox" /> Festive sounds (sleigh bells in seasonal events)</label>
+          <label class="field">Festive volume <input id="set-festvol" type="range" min="0" max="1" step="0.05" /><span id="set-festvol-v" class="muted"></span></label>
           <label class="check"><input id="set-invert" type="checkbox" /> Invert pitch</label>
           <label class="check"><input id="set-autolevel" type="checkbox" /> Level the wings automatically when no turn key is held</label>
           <label class="check"><input id="set-minimap" type="checkbox" /> Show the minimap (M changes its zoom)</label>
@@ -256,6 +300,16 @@
         <div class="spinner" id="modal-spin"></div>
         <p id="modal-text"></p>
         <div class="modal-actions"><button id="modal-ok">OK</button><button id="modal-cancel" hidden>Cancel</button></div>
+      </div>
+    </div>
+
+ <div id="whatsnew" role="dialog" aria-modal="true" aria-labelledby="wn-title" hidden>
+      <div class="modal-box wn-box">
+        <div class="wn-kicker" id="wn-kicker"></div>
+        <h2 id="wn-title"></h2>
+        <p id="wn-sub" class="muted"></p>
+        <ul id="wn-list" class="wn-list"></ul>
+        <div class="welcome-actions"><button id="wn-ok" class="primary">Got it</button><button id="wn-more">See the full Update Log</button></div>
       </div>
     </div>
 

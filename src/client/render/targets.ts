@@ -165,7 +165,7 @@ function floorGeometry(): BufferGeometry | null {
   for (const s of SITES) {
     if (s.kind === 'fleet') continue;
     if (s.hx) parts.push(prep(new PlaneGeometry(s.hx * 2 + 12, s.hz * 2 + 32), color, [s.x, s.y + 0.1, s.z], [-H, 0, 0]));
-    else parts.push(prep(new CircleGeometry(s.r - 2, 28), color, [s.x, s.y + 0.1, s.z], [-H, 0, 0]));
+    else parts.push(prep(new CircleGeometry(s.r - 2, 28), s.kind === 'village' ? 0xd3dde6 : color, [s.x, s.y + 0.1, s.z], [-H, 0, 0]));  // a village green under trodden snow
   }
   return parts.length ? bakeDaylight(mergeGeometries(parts)!) : null;
 }
@@ -187,7 +187,7 @@ function marksGeometry(spans: [number, number][]): BufferGeometry | null {
       const w = s.hx + 9, d = s.hz + 19;
       for (const sz of [-1, 1]) add(prep(new PlaneGeometry(w * 2 + 6, 6), 0xffffff, [s.x, y, s.z + sz * d], [-H, 0, 0]));
       for (const sx of [-1, 1]) add(prep(new PlaneGeometry(6, d * 2 - 6), 0xffffff, [s.x + sx * w, y, s.z], [-H, 0, 0]));
-    } else add(prep(new RingGeometry(s.r - 10, s.r - 2.5, 40), 0xffffff, [s.x, y, s.z], [-H, 0, 0]));
+    } else if (s.kind !== 'village') add(prep(new RingGeometry(s.r - 10, s.r - 2.5, 40), 0xffffff, [s.x, y, s.z], [-H, 0, 0]));  // a village is nobody's objective: no band
     if (MAJOR.has(s.kind)) add(prep(new BoxGeometry(17, 9.5, 0.9), 0xffffff, [s.x, s.y + 41, s.z + 9], [0, H, 0]));
     spans[s.id][1] = n;
     if (MAJOR.has(s.kind)) add(prep(new BoxGeometry(1.3, 47, 1.3), 0xd9dde0, [s.x, s.y + 23.5, s.z]));

@@ -35,6 +35,7 @@ export const LIVERY: Record<string, [number, number]> = {
   marauder: [0xa08a5c, 0x7c6a45],
   cyclone: [0x8d9aa0, 0x687479],
   vanguard: [0x6f7f6a, 0x54614f],
+  sleigh: [0xc8202a, 0x9a1720],
 };
 
 /** Geometry for one aircraft, team colour and paint scheme (built on first use, then shared by every instance). */
@@ -486,6 +487,71 @@ function airframe(def: AircraftDef, accent: number): Airframe {
       box(0.18, 0.3, 1.1, accent, [0, 4.5, 6.85]);
       surf(slab([0, 1.1, 7.0], [0, 1.1, 7.65], [0, 4.1, 7.4], [0, 4.1, 7.9], 0.12, 0.08, second, true), [0, 1.1, 7.0], [0, 4.1, 7.4], [0, 0, 1], 0.4);
       break;
+
+    case 'sleigh': {
+      // Santa's sleigh: a red tub with gold rails on gold runners, presents stacked behind the driver, and four reindeer in harness ahead.
+      const GOLD = 0xe2b23c, FUR = 0x8a5a35, HORN = 0xd9c7a0, SNOW = 0xf4f4f4, SUIT = 0xb81c24, WOOD = 0x5a3d22;
+      const tilt = (w: number, h: number, d: number, color: number, pos: V3, rx: number): void => add(prep(new BoxGeometry(w, h, d), color, pos, [rx, 0, 0]));
+      const ball = (r: number, color: number, pos: V3, scale: V3 = ONE): void => add(prep(new SphereGeometry(r, 6, 5), color, pos, ZERO, scale));
+      box(2.2, 1.0, 4.6, main, [0, 0, 2.2]);
+      tilt(2.2, 1.5, 0.28, main, [0, 0.6, -0.42], -0.38);
+      tilt(2.2, 0.5, 0.26, second, [0, 1.42, -0.6], 0.6);
+      box(2.3, 0.14, 0.24, GOLD, [0, 1.62, -0.48]);
+      box(2.2, 1.3, 0.25, main, [0, 0.85, 4.5]);
+      box(2.3, 0.14, 0.3, GOLD, [0, 1.55, 4.5]);
+      box(2.0, 0.9, 0.2, second, [0, 0.85, 1.85]);
+      box(2.42, 0.24, 0.8, accent, [0, 0.05, 3.5]);
+      for (const z of [2.2, 4.2]) box(3.3, 0.1, 0.35, DARK, [0, -0.82, z]);
+      sides((_m, side) => {
+        box(0.15, 0.55, 4.6, second, [side * 1.1, 0.75, 2.2]);
+        box(0.2, 0.1, 4.7, GOLD, [side * 1.1, 1.07, 2.2]);
+        box(0.16, 0.14, 6.4, GOLD, [side * 0.95, -1.15, 1.8]);
+        tilt(0.16, 0.14, 1.25, GOLD, [side * 0.95, -0.78, -1.86], 0.69);
+        box(0.16, 0.16, 0.3, accent, [side * 0.95, -0.36, -2.36]);
+        for (const z of [0.4, 3.8]) box(0.1, 0.7, 0.1, GOLD, [side * 0.95, -0.8, z]);
+        box(0.05, 0.05, 6.4, WOOD, [side * 0.6, 0.24, -3.5]);
+      });
+      // The driver, in the red suit.
+      box(0.7, 0.8, 0.5, SUIT, [0, 0.95, 1.2]);
+      box(0.74, 0.12, 0.54, SNOW, [0, 0.6, 1.2]);
+      ball(0.26, 0xe8b89a, [0, 1.56, 1.15]);
+      box(0.3, 0.24, 0.12, SNOW, [0, 1.42, 0.93]);
+      box(0.56, 0.1, 0.56, SNOW, [0, 1.74, 1.17]);
+      add(prep(new ConeGeometry(0.26, 0.5, 6), SUIT, [0, 2.02, 1.2]));
+      ball(0.09, SNOW, [0, 2.29, 1.2]);
+      // Presents and the sack.
+      const gift = (w: number, h: number, color: number, ribbon: number, pos: V3): void => {
+        box(w, h, w, color, pos);
+        box(w + 0.04, h + 0.04, 0.14, ribbon, pos);
+        box(0.14, h + 0.04, w + 0.04, ribbon, pos);
+      };
+      gift(0.8, 0.7, 0x2e9e4f, GOLD, [-0.5, 0.95, 2.7]);
+      gift(0.7, 0.55, 0x2f6fd8, SNOW, [0.5, 0.88, 2.6]);
+      gift(0.9, 0.6, SNOW, SUIT, [0.38, 0.9, 3.6]);
+      gift(0.6, 0.9, 0xd8a020, 0x2e9e4f, [-0.55, 1.05, 3.6]);
+      gift(0.55, 0.45, 0x8a3fb0, GOLD, [0, 1.55, 3.1]);
+      ball(0.6, 0x7a5230, [0.1, 1.05, 4.0], [1, 1.2, 1]);
+      // The team: two pairs on a centre pole, legs flung out in a gallop.
+      box(0.08, 0.08, 6.6, WOOD, [0, -0.2, -3.6]);
+      for (const z of [-3.6, -6.0]) for (const side of [-1, 1]) {
+        const x = side * 0.6;
+        box(0.42, 0.48, 1.3, FUR, [x, -0.05, z]);
+        box(0.46, 0.52, 0.12, SUIT, [x, -0.05, z - 0.3]);
+        ball(0.07, GOLD, [x, -0.36, z - 0.3]);
+        tilt(0.22, 0.62, 0.25, FUR, [x, 0.42, z - 0.62], -0.5);
+        box(0.24, 0.26, 0.5, FUR, [x, 0.72, z - 0.95]);
+        box(0.14, 0.12, 0.1, DARK, [x, 0.68, z - 1.22]);
+        box(0.12, 0.14, 0.14, SNOW, [x, 0.1, z + 0.7]);
+        for (const e of [-1, 1]) {
+          box(0.05, 0.42, 0.05, HORN, [x + e * 0.12, 1.05, z - 0.8]);
+          box(0.05, 0.05, 0.26, HORN, [x + e * 0.12, 1.16, z - 0.92]);
+          box(0.05, 0.05, 0.2, HORN, [x + e * 0.12, 1.0, z - 0.68]);
+          tilt(0.09, 0.62, 0.09, FUR, [x + e * 0.14, -0.52, z - 0.62], 0.6);
+          tilt(0.09, 0.62, 0.09, FUR, [x + e * 0.14, -0.52, z + 0.62], -0.6);
+        }
+      }
+      break;
+    }
 
     default: // skylance
       add(hull([[-6.6, 0.55], [-5.5, 0.75], [-2, 0.95], [1.5, 1.0], [4, 0.85], [6, 0.55], [7.6, 0.2], [8.2, 0]], main, 8, 1, 0.95));

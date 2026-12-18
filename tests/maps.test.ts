@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
-  AIRFIELDS, GROUND_TARGETS, ISLANDS, MAP, MAP_COUNT, MAP_HALF, MAP_INFO, SITES, SITE_VALUE, keepEveryMap, mapsLoaded, spawnPoints, terrainHeight, useMap, validMap,
+  AIRFIELDS, BATTLE_MAPS, GROUND_TARGETS, ISLANDS, MAP, MAP_COUNT, MAP_HALF, MAP_INFO, battleMap, SITES, SITE_VALUE, keepEveryMap, mapsLoaded, spawnPoints, terrainHeight, useMap, validMap,
 } from '../src/shared/map.ts';
 import { NO_TARGET, encodeInput, type GameEvent, type GameMode, type MatchInfo } from '../src/shared/protocol.ts';
 import { DT, GameRoom, RESULTS_MS, type Player } from '../src/shared/room.ts';
 import { fieldOpen } from '../src/shared/supply.ts';
 import { terrainColour } from '../src/client/ui/minimap.ts';
+
+/** The maps every mode is fought on (the Christmas event's map is tested with the event). */
+const BATTLES = MAP_INFO.slice(0, BATTLE_MAPS);
 
 test('the original map is exactly as it was: every island, runway, site, target, spawn point and metre of ground', () => {
   useMap(0);
@@ -27,10 +30,11 @@ test('the original map is exactly as it was: every island, runway, site, target,
 });
 
 test('four maps, each with bases, airfields and a full set of destructible sites for both sides', () => {
-  assert.equal(MAP_COUNT, 4);
-  assert.deepEqual(MAP_INFO.map((m) => m.name), ['Archipelago', 'Desert Frontier', 'Frozen Highlands', 'Pacific Archipelago']);
+  assert.equal(BATTLE_MAPS, 4);
+  assert.deepEqual(BATTLES.map((m) => m.name), ['Archipelago', 'Desert Frontier', 'Frozen Highlands', 'Pacific Archipelago']);
+  assert.deepEqual([battleMap(3), battleMap(4), battleMap(9)], [3, 0, 0], 'an event map is never a battle map');
   assert.deepEqual([validMap(2), validMap(9), validMap('1'), validMap(-1), validMap(undefined)], [2, 0, 0, 0, 0]);
-  for (const info of MAP_INFO) {
+  for (const info of BATTLES) {
     const m = useMap(info.id);
     assert.equal(MAP, m);
     assert.ok(m.sites.length >= 18 && m.targets.length >= 220, `${info.name}: ${m.sites.length} sites, ${m.targets.length} targets`);
@@ -191,7 +195,7 @@ test('public rooms move to another map after every match: by vote, else in turn,
 });
 
 test('AI pilots fly every map in every mode without hitting the ground or leaving the area', { timeout: 240_000 }, () => {
-  for (const info of MAP_INFO) for (const mode of ['tdm', 'ffa', 'gw'] as GameMode[]) {
+  for (const info of BATTLES) for (const mode of ['tdm', 'ffa', 'gw'] as GameMode[]) {
     const w = room(mode, info.id, { bots: true, code: `AI${info.id}${mode}` });
     const me = w.join('Watcher');
     let seq = 0;
