@@ -7,7 +7,7 @@
  * the client reports each lock and the room checks its distance against what was bought.
  */
 import { Quaternion, Vector3 } from 'three';
-import { GUN_LOCK_RANGES, GUN_LOCK_TRACK } from '../shared/aircraft.ts';
+import { GUN_LOCK_CONE, GUN_LOCK_RANGES, GUN_LOCK_TIME, GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE } from '../shared/aircraft.ts';
 import { steerToward, type FlightInput, type FlightState } from '../shared/flight.ts';
 import { clamp } from '../shared/math.ts';
 import type { KeyCommand } from './flyByWire.ts';
@@ -17,9 +17,9 @@ export const GUN_LOCK = {
    * To acquire: the enemy within this angle of the nose (rad, 10 degrees) and in range, for this long (s) without a break.
    * `range` is the stock range in metres; an aircraft's own comes from its Gun Lock Range upgrade (`gunLockRange`).
    */
-  cone: 0.1745, range: GUN_LOCK_RANGES[0], time: 5,
+  cone: GUN_LOCK_CONE, range: GUN_LOCK_RANGES[0], time: GUN_LOCK_TIME,
   /** Once locked the target may wander this far before the lock is lost. */
-  trackCone: 0.35, trackRange: GUN_LOCK_RANGES[0] * GUN_LOCK_TRACK,
+  trackCone: GUN_LOCK_TRACK_CONE, trackRange: GUN_LOCK_RANGES[0] * GUN_LOCK_TRACK,
   /** Longest a lock steers, and the rest before another can be started (s). */
   hold: 8, cooldown: 4,
   /** Share of the aircraft's turning authority the assist may use. */
@@ -53,6 +53,11 @@ export interface GunLockInput {
   chosen: number;
   /** Terrain stands between the guns and the aim point. */
   blocked: boolean;
+  /**
+   * The green aim box for this enemy is on the screen (for the current target, or in `idle` for the one that would be
+   * taken). The five seconds only start, and only run, while it is: no box, no progress.
+   */
+  box: boolean;
   /** The pilot is steering hard by hand. */
   manual: boolean;
   /** The cancel key was pressed. */
@@ -74,14 +79,14 @@ export function stepGunLock(s: GunLockState, dt: number, i: GunLockInput): GunLo
       if ((s.t -= dt) <= 0) { s.phase = 'idle'; s.t = 0; }
       return '';
     case 'idle':
-      if (i.best >= 0 && !i.blocked) { s.phase = 'acquiring'; s.id = i.chosen >= 0 ? i.chosen : i.best; s.t = 0; }
+      if (i.best >= 0 && !i.blocked && i.box) { s.phase = 'acquiring'; s.id = i.chosen >= 0 ? i.chosen : i.best; s.t = 0; }
       return '';
     case 'acquiring':
       if (i.cancel) return rest('cancel');
       // The pilot's own choice of target wins; otherwise the one being acquired is kept while it stays in the cone,
       // however close another enemy passes to the crosshair.
       if (i.chosen >= 0 && i.chosen !== s.id) { s.id = i.chosen; s.t = 0; return ''; }
-      if (!i.held || i.blocked) { s.phase = 'idle'; s.id = -1; s.t = 0; return ''; }
+      if (!i.held || i.blocked || !i.box) { s.phase = 'idle'; s.id = -1; s.t = 0; return ''; }
       if ((s.t += dt) >= GUN_LOCK.time) { s.phase = 'locked'; s.t = GUN_LOCK.hold; return 'locked'; }
       return '';
     case 'locked':
@@ -101,7 +106,7 @@ export function stepGunLock(s: GunLockState, dt: number, i: GunLockInput): GunLo
 export const GUN_LOCK_END: Record<Exclude<GunLockEvent, '' | 'locked'>, string> = {
   time: 'Gun lock timed out', lost: 'Gun lock lost · target escaped', terrain: 'Gun lock lost · terrain in the way', manual: 'Gun lock released · you have control',
   cancel: 'Gun lock cancelled', ground: 'Gun lock released · too low', switch: 'Gun lock released · new target',
-  range: 'Gun lock lost · out of range',
+  range: 'Gun lock released · not confirmed by the server',
 };
 
 const f = new Vector3(), l = new Vector3(), u = new Vector3(), inv = new Quaternion();

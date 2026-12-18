@@ -15,7 +15,7 @@ import { BTN_FIRE, NO_TARGET, encodeInput, decodeInput, type GameEvent } from '.
 import { DT, GameRoom, type Player } from '../src/shared/room.ts';
 import * as W from '../src/shared/weapons.ts';
 
-const IN: GunLockInput = { on: true, best: 3, held: true, chosen: -1, blocked: false, manual: false, cancel: false, ground: false };
+const IN: GunLockInput = { on: true, best: 3, held: true, chosen: -1, box: true, blocked: false, manual: false, cancel: false, ground: false };
 /** Steps a lock for `seconds`; returns the last event that was not empty. */
 function run(s: ReturnType<typeof newGunLock>, seconds: number, i: Partial<GunLockInput> = {}): string {
   let last = '';
@@ -159,7 +159,7 @@ function fight(mode: 'keys' | 'pointer', craft: number, evade: (t: number, c: Ke
     was.copy(fwd);
     fwd.set(0, 0, -1).applyQuaternion(sa.quat);
     const dist = sb.pos.distanceTo(sa.pos), ang = fwd.angleTo(rel.subVectors(sb.pos, sa.pos)), cone = dist < GUN_LOCK.range && ang < GUN_LOCK.cone;
-    const ev = stepGunLock(gl, DT, { on: true, best: cone ? b.id : -1, held: gl.phase === 'locked' ? dist < GUN_LOCK.trackRange && ang < GUN_LOCK.trackCone : cone, chosen: -1, blocked: false, manual: false, cancel: false, ground: false });
+    const ev = stepGunLock(gl, DT, { on: true, best: cone ? b.id : -1, held: gl.phase === 'locked' ? dist < GUN_LOCK.trackRange && ang < GUN_LOCK.trackCone : cone, chosen: -1, box: true, blocked: false, manual: false, cancel: false, ground: false });
     if (ev === 'locked') lockAt = t; else if (ev) { why = ev; held = t - lockAt; }
     const locked = gl.phase === 'locked';
     if (locked && n > 0) turnMax = Math.max(turnMax, was.angleTo(fwd) / DT);

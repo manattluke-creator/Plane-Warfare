@@ -71,7 +71,7 @@ function school(control: 'keyboard' | 'pointer', start = 0) {
       if (dist < GUN_LOCK.range && ang < GUN_LOCK.cone) best = d.id;
       if (d.id === gun.id) held = gun.phase === 'locked' ? dist < GUN_LOCK.trackRange && ang < GUN_LOCK.trackCone : dist < GUN_LOCK.range && ang < GUN_LOCK.cone;
     }
-    stepGunLock(gun, DT, { on: me.alive, best, held, chosen: -1, blocked: false, manual: false, cancel, ground: false });
+    stepGunLock(gun, DT, { on: me.alive, best, held, chosen: -1, box: true, blocked: false, manual: false, cancel, ground: false });
     cancel = false;
     hits.clear();
     for (const k of keys) hits.add(k);

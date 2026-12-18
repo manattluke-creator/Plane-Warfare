@@ -3,7 +3,7 @@
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
 import { Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, GUN_LOCK_TRACK, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
+import { AIRCRAFT, GUN_LOCK_CONE, GUN_LOCK_TIME, GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
   AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_COUNT, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, spawnPoints, terrainHeight, useMap, validMap,
@@ -41,6 +41,12 @@ const HISTORY = 16;
  * gives each a little room for latency, and the same for distance (two aircraft closing fast, a quarter second apart).
  */
 export const GUN_LOCK_HOLD_MS = 8750, GUN_LOCK_REST_MS = 3250, GUN_LOCK_SLACK = 120;
+/**
+ * The room keeps its own account of who has been in whose sights: an enemy must have stayed in the acquisition cone
+ * and range for the five seconds (less the room's sampling and the journey of the message) before a lock on it is
+ * allowed. The angles get a margin, because a client sees its own nose a moment ahead and the enemy a moment behind.
+ */
+export const GUN_LOCK_ACQ_MS = GUN_LOCK_TIME * 1000 - 600, GUN_LOCK_CONE_SLACK = 0.1;
 const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
 const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion();
@@ -91,6 +97,8 @@ export class Player {
   oob = 0; lockId = -1; lockTime = 0;
   /** Gun Lock Assist: the enemy this pilot's client says it is steering on (checked here), until when, and when the next may start. */
   gunLockId = -1; gunLockEnds = 0; gunLockRest = 0;
+  /** Enemies now in this pilot's gun sights (cone and bought range), with the time each came into them. */
+  gunSeen = new Map<number, number>();
   hist = new Float32Array(HISTORY * 3); histTick = new Int32Array(HISTORY).fill(-1);
   waypoint = new Vector3(); waypointUntil = 0;
   /** Stats in use this life: the aircraft's base stats plus the owner's upgrades. */
@@ -367,14 +375,49 @@ export class GameRoom {
     if (p.gunLockId >= 0) p.gunLockRest = this.time + GUN_LOCK_REST_MS;
     p.gunLockId = -1;
     if (!Number.isInteger(target) || target < 0) return;
-    if (this.time < p.gunLockRest || !this.gunLockOk(p, target)) { this.send(p.id, JSON.stringify({ t: 'gunlock', id: -1 })); return; }
+    useMap(this.map);
+    // In the sights long enough, by the room's own watch: a client cannot shorten the five seconds.
+    const since = p.gunSeen.get(target);
+    if (this.time < p.gunLockRest || since === undefined || this.time - since < GUN_LOCK_ACQ_MS || !this.gunLockOk(p, target)) { this.send(p.id, JSON.stringify({ t: 'gunlock', id: -1 })); return; }
     p.gunLockId = target; p.gunLockEnds = this.time + GUN_LOCK_HOLD_MS;
   }
 
+  /** A lock may stand: a living, unprotected enemy inside the tracking cone and range, with no ground in between. */
   private gunLockOk(p: Player, target: number): boolean {
     const t = this.players.get(target);
-    return !!t && p.alive && t.alive && this.isEnemy(p, t) && this.time >= t.protectUntil
-      && p.state.pos.distanceTo(t.state.pos) <= gunLockRange(p.def) * GUN_LOCK_TRACK + GUN_LOCK_SLACK;
+    return !!t && this.inSights(p, t, gunLockRange(p.def) * GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE) && this.gunLockClear(p, t);
+  }
+
+  private inSights(p: Player, t: Player, range: number, cone: number): boolean {
+    if (!p.alive || !t.alive || !this.isEnemy(p, t) || this.time < t.protectUntil) return false;
+    const a = p.state.pos, b = t.state.pos, q = p.state.quat, dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, dist = Math.hypot(dx, dy, dz);
+    if (dist > range + GUN_LOCK_SLACK) return false;
+    // The nose: -z turned by the aircraft's attitude.
+    const fx = -2 * (q.x * q.z + q.w * q.y), fy = 2 * (q.w * q.x - q.y * q.z), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+    return Math.acos(Math.max(-1, Math.min(1, (dx * fx + dy * fy + dz * fz) / Math.max(dist, 1)))) <= cone + GUN_LOCK_CONE_SLACK;
+  }
+
+  /** No ground clearly in the straight line between two aircraft (a sample every 200 m or so; a ridge must stand 15 m proud). */
+  private gunLockClear(p: Player, t: Player): boolean {
+    const a = p.state.pos, b = t.state.pos;
+    if (Math.min(a.y, b.y) > 1100) return true;
+    const n = Math.min(16, Math.max(6, Math.ceil(a.distanceTo(b) / 200)));
+    for (let k = 1; k <= n; k++) {
+      const f = k / (n + 1), y = a.y + (b.y - a.y) * f;
+      if (y < 1100 && y + 15 < terrainHeight(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f)) return false;
+    }
+    return true;
+  }
+
+  /** Five times a second: which enemies are in this pilot's acquisition cone and range, and since when. */
+  private gunSights(p: Player): void {
+    const seen = p.gunSeen, range = gunLockRange(p.def);
+    for (const id of seen.keys()) if (!this.players.has(id)) seen.delete(id);
+    for (const t of this.players.values()) {
+      if (t === p) continue;
+      if (!this.inSights(p, t, range, GUN_LOCK_CONE)) seen.delete(t.id);
+      else if (!seen.has(t.id)) seen.set(t.id, this.time);
+    }
   }
 
   /** Upgrade levels per aircraft key; they take effect at the player's next spawn. */
@@ -613,6 +656,8 @@ export class GameRoom {
     this.time += TICK_MS;
     // Gun locks reported by clients are looked at again five times a second.
     if (this.tickN % 6 === 0) for (const p of this.players.values()) {
+      if (p.drone) continue;
+      this.gunSights(p);
       if (p.gunLockId < 0 || (this.time <= p.gunLockEnds && this.gunLockOk(p, p.gunLockId))) continue;
       p.gunLockId = -1; p.gunLockRest = this.time + GUN_LOCK_REST_MS;
       this.send(p.id, JSON.stringify({ t: 'gunlock', id: -1 }));

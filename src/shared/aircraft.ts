@@ -300,6 +300,8 @@ export const UPGRADE_MAX = 5;
  * It changes only where the steering aid may start: rounds fly exactly as far, as hard and as straight as before.
  */
 export const GUN_LOCK_RANGES = [1000, 1500, 2000, 2300, 2600, 2900, 3200, 3500, 3750, 4000];
+/** To acquire: the enemy within this angle of the nose (rad, 10 degrees) for this long (s); once locked it may wander to the wider angle. */
+export const GUN_LOCK_CONE = 0.1745, GUN_LOCK_TRACK_CONE = 0.35, GUN_LOCK_TIME = 5;
 /** A lock that is on holds out to this many times the acquisition range. */
 export const GUN_LOCK_TRACK = 1.125;
 const GUN_LOCK_CAT = 9;

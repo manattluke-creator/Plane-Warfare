@@ -492,13 +492,14 @@ export class Hud {
    * state 0 = out of range (plain lead pip), 1 = ready, 2 = crosshair inside, 3 = blocked by terrain.
    * With a gun lock the same box is where the aircraft is steering to: 4 = steering, 5 = on the aim point (the rounds are not guided).
    */
-  aimBox(p: Vector3, half: number, state: number): void {
-    if (!this.project(p)) return;
+  /** Draws the aim point for the guns; true when the green box itself is on the screen (`prog` 0..1: gun lock progress, drawn under it). */
+  aimBox(p: Vector3, half: number, state: number, prog = 0): boolean {
+    if (!this.project(p)) return false;
     const g = this.g, x = this.sx, y = this.sy;
     if (state === 0) {
       g.strokeStyle = '#ffd84d';
       g.beginPath(); g.arc(x, y, 7, 0, 7); g.moveTo(x - 2, y); g.lineTo(x + 2, y); g.stroke();
-      return;
+      return false;
     }
     const s = Math.max(14, Math.tan(half) * this.focal()), on = state === 2 || state === 5, color = state === 3 ? '#9aa4ad' : on ? '#4dff7a' : '#2fd35f';
     if (on) { g.fillStyle = 'rgba(77,255,122,0.16)'; g.fillRect(x - s, y - s, s * 2, s * 2); }
@@ -510,7 +511,13 @@ export class Hud {
     g.strokeRect(x - s, y - s, s * 2, s * 2);
     g.beginPath(); g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke();
     g.lineWidth = 2;
-    this.label(state === 3 ? 'BLOCKED' : state === 5 ? 'GUN LOCK · FIRE' : state === 4 ? 'GUN LOCK · STEERING' : on ? 'AIM ASSIST · FIRE' : 'AIM HERE', x, y + s + 15, color, on);
+    // Gun lock progress: a bar under the box that fills over the five seconds, and only while the box is here to fill.
+    if (prog > 0 && state !== 3) {
+      g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(x - s - 1, y + s + 3, s * 2 + 2, 6);
+      g.fillStyle = '#ffd84d'; g.fillRect(x - s, y + s + 4, s * 2 * Math.min(1, prog), 4);
+    }
+    this.label(state === 3 ? 'BLOCKED' : state === 6 ? 'GUN LOCK · HOLD STEADY' : state === 5 ? 'GUN LOCK · FIRE' : state === 4 ? 'GUN LOCK · STEERING' : on ? 'AIM ASSIST · FIRE' : 'AIM HERE', x, y + s + (prog > 0 ? 22 : 15), color, on);
+    return state !== 3;
   }
 
   /** Where a bomb released now would land. */
