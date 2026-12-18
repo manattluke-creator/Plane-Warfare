@@ -141,7 +141,7 @@ export class Session {
     this.myId = welcome.id;
     this.code = welcome.mode === 'practice' ? '' : welcome.code;
     this.training = link instanceof LocalLink && link.tutorial;
-    this.myAircraft = game.settings.aircraft;
+    this.myAircraft = link instanceof LocalLink ? link.aircraft : game.settings.aircraft;
     this.def = aircraftDef(this.myAircraft);
     game.targets.reset();
     game.targets.setSides(welcome.mode === 'gw');

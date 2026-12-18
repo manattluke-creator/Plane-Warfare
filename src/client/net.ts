@@ -240,8 +240,12 @@ export class LocalLink implements Link {
   private acc = 0;
 
   /** `map` is the practice range's battle map; Flight School is always taught over the original islands. */
+  /** The aircraft this range was opened in: it may be one the pilot does not own, so it is not their saved choice. */
+  readonly aircraft: number;
+
   constructor(name: string, aircraft: number, tutorial = false, map = 0) {
     this.tutorial = tutorial;
+    this.aircraft = aircraft;
     this.room = new GameRoom({ code: 'LOCAL', name: tutorial ? 'Flight School' : 'Practice Range', mode: 'practice', isPublic: false, drones: tutorial ? 0 : 5, calm: tutorial, map: tutorial ? 0 : map }, (pid, msg) => {
       if (pid === this.playerId) this.onMessage?.(typeof msg === 'string' ? (JSON.parse(msg) as ServerMessage) : msg);
     });

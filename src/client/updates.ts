@@ -39,6 +39,7 @@ export const UPDATES: UpdateEntry[] = [
       'Ground objective labels can be customised: which sites are marked, how far away, and what each marker shows.',
     ],
     fixes: [
+      'Test-flying an aircraft from the Hangar now starts Practice in that aircraft, not the one you last flew.',
       'The five-second Gun Lock count now runs only while the original green aim-assist box is on the target, and resets when it goes.',
       'The server keeps its own gun-lock count and refuses a lock it did not see being earned.',
       'Keyboard flight keeps a dive the pilot is deliberately flying instead of levelling out of it.',
