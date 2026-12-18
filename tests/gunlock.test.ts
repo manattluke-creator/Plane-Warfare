@@ -24,7 +24,7 @@ function run(s: ReturnType<typeof newGunLock>, seconds: number, i: Partial<GunLo
 }
 
 test('gun lock: five unbroken seconds in the cone to acquire, eight seconds of steering, four of rest, then it must be acquired again', () => {
-  assert.deepEqual([GUN_LOCK.time, GUN_LOCK.hold, GUN_LOCK.cooldown, GUN_LOCK.range, GUN_LOCK.authority], [5, 8, 4, 800, 0.65]);
+  assert.deepEqual([GUN_LOCK.time, GUN_LOCK.hold, GUN_LOCK.cooldown, GUN_LOCK.range, GUN_LOCK.authority], [5, 8, 4, 1000, 0.65]);
   assert.ok(Math.abs(GUN_LOCK.cone - (10 * Math.PI) / 180) < 0.001, 'a 10 degree cone');
   const s = newGunLock();
   run(s, 4.8);
@@ -147,7 +147,7 @@ function fight(mode: 'keys' | 'pointer', craft: number, evade: (t: number, c: Ke
   let seq = 0, lockAt = -1, why = '', held = 0, fired = 0, hits = 0, haveLead = false, turnMax = 0;
   const send = (p: Player, i: FlightInput, buttons: number): void => {
     const pkt = encodeInput({ seq: ++seq, viewTime: room.time, pitch: i.pitch, yaw: i.yaw, roll: i.roll, throttle: 0.8, buttons, target: NO_TARGET });
-    // The wire carries stick positions and buttons, nothing else: there is no lock or hit for a client to claim.
+    // The wire carries stick positions and buttons, nothing else: there is no hit for a client to claim, and reporting a lock can only get it refused.
     assert.deepEqual(Object.keys(decodeInput(new DataView(pkt))!).sort(), ['buttons', 'pitch', 'roll', 'seq', 'target', 'throttle', 'viewTime', 'yaw']);
     room.receiveInput(p.id, new DataView(pkt));
   };

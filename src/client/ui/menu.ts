@@ -1,5 +1,5 @@
 /** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
-import { AIRCRAFT, CLASSES, UPGRADE_CATS, UPGRADE_INFO, UPGRADE_MAX, classInfo, cleanLevels, flaresOf, ownsAircraft, upgradeCost, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
+import { AIRCRAFT, CLASSES, UPGRADE_CATS, UPGRADE_INFO, classInfo, cleanLevels, flaresOf, gunLockRange, ownsAircraft, upgradeCost, upgradeMax, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import { MAP_INFO, validMap } from '../../shared/map.ts';
@@ -56,6 +56,7 @@ const UPGRADE_STAT: Record<UpgradeCat, (d: AircraftDef) => string> = {
   missiles: (d) => `${d.missiles} missiles · ${d.missileReload.toFixed(1)} s re-arm`,
   bombs: (d) => `${d.bombs} bombs · ${d.bombReload.toFixed(1)} s re-arm`,
   reload: (d) => `${d.gun.reload.toFixed(2)} s gun reload`,
+  gunLock: (d) => `${gunLockRange(d).toLocaleString('en-US')} m`,
 };
 
 export class Menu {
@@ -854,25 +855,26 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
       : p.persist ? `for the ${base.name}` : `for the ${base.name} · this server is not keeping long-term saves`;
     box.replaceChildren();
     UPGRADE_CATS.forEach((cat, i) => {
-      const lv = levels[i], cost = upgradeCost(lv), info = UPGRADE_INFO[cat];
+      // Gun Lock Range counts from level 1 (what every aircraft has); the rest count their purchases from 0.
+      const lv = levels[i], max = upgradeMax(i), from = cat === 'gunLock' ? 1 : 0, cost = upgradeCost(lv, i), info = UPGRADE_INFO[cat];
       const row = box.appendChild(document.createElement('div'));
       row.className = 'up';
       row.title = info.desc;
       row.appendChild(document.createElement('span')).textContent = info.name;
       const pips = row.appendChild(document.createElement('i'));
-      for (let n = 0; n < UPGRADE_MAX; n++) pips.appendChild(document.createElement('b')).className = n < lv ? 'on' : '';
+      for (let n = 0; n < max + from; n++) pips.appendChild(document.createElement('b')).className = n < lv + from ? 'on' : '';
       const stat = row.appendChild(document.createElement('em'));
       stat.textContent = UPGRADE_STAT[cat](now);
       const btn = row.appendChild(document.createElement('button'));
       btn.className = 'small';
-      if (lv >= UPGRADE_MAX) { btn.textContent = 'Maxed'; btn.disabled = true; return; }
+      if (lv >= max) { btn.textContent = 'Maxed'; btn.disabled = true; return; }
       const next = levels.slice();
       next[i]++;
       const after = UPGRADE_STAT[cat](upgradedDef(base, next));
       stat.textContent += ` → ${after}`;
       btn.textContent = `${cost} coins`;
       btn.disabled = !p || p.coins < cost;
-      btn.addEventListener('click', () => void this.buy(base, i, lv + 1, cost, `${UPGRADE_STAT[cat](now)} → ${after}`));
+      btn.addEventListener('click', () => void this.buy(base, i, lv + 1 + from, cost, `${UPGRADE_STAT[cat](now)} → ${after}`));
     });
   }
 

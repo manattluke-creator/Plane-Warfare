@@ -27,6 +27,8 @@ export const CLASSES: { id: AircraftClass; name: string; plural: string; blurb: 
 ];
 
 export interface AircraftDef {
+  /** Farthest an enemy may be acquired by Gun Lock Assist, in metres, when the owner has bought more than the stock range. */
+  gunLockRange?: number;
   id: number;
   key: string;
   name: string;
@@ -290,9 +292,20 @@ export function boostedDef(def: AircraftDef): AircraftDef {
 
 // ---- upgrades ---------------------------------------------------------------------------------
 
-export const UPGRADE_CATS = ['engine', 'speed', 'accel', 'agility', 'armor', 'guns', 'missiles', 'bombs', 'reload'] as const;
+export const UPGRADE_CATS = ['engine', 'speed', 'accel', 'agility', 'armor', 'guns', 'missiles', 'bombs', 'reload', 'gunLock'] as const;
 export type UpgradeCat = (typeof UPGRADE_CATS)[number];
 export const UPGRADE_MAX = 5;
+/**
+ * Gun Lock Range: how far away Gun Lock Assist may acquire an enemy, per level. The first is what every aircraft has.
+ * It changes only where the steering aid may start: rounds fly exactly as far, as hard and as straight as before.
+ */
+export const GUN_LOCK_RANGES = [1000, 1500, 2000, 2300, 2600, 2900, 3200, 3500, 3750, 4000];
+/** A lock that is on holds out to this many times the acquisition range. */
+export const GUN_LOCK_TRACK = 1.125;
+const GUN_LOCK_CAT = 9;
+/** Purchasable levels of category `i`: five everywhere, nine steps of Gun Lock Range (shown as levels 1 to 10). */
+export function upgradeMax(i: number): number { return i === GUN_LOCK_CAT ? GUN_LOCK_RANGES.length - 1 : UPGRADE_MAX; }
+export function gunLockRange(def: AircraftDef): number { return def.gunLockRange ?? GUN_LOCK_RANGES[0]; }
 export const UPGRADE_INFO: Record<UpgradeCat, { name: string; desc: string }> = {
   engine: { name: 'Engine power', desc: 'Keeps more speed through hard turns and climbs.' },
   speed: { name: 'Maximum speed', desc: 'Raises the top speed.' },
@@ -303,15 +316,18 @@ export const UPGRADE_INFO: Record<UpgradeCat, { name: string; desc: string }> = 
   missiles: { name: 'Missile capacity', desc: 'Carries more homing missiles and re-arms the rails a little faster.' },
   bombs: { name: 'Bomb capacity', desc: 'Carries more bombs and re-arms them a little faster.' },
   reload: { name: 'Reload speed', desc: 'Guns, missile rails and bombs re-arm faster.' },
+  gunLock: { name: 'Gun Lock Range', desc: 'Gun Lock Assist can acquire an enemy from farther away. The guns themselves do not change.' },
 };
 const COSTS = [150, 250, 400, 600, 900];
-/** Price of the next level when the category is currently at `level`; 0 when already maxed. */
-export function upgradeCost(level: number): number { return COSTS[level] ?? 0; }
+/** Gun Lock Range has nine steps: the same first five prices, then dearer; the last costs about what a late aircraft does. */
+const GUN_LOCK_COSTS = [150, 250, 400, 600, 900, 1250, 1650, 2100, 2600];
+/** Price of the next level of category `cat` when it is currently at `level`; 0 when already maxed. */
+export function upgradeCost(level: number, cat = 0): number { return (cat === GUN_LOCK_CAT ? GUN_LOCK_COSTS : COSTS)[level] ?? 0; }
 
-/** Normalises untrusted input into one 0–5 level per upgrade category. */
+/** Normalises untrusted input into one level per upgrade category, 0 up to that category's maximum. */
 export function cleanLevels(raw: unknown): number[] {
   const a = Array.isArray(raw) ? raw : [];
-  return UPGRADE_CATS.map((_, i) => Math.min(UPGRADE_MAX, Math.max(0, Math.floor(Number(a[i]) || 0))));
+  return UPGRADE_CATS.map((_, i) => Math.min(upgradeMax(i), Math.max(0, Math.floor(Number(a[i]) || 0))));
 }
 
 const EXTRA = [0, 1, 1, 2, 2, 3];
@@ -326,7 +342,7 @@ export function upgradedDef(base: AircraftDef, levels?: readonly number[] | null
   const lv = cleanLevels(levels), key = `${base.id}:${lv.join('')}`;
   let d = upgraded.get(key);
   if (d) return d;
-  const [engine, speed, accel, agility, armor, guns, missiles, bombs, reload] = lv;
+  const [engine, speed, accel, agility, armor, guns, missiles, bombs, reload, gunLock] = lv;
   const ag = 1 + 0.02 * agility, rl = 1 - 0.05 * reload;
   d = {
     ...base,
@@ -340,6 +356,7 @@ export function upgradedDef(base: AircraftDef, levels?: readonly number[] | null
     missiles: base.missiles + EXTRA[missiles], bombs: base.bombs + EXTRA[bombs],
     // Capacity grows in whole rounds, so each level of those two categories also shortens that weapon's re-arm a little.
     missileReload: base.missileReload * rl * (1 - 0.03 * missiles), bombReload: base.bombReload * rl * (1 - 0.03 * bombs),
+    gunLockRange: GUN_LOCK_RANGES[gunLock],
   };
   if (upgraded.size > 4000) upgraded.clear();
   upgraded.set(key, d);

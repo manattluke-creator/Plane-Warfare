@@ -121,7 +121,8 @@ test('ownership: only bought aircraft are listed, saves without the list are unt
   assert.deepEqual([p.coins, p.up.skylance[0], p.stats.xp, p.k.skylance, p.o, p.pa], [345, 1, 380, [3, 1], [], {}]);
   const body = profileBody(p);
   assert.ok(!('o' in body) && !('pa' in body));
-  assert.deepEqual([body.c, body.u, body.s, body.k], [old.c, old.u, old.s, old.k]);
+  // Upgrades gain a level-1 entry for Gun Lock Range, which did not exist when this save was written; nothing else changes.
+  assert.deepEqual([body.c, body.u, body.s, body.k], [old.c, { skylance: [...old.u.skylance, 0] }, old.s, old.k]);
 
   const g = profileFrom('guest2', { n: 9, c: 900, o: ['anvil'], pa: { anvil: [2, 1, 30, 500] } }, 100);
   const a = profileFrom('acct', { n: 1, c: 250, o: ['marauder'], pa: { anvil: [1, 0, 0, 50], skylance: [4, 4, 0, 90] } }, 100);

@@ -3,7 +3,7 @@
  * the Node server drives it over WebSockets and Practice Mode runs the same class in the browser.
  */
 import { Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef } from './aircraft.ts';
+import { AIRCRAFT, GUN_LOCK_TRACK, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
   AIRFIELDS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_COUNT, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, spawnPoints, terrainHeight, useMap, validMap,
@@ -36,6 +36,11 @@ export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, gw: 0, 
 export const RECONNECT_MS = 30_000;
 
 const HISTORY = 16;
+/**
+ * Gun Lock Assist, as the room allows it: a lock steers for eight seconds and rests four on the client; the room
+ * gives each a little room for latency, and the same for distance (two aircraft closing fast, a quarter second apart).
+ */
+export const GUN_LOCK_HOLD_MS = 8750, GUN_LOCK_REST_MS = 3250, GUN_LOCK_SLACK = 120;
 const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
 const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion();
@@ -84,6 +89,8 @@ export class Player {
   streak = 0;
   dmgBy = new Map<number, { dmg: number; t: number }>(); lastHitBy = -1; lastHitAt = -1e9;
   oob = 0; lockId = -1; lockTime = 0;
+  /** Gun Lock Assist: the enemy this pilot's client says it is steering on (checked here), until when, and when the next may start. */
+  gunLockId = -1; gunLockEnds = 0; gunLockRest = 0;
   hist = new Float32Array(HISTORY * 3); histTick = new Int32Array(HISTORY).fill(-1);
   waypoint = new Vector3(); waypointUntil = 0;
   /** Stats in use this life: the aircraft's base stats plus the owner's upgrades. */
@@ -349,6 +356,27 @@ export class GameRoom {
     this.rosterDirty = true;
   }
 
+  /**
+   * A client reports the gun lock it has taken (or -1 when it lets go). The lock only steers that client's own
+   * aircraft, but how far away it may be held is bought, so the room checks every one against the aircraft's
+   * upgrades as they stood at spawn, and against the lock's own time limits, and tells the client to let go if not.
+   */
+  setGunLock(id: number, target: number): void {
+    const p = this.players.get(id);
+    if (!p) return;
+    if (p.gunLockId >= 0) p.gunLockRest = this.time + GUN_LOCK_REST_MS;
+    p.gunLockId = -1;
+    if (!Number.isInteger(target) || target < 0) return;
+    if (this.time < p.gunLockRest || !this.gunLockOk(p, target)) { this.send(p.id, JSON.stringify({ t: 'gunlock', id: -1 })); return; }
+    p.gunLockId = target; p.gunLockEnds = this.time + GUN_LOCK_HOLD_MS;
+  }
+
+  private gunLockOk(p: Player, target: number): boolean {
+    const t = this.players.get(target);
+    return !!t && p.alive && t.alive && this.isEnemy(p, t) && this.time >= t.protectUntil
+      && p.state.pos.distanceTo(t.state.pos) <= gunLockRange(p.def) * GUN_LOCK_TRACK + GUN_LOCK_SLACK;
+  }
+
   /** Upgrade levels per aircraft key; they take effect at the player's next spawn. */
   setUpgrades(id: number, upgrades: Record<string, number[]> | null): void {
     const p = this.players.get(id);
@@ -583,6 +611,12 @@ export class GameRoom {
     useMap(this.map);
     this.tickN++;
     this.time += TICK_MS;
+    // Gun locks reported by clients are looked at again five times a second.
+    if (this.tickN % 6 === 0) for (const p of this.players.values()) {
+      if (p.gunLockId < 0 || (this.time <= p.gunLockEnds && this.gunLockOk(p, p.gunLockId))) continue;
+      p.gunLockId = -1; p.gunLockRest = this.time + GUN_LOCK_REST_MS;
+      this.send(p.id, JSON.stringify({ t: 'gunlock', id: -1 }));
+    }
     for (const p of this.players.values()) {
       if (p.drone) {
         if (p.alive) {

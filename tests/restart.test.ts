@@ -74,12 +74,12 @@ test('account progress survives clean and abrupt server restarts and follows the
   // Spend some coins on the account, then stop the server the way the host does on every deploy.
   let p = (await hello(port, { tok }, (ws) => ws.send(JSON.stringify({ t: 'buy', a: 0, cat: 1 })), 2)).profile;
   const afterFirst = 5000 - upgradeCost(0);
-  assert.deepEqual([p.coins, p.up.skylance], [afterFirst, [1, 1, 0, 0, 0, 0, 0, 0, 0]]);
+  assert.deepEqual([p.coins, p.up.skylance], [afterFirst, [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]]);
   await stop(server, 'SIGTERM');
 
   server = await start(port, database);
   p = (await hello(port, { tok })).profile;
-  assert.deepEqual([p.acct?.name, p.coins, p.up.skylance, p.stats.kills, p.skins?.skylance, p.save], ['Phoenix_7', afterFirst, [1, 1, 0, 0, 0, 0, 0, 0, 0], 9, [3, 1], ''], 'the same session and progress after a restart');
+  assert.deepEqual([p.acct?.name, p.coins, p.up.skylance, p.stats.kills, p.skins?.skylance, p.save], ['Phoenix_7', afterFirst, [1, 1, 0, 0, 0, 0, 0, 0, 0, 0], 9, [3, 1], ''], 'the same session and progress after a restart');
   // A second device signs in with the password and sees the same pilot.
   const other = await api(port, 'login', { username: 'phoenix_7', password: 'correct-horse-7' });
   assert.equal((await hello(port, { tok: String(other.token) })).profile.coins, afterFirst);
@@ -96,7 +96,7 @@ test('account progress survives clean and abrupt server restarts and follows the
   await stop(server, 'SIGKILL');
   server = await start(port, database);
   p = (await hello(port, { tok })).profile;
-  assert.deepEqual([p.coins, p.up.skylance], [afterSecond, [1, 1, 1, 0, 0, 0, 0, 0, 0]]);
+  assert.deepEqual([p.coins, p.up.skylance], [afterSecond, [1, 1, 1, 0, 0, 0, 0, 0, 0, 0]]);
   await stop(server, 'SIGTERM');
 });
 

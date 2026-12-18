@@ -5,7 +5,7 @@
  * every other aircraft and missile is drawn from.
  */
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
-import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef } from '../shared/aircraft.ts';
+import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, upgradedDef, type AircraftDef, GUN_LOCK_TRACK, gunLockRange } from '../shared/aircraft.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
@@ -99,6 +99,8 @@ export class Session {
   /** Terrain stands between the guns and the aim point. */
   private leadBlocked = false;
   private glHidId = -1; private glHidT = 0;
+  /** The room has refused the gun lock this client reported. */
+  private glDenied = false;
   // Gun Lock Assist: its state, what the pilot allows it (see GunLockLimits), whether the pilot is steering hard by
   // hand, and where the pointer or aim was when the lock took hold (moving it far from there takes the aircraft back).
   private gl = newGunLock(); private glLim: GunLockLimits = { dive: false, noDown: false }; private glGround = false; private glGuardN = 0;
@@ -237,6 +239,9 @@ export class Session {
       case 'targets':
         this.targetHp = m.s.slice(0, GROUND_TARGETS.length);
         this.targetHp.forEach((hp, i) => this.game.targets.setHp(i, hp));
+        break;
+      case 'gunlock':
+        if (m.id < 0) this.glDenied = true;
         break;
       case 'loadout':
         if (AIRCRAFT[m.a]) { this.myAircraft = m.a; this.def = upgradedDef(aircraftDef(m.a), m.lv); }
@@ -937,12 +942,14 @@ export class Session {
     if ((!guide && !lock) || dist < 15 || (v.flags & PF_PROTECTED) !== 0) return;
     const l = vc.copy(this.lead).applyQuaternion(qa.copy(this.quat).invert());
     const inside = l.z < 0 && Math.abs(Math.atan2(l.x, -l.z)) < half && Math.abs(Math.atan2(l.y, -l.z)) < half;
-    for (let k = 1; k <= 6; k++) {
-      const f = k / 7, y = this.pos.y + this.lead.y * f;
+    // A long gun lock looks for ground along more of the line (one sample every 150 m or so, sixteen at most).
+    const n = lock ? Math.min(16, Math.max(6, Math.ceil(dist / 150))) : 6;
+    for (let k = 1; k <= n; k++) {
+      const f = k / (n + 1), y = this.pos.y + this.lead.y * f;
       if (y < 1100 && y < terrainHeight(this.pos.x + this.lead.x * f, this.pos.z + this.lead.z * f)) { this.leadBlocked = true; break; }
     }
     // 4 and 5: the gun lock is steering here (5 = on the aim point); the rounds fly straight.
-    this.assistState = this.leadBlocked ? 3 : this.gl.phase === 'locked' && lock ? (inside ? 5 : 4) : guide ? (inside ? 2 : 1) : 0;
+    this.assistState = this.leadBlocked ? 3 : this.gl.phase === 'locked' && lock ? (inside && dist <= W.BULLET_SPEED * W.BULLET_LIFE ? 5 : 4) : guide ? (inside ? 2 : 1) : 0;
   }
 
   /** Missile lock logic plus everything drawn on the HUD canvas. */
@@ -960,15 +967,15 @@ export class Session {
       if (sel && (!sel.shown || this.isFriend(sel.id))) { sel = null; this.targetSel = -1; }
       let best = -1, bestAng = W.LOCK_CONE, lead: PlaneView | null = null, leadAng = 0.45;
       // Gun lock, from the same pass: the enemy nearest the crosshair that may be acquired, and whether the current one still holds.
-      const gl = this.gl, G = GUN_LOCK, tracking = gl.phase === 'locked';
+      const gl = this.gl, G = GUN_LOCK, tracking = gl.phase === 'locked', glR = gunLockRange(this.def);
       let glBest = -1, glAng: number = G.cone, glHeld = false, glChosen = -1;
       for (const v of this.planes.values()) {
         if (!v.shown || this.isFriend(v.id)) continue;
         vb.subVectors(v.pos, this.pos);
         const dist = vb.length(), ang = fwd.angleTo(vb);
         if ((v.flags & PF_PROTECTED) === 0) {
-          if (dist < G.range && ang < G.cone) { if (ang < glAng) { glAng = ang; glBest = v.id; } if (v === sel) glChosen = v.id; }
-          if (v.id === gl.id) glHeld = tracking ? dist < G.trackRange && ang < G.trackCone : dist < G.range && ang < G.cone;
+          if (dist < glR && ang < G.cone) { if (ang < glAng) { glAng = ang; glBest = v.id; } if (v === sel) glChosen = v.id; }
+          if (v.id === gl.id) glHeld = tracking ? dist < glR * GUN_LOCK_TRACK && ang < G.trackCone : dist < glR && ang < G.cone;
         }
         if (canLock && dist < W.LOCK_RANGE && ang < W.LOCK_CONE) {
           if (v === sel) { best = v.id; bestAng = -1; } else if (ang < bestAng) { bestAng = ang; best = v.id; }
@@ -1038,8 +1045,12 @@ export class Session {
       if (this.leadBlocked && this.leadId === glWant) { this.glHidId = glWant; this.glHidT = 0.5; } else if (this.glHidT > 0) this.glHidT -= dt;
       const was = gl.phase, ev = stepGunLock(gl, dt, {
         on: (g.settings.gunLock || this.gunLockLesson) && this.match?.phase !== 'ended', best: glBest, held: glHeld, chosen: glChosen,
-        blocked: this.glHidT > 0 && this.glHidId === glWant, manual: this.glManual, cancel: g.input.actHit('gunCancel'), ground: this.glGround,
+        blocked: this.glHidT > 0 && this.glHidId === glWant, manual: this.glManual, cancel: g.input.actHit('gunCancel'), ground: this.glGround, denied: this.glDenied,
       });
+      this.glDenied = false;
+      // The room is told of every lock taken and let go: it checks the distance against the range this aircraft has bought.
+      if (ev === 'locked') this.link.sendJson({ t: 'gunlock', id: gl.id });
+      else if (was === 'locked' && gl.phase !== 'locked') this.link.sendJson({ t: 'gunlock', id: -1 });
       if (ev === 'locked') {
         g.sfx.gunLock();
         // From here a firm move of the pointer or the mouse takes the aircraft back; remember where they were.

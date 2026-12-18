@@ -374,7 +374,7 @@ test('progression: anonymous signed profile, upgrade purchases, persistence acro
   assert.deepEqual([a.profile!.coins, a.profile!.up.skylance?.[0]], [200 - upgradeCost(0), 1]);
   const refused = await a.ask({ t: 'buy', a: 0, cat: 0 }, 'profile', 'error');
   assert.ok(refused.t === 'error' && /coins/.test(refused.msg), 'cannot spend coins you do not have');
-  for (const junk of [{ t: 'buy', a: 99, cat: 0 }, { t: 'buy', a: 0, cat: 77 }, { t: 'buy', a: 0, cat: 'x' }, { t: 'buy' }]) a.send(junk);
+  for (const junk of [{ t: 'buy', a: 99, cat: 0 }, { t: 'buy', a: 0, cat: 77 }, { t: 'buy', a: 0, cat: 'x' }, { t: 'buy' }, { t: 'gunlock', id: 3 }, { t: 'gunlock' }]) a.send(junk);
   await sleep(200);
   assert.equal(a.profile!.coins, 200 - upgradeCost(0), 'invalid purchases change nothing');
   const saved = a.save;
@@ -670,11 +670,18 @@ test('accounts: a guest registers and the verified progress moves in once; forge
   const login = await api('login', { username: 'netveteran', password: PW });
   assert.equal(login.status, 200);
   const d = new Bot('ignored'); d.tok = String(login.token); await d.connect();
-  assert.deepEqual([d.profile!.acct?.name, d.profile!.coins, d.profile!.up.skylance, d.profile!.stats.kills, d.profile!.stats.xp], ['NetVeteran', 1850, [3, 2, 0, 1, 0, 0, 0, 0, 0], 37, 7800]);
+  assert.deepEqual([d.profile!.acct?.name, d.profile!.coins, d.profile!.up.skylance, d.profile!.stats.kills, d.profile!.stats.xp], ['NetVeteran', 1850, [3, 2, 0, 1, 0, 0, 0, 0, 0, 0], 37, 7800]);
   d.send({ t: 'buy', a: 0, cat: 2 });
   await until(() => d.profile!.coins === 1850 - upgradeCost(0), 2000, 'an upgrade bought on the account');
   const e = new Bot('ignored'); e.tok = String(reg.token); await e.connect();
   assert.equal(e.profile!.coins, 1850 - upgradeCost(0), 'both devices see the same account');
+  // Gun Lock Range is bought on the server like any upgrade: four levels fit this purse, the fifth does not.
+  const left = 1850 - upgradeCost(0) - [0, 1, 2, 3].reduce((sum, l) => sum + upgradeCost(l, 9), 0);
+  for (let l = 0; l < 4; l++) e.send({ t: 'buy', a: 0, cat: 9 });
+  await until(() => e.profile!.coins === left, 2000, 'four levels of gun lock range bought');
+  const tooDear = await e.ask({ t: 'buy', a: 0, cat: 9 }, 'profile', 'error');
+  assert.ok(tooDear.t === 'error' && /coins/.test(tooDear.msg), 'the next level is refused, not given on credit');
+  assert.deepEqual([e.profile!.up.skylance?.[9], e.profile!.up.skylance?.[2], e.profile!.coins], [4, 1, left]);
   const w = await e.enter({ t: 'create', mode: 'ffa', name: 'Named', pub: false });
   await until(() => e.roster.some((r) => r[0] === w.id), 2000, 'roster');
   assert.equal(e.me()![1], 'NetVeteran', 'an account flies under its username');
@@ -757,7 +764,7 @@ test('accounts: guest progress from another browser can be folded into an accoun
   assert.equal((await api('transfer', { save: veteran('net-guest-3') }, tok)).status, 409, 'only once per account');
   assert.equal((await api('me', { save: veteran('net-guest-3') }, tok)).guest, null);
   const b = new Bot('x'); b.tok = tok; await b.connect();
-  assert.deepEqual([b.profile!.coins, b.profile!.stats.kills, b.profile!.up.skylance], [1850, 37, [3, 2, 0, 1, 0, 0, 0, 0, 0]]);
+  assert.deepEqual([b.profile!.coins, b.profile!.stats.kills, b.profile!.up.skylance], [1850, 37, [3, 2, 0, 1, 0, 0, 0, 0, 0, 0]]);
   b.close();
   // The moved guest save is void, and the one that was refused still works.
   const gone = new Bot('x'); gone.save = school; await gone.connect();

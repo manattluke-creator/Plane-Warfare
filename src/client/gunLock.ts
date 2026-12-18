@@ -2,19 +2,24 @@
  * Gun Lock Assist. Hold an enemy near the crosshair for a few seconds and the aircraft eases its own
  * nose toward the point the guns must be aimed at (the green lead box) for a short while. It is a
  * steering aid and nothing more: it only ever produces ordinary stick inputs, capped well below what
- * the aircraft can do, so the server needs to know nothing about it and a target that turns hard
- * simply flies out of it. The rounds themselves are not guided while it steers.
+ * the aircraft can do, and a target that turns hard simply flies out of it. The rounds themselves are
+ * not guided while it steers. How far away a lock may be taken is an upgrade bought per aircraft, so
+ * the client reports each lock and the room checks its distance against what was bought.
  */
 import { Quaternion, Vector3 } from 'three';
+import { GUN_LOCK_RANGES, GUN_LOCK_TRACK } from '../shared/aircraft.ts';
 import { steerToward, type FlightInput, type FlightState } from '../shared/flight.ts';
 import { clamp } from '../shared/math.ts';
 import type { KeyCommand } from './flyByWire.ts';
 
 export const GUN_LOCK = {
-  /** To acquire: the enemy within this angle of the nose (rad, 10 degrees) and this range (m), for this long (s) without a break. */
-  cone: 0.1745, range: 800, time: 5,
+  /**
+   * To acquire: the enemy within this angle of the nose (rad, 10 degrees) and in range, for this long (s) without a break.
+   * `range` is the stock range in metres; an aircraft's own comes from its Gun Lock Range upgrade (`gunLockRange`).
+   */
+  cone: 0.1745, range: GUN_LOCK_RANGES[0], time: 5,
   /** Once locked the target may wander this far before the lock is lost. */
-  trackCone: 0.35, trackRange: 900,
+  trackCone: 0.35, trackRange: GUN_LOCK_RANGES[0] * GUN_LOCK_TRACK,
   /** Longest a lock steers, and the rest before another can be started (s). */
   hold: 8, cooldown: 4,
   /** Share of the aircraft's turning authority the assist may use. */
@@ -54,10 +59,12 @@ export interface GunLockInput {
   cancel: boolean;
   /** The ground is too close for the assist to go on steering. */
   ground: boolean;
+  /** The room refused the lock: too far for the range this aircraft has bought, or otherwise not allowed. */
+  denied?: boolean;
 }
 
 /** What happened this step: nothing, a lock gained, or why one ended. */
-export type GunLockEvent = '' | 'locked' | 'time' | 'lost' | 'terrain' | 'manual' | 'cancel' | 'ground' | 'switch';
+export type GunLockEvent = '' | 'locked' | 'time' | 'lost' | 'terrain' | 'manual' | 'cancel' | 'ground' | 'switch' | 'range';
 
 export function stepGunLock(s: GunLockState, dt: number, i: GunLockInput): GunLockEvent {
   const rest = (why: GunLockEvent): GunLockEvent => { s.phase = 'cooldown'; s.id = -1; s.t = GUN_LOCK.cooldown; return why; };
@@ -80,6 +87,7 @@ export function stepGunLock(s: GunLockState, dt: number, i: GunLockInput): GunLo
     case 'locked':
       if (i.cancel) return rest('cancel');
       if (i.manual) return rest('manual');
+      if (i.denied) return rest('range');
       if (!i.held) return rest('lost');
       if (i.blocked) return rest('terrain');
       if (i.ground) return rest('ground');
@@ -93,6 +101,7 @@ export function stepGunLock(s: GunLockState, dt: number, i: GunLockInput): GunLo
 export const GUN_LOCK_END: Record<Exclude<GunLockEvent, '' | 'locked'>, string> = {
   time: 'Gun lock timed out', lost: 'Gun lock lost · target escaped', terrain: 'Gun lock lost · terrain in the way', manual: 'Gun lock released · you have control',
   cancel: 'Gun lock cancelled', ground: 'Gun lock released · too low', switch: 'Gun lock released · new target',
+  range: 'Gun lock lost · out of range',
 };
 
 const f = new Vector3(), l = new Vector3(), u = new Vector3(), inv = new Quaternion();

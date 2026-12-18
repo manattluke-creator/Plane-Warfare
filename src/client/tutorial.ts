@@ -3,6 +3,7 @@
  * room as Practice Mode (so nothing in it can reach the server or earn anything), stages each lesson
  * with the room's training aids, and watches what the pilot does to tick the steps off.
  */
+import { gunLockRange } from '../shared/aircraft.ts';
 import { AIRFIELDS, SITES } from '../shared/map.ts';
 import { SUPPLY_ACTIVE, SUPPLY_FULL, type GameEvent } from '../shared/protocol.ts';
 import type { GameRoom, Player } from '../shared/room.ts';
@@ -158,7 +159,7 @@ export const LESSONS: Lesson[] = [
     setup: (c) => { openSky(c); const d = c.room.drillDrone('Target drone', 2, true, 1400, 1500, -4500); if (d) c.room.drillPlace(d.id, 1400, 1500, 3850, 0, 110); },
     steps: [
       {
-        text: (c) => `Gun Lock Assist helps you hold your aim. Keep the red drone near your crosshair, closer than ${GUN_LOCK.range} m, for ${GUN_LOCK.time} seconds: a yellow ring fills up around it and turns green when you have the lock.${c.game.settings.gunLock ? '' : ' (It is switched off in Settings, but works during this lesson.)'}`,
+        text: (c) => `Gun Lock Assist helps you hold your aim. Keep the red drone near your crosshair, closer than ${gunLockRange(c.me.def).toLocaleString('en-US')} m, for ${GUN_LOCK.time} seconds: a yellow ring fills up around it and turns green when you have the lock.${c.game.settings.gunLock ? '' : ' (It is switched off in Settings, but works during this lesson.)'}`,
         enter: (c) => { c.m.re = 0; },
         tick: (c) => keepAhead(c, 1, 2),
         done: (c) => c.v.gun.phase === 'locked',

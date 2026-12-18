@@ -254,6 +254,7 @@ export class LocalLink implements Link {
 
   sendJson(o: Record<string, unknown>): void {
     if (o.t === 'aircraft') this.room.setAircraft(this.playerId, Number(o.id));
+    else if (o.t === 'gunlock') this.room.setGunLock(this.playerId, Number(o.id));
   }
 
   sendBin(b: ArrayBuffer): void {

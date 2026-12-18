@@ -6,7 +6,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { AIRCRAFT, UPGRADE_CATS, UPGRADE_MAX, cleanLevels, ownsAircraft, upgradeCost } from '../src/shared/aircraft.ts';
+import { AIRCRAFT, UPGRADE_CATS, cleanLevels, ownsAircraft, upgradeCost, upgradeMax } from '../src/shared/aircraft.ts';
 import {
   MODE_NAME, PROTOCOL_VERSION, sanitizeName,
   type GameMode, type RewardReason, type ServerMessage,
@@ -249,8 +249,9 @@ function buy(c: Client, aircraft: unknown, cat: unknown): void {
   if (!p || !def || !Number.isInteger(i) || i < 0 || i >= UPGRADE_CATS.length) return;
   if (!ownsAircraft(def, p.o)) { send(c, { t: 'error', msg: `Unlock the ${def.name} before upgrading it.` }); return; }
   const levels = (p.up[def.key] ??= cleanLevels(null));
-  const cost = upgradeCost(levels[i]);
-  if (levels[i] >= UPGRADE_MAX) { send(c, { t: 'error', msg: 'That upgrade is already at its maximum level.' }); return; }
+  while (levels.length < UPGRADE_CATS.length) levels.push(0); // a save from before a category existed
+  const cost = upgradeCost(levels[i], i);
+  if (levels[i] >= upgradeMax(i)) { send(c, { t: 'error', msg: 'That upgrade is already at its maximum level.' }); return; }
   if (p.coins < cost) { send(c, { t: 'error', msg: 'Not enough coins for that upgrade.' }); return; }
   p.coins -= cost; levels[i]++; p.n++;
   sendProfile(c);
@@ -851,6 +852,9 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       break;
     case 'vote':
       c.room?.vote(c.pid, m.m);
+      break;
+    case 'gunlock':
+      c.room?.setGunLock(c.pid, Number(m.id));
       break;
     case 'aircraft':
       if (AIRCRAFT[Number(m.id)] && allowed(c, m.id) === Number(m.id)) {

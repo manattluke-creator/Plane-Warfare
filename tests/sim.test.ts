@@ -326,7 +326,7 @@ test('upgrades: five levels, rising prices, modest and bounded stat gains', () =
   const costs = [0, 1, 2, 3, 4].map(upgradeCost);
   assert.ok(costs.every((c, i) => c > 0 && (i === 0 || c > costs[i - 1])), 'prices rise');
   assert.equal(upgradeCost(5), 0);
-  assert.deepEqual(cleanLevels([9, -3, 'x', 2.7]), [5, 0, 0, 2, 0, 0, 0, 0, 0]);
+  assert.deepEqual(cleanLevels([9, -3, 'x', 2.7]), [5, 0, 0, 2, 0, 0, 0, 0, 0, 0]);
   for (const base of AIRCRAFT) {
     assert.equal(upgradedDef(base, cleanLevels(null)), base, 'no upgrades = stock aircraft');
     const max = upgradedDef(base, UPGRADE_CATS.map(() => 5));

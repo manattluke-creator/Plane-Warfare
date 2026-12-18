@@ -148,6 +148,8 @@ export type ServerMessage =
   | { t: 'targets'; s: number[] }
   /** Aircraft and upgrade levels the server applied at this player's latest spawn. */
   | { t: 'loadout'; a: number; lv: number[] }
+  /** A gun lock the room does not allow (too far for the range bought, not an enemy, over time): the client lets go. */
+  | { t: 'gunlock'; id: number }
   | ({ t: 'profile' } & ProfileMessage)
   /** The session presented with `hello` could not be used: it ended, or the account service is not answering. */
   | { t: 'acct'; state: 'expired' | 'unavailable' }

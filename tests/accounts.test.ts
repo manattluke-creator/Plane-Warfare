@@ -176,7 +176,7 @@ test('migration: a guest save moves into a new account exactly once, with every 
   assert.ok(acc.claimed.has(g.id));
   const stored = accountFrom(a.id, (await acc.load(a.id))!, (await acc.load(a.id))!.profile, DAY);
   assert.equal(stored.coins, 1850);
-  assert.deepEqual(stored.up.skylance, [3, 2, 0, 1, 0, 0, 0, 0, 0]);
+  assert.deepEqual(stored.up.skylance, [3, 2, 0, 1, 0, 0, 0, 0, 0, 0]); // a save from before Gun Lock Range: level 1 added, nothing else touched
   assert.deepEqual(stored.stats, g.stats);
   assert.equal(stored.acct!.moved, true);
   const kept = (await sql.query('SELECT account, save FROM migrations WHERE guest = $1', [g.id])).rows[0];
@@ -218,7 +218,7 @@ test('transfer: guest progress folds into an existing account once per account a
   const g = profileFrom('guest-school-1', { ...LEGACY, id: 'guest-school-1', k: { skylance: [1 | 8, 3] } }, DAY);
   const merged = mergeGuest(mine, g);
   assert.equal(merged.coins, 500 + 1850 - START_COINS, 'the starting grant is not counted twice');
-  assert.deepEqual(merged.up.skylance, [3, 4, 0, 1, 0, 0, 0, 0, 0], 'the better level of each upgrade');
+  assert.deepEqual(merged.up.skylance, [3, 4, 0, 1, 0, 0, 0, 0, 0, 0], 'the better level of each upgrade');
   assert.deepEqual(merged.k.skylance, [1 | 4 | 8, 2], 'all paint owned by either; the account keeps what it wears');
   assert.deepEqual([merged.stats.kills, merged.stats.pvp, merged.stats.xp, merged.stats.best, merged.stats.earned], [40, 38, 8400, 2, 4200]);
 
