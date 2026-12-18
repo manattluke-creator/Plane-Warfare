@@ -29,6 +29,7 @@ export const ACTIONS = [
   ['flare', 'Release flare', 'KeyG'],
   ['target', 'Next target', 'KeyT'],
   ['objective', 'Track next objective', 'KeyO'],
+  ['gunCancel', 'Cancel gun lock', 'KeyZ'],
   ['level', 'Level the aircraft', 'KeyX'],
   ['camera', 'Change camera', 'KeyC'],
   ['mapZoom', 'Minimap zoom', 'KeyM'],
@@ -40,6 +41,21 @@ export const ACTIONS = [
 export type Action = (typeof ACTIONS)[number][0];
 export type KeyMap = Record<Action, string>;
 export const defaultKeys = (): KeyMap => Object.fromEntries(ACTIONS.map(([id, , code]) => [id, code])) as KeyMap;
+/**
+ * A saved set of keys, completed with the actions added since it was saved. A new action keeps its default
+ * key unless the pilot has already given that key to something else; then it takes the first spare letter,
+ * so an update never makes two actions share a key.
+ */
+export function mergeKeys(defaults: KeyMap, saved: Partial<KeyMap> | undefined): KeyMap {
+  const keys = { ...defaults, ...(saved ?? {}) };
+  if (!saved) return keys;
+  for (const [id] of ACTIONS) {
+    if (saved[id] !== undefined) continue;
+    const taken = (code: string): boolean => ACTIONS.some(([o]) => o !== id && keys[o] === code);
+    if (taken(keys[id])) keys[id] = ['KeyZ', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'KeyY', 'KeyU', 'KeyI', 'KeyP', 'KeyN'].find((c) => !taken(c)) ?? keys[id];
+  }
+  return keys;
+}
 /**
  * Arrow-key flight keeps its own set of keys, so nothing has to be shared with the WASD set: the arrows
  * fly, W and S take over the throttle that the arrows give up, and every other key is where it was.
@@ -90,26 +106,53 @@ export interface Settings {
   quickMode: 'any' | 'tdm' | 'ffa' | 'gw';
   /** The battle map Practice Mode is flown over (index into MAP_INFO). */
   practiceMap: number;
-  /** Markers over military sites: every nearby site, only the ones that decide a battle, or none. */
-  objMarkers: ObjectiveMarkers;
+  /** Gun Lock Assist: holding an enemy near the crosshair makes the aircraft help steer onto the aim point for a while. */
+  gunLock: boolean;
+  /** Ground objective labels: which sites are marked, and how far away (km; 0 = any distance). */
+  objLabels: ObjectiveLabels;
+  objRange: number;
+  /** What a marker shows: the site's name, its distance, the share still standing, a health bar on each structure,
+   *  arrows at the edge of the screen for objectives out of view, and markers on sites already destroyed. */
+  objNames: boolean; objDist: boolean; objHealth: boolean; objBars: boolean; objArrows: boolean; objWrecks: boolean;
 }
-export type ObjectiveMarkers = 'all' | 'key' | 'off';
+export type ObjectiveLabels = 'all' | 'enemy' | 'major' | 'off';
+export const OBJ_LABELS: readonly ObjectiveLabels[] = ['all', 'enemy', 'major', 'off'];
+/** Choices for the farthest a ground label is shown, km; 0 = unlimited. */
+export const OBJ_RANGES: readonly number[] = [0.25, 0.5, 1, 2, 3, 5, 0];
+/** The on/off parts of a ground marker, as listed in Settings. */
+export const OBJ_TOGGLES = ['objNames', 'objDist', 'objHealth', 'objBars', 'objArrows', 'objWrecks'] as const;
+
+/**
+ * How strongly a ground label is drawn at `dist` metres with the limit at `rangeKm`: 1 inside, fading to 0 over
+ * the last stretch before the limit so a label does not blink on and off as the aircraft crosses it.
+ */
+export function labelFade(dist: number, rangeKm: number): number {
+  if (rangeKm <= 0) return 1;
+  const limit = rangeKm * 1000, band = Math.max(40, limit * 0.15);
+  return Math.max(0, Math.min(1, (limit - dist) / band));
+}
 
 const KEY = 'planeWarfare.settings.v1';
 const DEFAULTS: Settings = {
   v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), arrowKeys: defaultArrowKeys(), autoLevel: true, sensitivity: 1, invertY: false,
-  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0, objMarkers: 'all',
+  fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0,
+  gunLock: true, objLabels: 'all', objRange: 2, objNames: true, objDist: true, objHealth: true, objBars: true, objArrows: true, objWrecks: true,
 };
 
 export function loadSettings(): Settings {
-  let saved: Partial<Settings> = {};
+  let saved: Partial<Settings> & { objMarkers?: string } = {};
   try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}; } catch { /* corrupted or blocked storage */ }
-  const s: Settings = { ...DEFAULTS, ...saved, keys: { ...defaultKeys(), ...(saved.keys ?? {}) }, arrowKeys: { ...defaultArrowKeys(), ...(saved.arrowKeys ?? {}) } };
+  const s: Settings = { ...DEFAULTS, ...saved, keys: mergeKeys(defaultKeys(), saved.keys), arrowKeys: mergeKeys(defaultArrowKeys(), saved.arrowKeys) };
   // Version 2 introduced keyboard flight as the standard control scheme.
   if (saved.v !== 2) { s.v = 2; s.control = 'keyboard'; }
   // A pilot's chosen controls are kept exactly as saved; only a value this version does not know falls back to the keyboard.
   if (!CONTROL_MODES.includes(s.control)) s.control = 'keyboard';
-  if (s.objMarkers !== 'key' && s.objMarkers !== 'off') s.objMarkers = 'all';
+  // The earlier three-way marker setting carries over: "key objectives" is now "major objectives only".
+  if (saved.objLabels === undefined && saved.objMarkers !== undefined) s.objLabels = saved.objMarkers === 'key' ? 'major' : saved.objMarkers === 'off' ? 'off' : 'all';
+  delete (s as Settings & { objMarkers?: string }).objMarkers;
+  if (!OBJ_LABELS.includes(s.objLabels)) s.objLabels = 'all';
+  if (!OBJ_RANGES.includes(s.objRange)) s.objRange = 2;
+  for (const k of [...OBJ_TOGGLES, 'gunLock'] as const) if (typeof s[k] !== 'boolean') s[k] = true;
   if (!AIRCRAFT[s.aircraft]) s.aircraft = 0;
   s.practiceMap = validMap(s.practiceMap);
   if (!(s.camera >= 0 && s.camera < CAMERAS.length)) s.camera = 0;

@@ -11,6 +11,7 @@ import { FLARES } from '../shared/weapons.ts';
 import type { Game } from './game.ts';
 import type { LocalLink } from './net.ts';
 import type { Session } from './session.ts';
+import { GUN_LOCK } from './gunLock.ts';
 import { CAMERAS, activeKeys, keyFlight, keyName } from './settings.ts';
 
 const KEY = 'planeWarfare.tutorial.v1';
@@ -149,6 +150,58 @@ export const LESSONS: Lesson[] = [
         enter: (c) => { c.m.re = 0; },
         tick: (c) => keepAhead(c, 1, 2),
         done: (c) => mine(c, (e) => e.k === 'kill' && e.killer === c.me.id),
+      },
+    ],
+  },
+  {
+    id: 'gunlock', name: 'Gun Lock Assist', blurb: 'Getting a gun lock, firing with it, taking back control and shaking off an enemy.',
+    setup: (c) => { openSky(c); const d = c.room.drillDrone('Target drone', 2, true, 1400, 1500, -4500); if (d) c.room.drillPlace(d.id, 1400, 1500, 3850, 0, 110); },
+    steps: [
+      {
+        text: (c) => `Gun Lock Assist helps you hold your aim. Keep the red drone near your crosshair, closer than ${GUN_LOCK.range} m, for ${GUN_LOCK.time} seconds: a yellow ring fills up around it and turns green when you have the lock.${c.game.settings.gunLock ? '' : ' (It is switched off in Settings, but works during this lesson.)'}`,
+        enter: (c) => { c.m.re = 0; },
+        tick: (c) => keepAhead(c, 1, 2),
+        done: (c) => c.v.gun.phase === 'locked',
+      },
+      {
+        text: (c) => `Locked. For up to ${GUN_LOCK.hold} seconds your aircraft eases its own nose toward the green aim box, gently: it never uses more than ${Math.round(GUN_LOCK.authority * 100)}% of its turning power, and the rounds are not guided. You still fire: hold ${c.k('fire')}${c.pointer ? ' (or click)' : ''} when the box reads FIRE and hit the drone. If the lock runs out, hold the drone in your sights again.`,
+        enter: (c) => { c.m.re = 0; },
+        tick: (c) => keepAhead(c, 1, 2),
+        done: (c) => mine(c, (e) => e.k === 'hit' && e.a === c.me.id),
+      },
+      {
+        text: (c) => `You are always in charge. Get a lock again, then take the aircraft back: ${c.keyboard ? `hold ${c.k('turnLeft')} or ${c.k('turnRight')} firmly` : c.pointer ? 'move the pointer well away' : 'steer firmly away'}, or press ${c.k('gunCancel')} to cancel. After a lock ends it rests for ${GUN_LOCK.cooldown} seconds (the grey arc round the crosshair).`,
+        enter: (c) => { c.m.re = 0; c.m.had = 0; c.room.drillStores(c.me.id, 1, 99, 99, 99); },
+        tick: (c) => { keepAhead(c, 1, 2); if (c.v.gun.phase === 'locked') c.m.had = 1; },
+        done: (c) => c.m.had === 1 && c.v.gun.phase === 'cooldown',
+      },
+      {
+        text: (c) => `An enemy can lock you the same way, and you get out the same way a target gets out of yours: do not fly straight. A hostile drone is behind you. The warning in the middle of the screen shows how long you have been in its sights. ${c.keyboard ? `Hold ${c.k('turnLeft')} or ${c.k('turnRight')}` : 'Turn hard'} and keep turning until you have been out of its sights for three seconds.`,
+        enter: (c) => {
+          c.room.drillClear();
+          const h = c.v.heading, bx = c.v.pos.x + Math.sin(h) * 420, bz = c.v.pos.z + Math.cos(h) * 420;
+          const d = c.room.drillDrone('Hunter drone', 0, false, bx, c.v.pos.y, bz);
+          if (d) c.room.drillPlace(d.id, bx, c.v.pos.y, bz, h, c.v.speed);
+          c.m.id = d ? d.id : -1; c.m.in = 0; c.m.out = 0; c.m.seen = 0; c.m.top = 0;
+        },
+        tick: (c) => {
+          const d = c.room.players.get(c.m.id);
+          if (!d || !d.alive) { c.m.out += 1 / 60; return; }
+          // The drone's guns do little, and the hull is kept topped up: this is about getting out of its sights.
+          if (c.t > c.m.top) { c.m.top = c.t + 1; c.room.drillStores(c.me.id, 1, 99, 99, 99); }
+          const rx = c.v.pos.x - d.state.pos.x, ry = c.v.pos.y - d.state.pos.y, rz = c.v.pos.z - d.state.pos.z, dist = Math.hypot(rx, ry, rz);
+          const q = d.state.quat, fx = -2 * (q.x * q.z + q.w * q.y), fy = 2 * (q.w * q.x - q.y * q.z), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+          const sights = dist < GUN_LOCK.range && Math.acos(Math.max(-1, Math.min(1, (rx * fx + ry * fy + rz * fz) / Math.max(dist, 1)))) < GUN_LOCK.cone;
+          const dt = c.t - (c.m.at ?? c.t);
+          c.m.at = c.t;
+          if (sights) { c.m.in += dt; c.m.out = 0; c.m.seen = 1; } else { c.m.out += dt; c.m.in = 0; }
+          if (sights) c.game.hud.center('', c.m.in >= GUN_LOCK.time ? 'ENEMY GUN LOCK · break hard!' : `In the enemy's sights · gun lock in ${Math.max(0, GUN_LOCK.time - c.m.in).toFixed(0)} s`, 400);
+        },
+        done: (c) => c.m.seen === 1 && c.m.out >= 3,
+      },
+      {
+        text: () => `Shaken off. A lock needs five steady seconds, so an enemy that keeps turning is hard to lock and one that breaks hard flies out of it. Gun Lock Assist can be switched off in Settings; the regular aim assist is separate.`,
+        enter: (c) => { c.room.drillClear(); },
       },
     ],
   },
@@ -345,6 +398,7 @@ export class Tutorial {
 
   update(dt: number): void {
     const inp = this.game.input, L = LESSONS[this.lesson], c = this.ctx();
+    this.session.gunLockLesson = L.id === 'gunlock';
     if (inp.hit('KeyN')) { this.go(this.lesson + 1); return; }
     // Each life (and each new lesson) starts from the lesson's opening position.
     if (!c.v.alive) { this.wasAlive = false; return; }

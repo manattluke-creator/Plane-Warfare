@@ -180,26 +180,27 @@ test('settings: an existing player keeps their controls and keys; the new option
   assert.equal(s.quality, 'low');
   assert.equal(s.sensitivity, 1.4);
   assert.deepEqual(s.arrowKeys, defaultArrowKeys());
-  assert.equal(s.objMarkers, 'all');
+  assert.equal(s.objLabels, 'all');
   for (const mode of CONTROL_MODES) {
     store.set(KEY, JSON.stringify({ v: 2, name: 'Ace', control: mode }));
     assert.equal(loadSettings().control, mode, `${mode} was not kept`);
   }
   // Choosing arrow keys and changing one of them survives a reload, without touching the WASD set.
-  s.control = 'arrows'; s.arrowKeys.bomb = 'KeyN'; s.objMarkers = 'key';
+  s.control = 'arrows'; s.arrowKeys.bomb = 'KeyN'; s.objLabels = 'major';
   saveSettings(s);
   s = loadSettings();
   assert.equal(s.control, 'arrows');
   assert.equal(s.arrowKeys.bomb, 'KeyN');
   assert.equal(s.keys.bomb, 'KeyB');
   assert.equal(s.keys.fire, 'KeyJ');
-  assert.equal(s.objMarkers, 'key');
+  assert.equal(s.objLabels, 'major');
   assert.equal(activeKeys(s).pitchUp, 'ArrowUp');
   // Values this version does not know fall back safely.
-  store.set(KEY, JSON.stringify({ v: 2, name: 'Ace', control: 'joystick', objMarkers: 'loud' }));
+  store.set(KEY, JSON.stringify({ v: 2, name: 'Ace', control: 'joystick', objLabels: 'loud', objRange: 7 }));
   s = loadSettings();
   assert.equal(s.control, 'keyboard');
-  assert.equal(s.objMarkers, 'all');
+  assert.equal(s.objLabels, 'all');
+  assert.equal(s.objRange, 2);
   store.delete(KEY);
   assert.equal(loadSettings().control, 'keyboard', 'a new player starts on WASD');
 });

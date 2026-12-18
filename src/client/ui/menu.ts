@@ -14,7 +14,7 @@ import { SocialPanel } from './social.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
 import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
 import { LIVERY } from '../render/models.ts';
-import { ACTIONS, activeKeys, defaultArrowKeys, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type ObjectiveMarkers, type Quality, type Settings } from '../settings.ts';
+import { ACTIONS, OBJ_TOGGLES, activeKeys, defaultArrowKeys, defaultKeys, keyName, saveSettings, type Action, type ControlMode, type ObjectiveLabels, type Quality, type Settings } from '../settings.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -129,7 +129,8 @@ export class Menu {
     seg('create-vis', this.createVis, (v) => { this.createVis = v; mapNote(); });
     seg('create-bots', this.createBots, (v) => { this.createBots = v; });
     seg('set-quality', this.s.quality, (v) => { this.s.quality = v as Quality; save(); this.qualityNote(); });
-    seg('set-objectives', this.s.objMarkers, (v) => { this.s.objMarkers = v as ObjectiveMarkers; save(); });
+    seg('set-objlabels', this.s.objLabels, (v) => { this.s.objLabels = v as ObjectiveLabels; save(); });
+    seg('set-objrange', String(this.s.objRange), (v) => { this.s.objRange = Number(v); save(); });
     // Steering is offered twice (main menu and settings); both controls show the same choice.
     const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); this.stopCapture(); this.buildBinds(); };
     const setSteer = seg('steer', this.s.control, steer), setControl = seg('set-control', this.s.control, steer);
@@ -142,7 +143,7 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap'): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | (typeof OBJ_TOGGLES)[number]): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
@@ -150,6 +151,8 @@ export class Menu {
     range('set-sfx', 'sfxVol', (v) => `${Math.round(v * 100)}%`);
     range('set-engvol', 'engineVol', (v) => `${Math.round(v * 100)}%`);
     check('set-assist', 'aimAssist');
+    check('set-gunlock', 'gunLock');
+    for (const k of OBJ_TOGGLES) check(`set-${k.toLowerCase()}`, k);
     check('set-engine', 'engineOn');
     check('set-invert', 'invertY');
     check('set-autolevel', 'autoLevel');

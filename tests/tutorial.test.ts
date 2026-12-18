@@ -8,6 +8,7 @@ import {
   BTN_ASSIST, BTN_BOMB, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, NO_TARGET, encodeInput, type GameEvent, type InputPacket, type RewardReason,
 } from '../src/shared/protocol.ts';
 import { DT, GameRoom, type Player } from '../src/shared/room.ts';
+import { GUN_LOCK, newGunLock, stepGunLock } from '../src/client/gunLock.ts';
 import { defaultKeys } from '../src/client/settings.ts';
 import * as W from '../src/shared/weapons.ts';
 
@@ -34,6 +35,9 @@ function school(control: 'keyboard' | 'pointer', start = 0) {
   const hits = new Set<string>();
   const settings = { control, keys: defaultKeys(), mapZoom: 1 };
   let sel = -1;
+  // The gun lock as the client runs it: the same state machine, fed from the cadet's own aircraft.
+  const gun = newGunLock();
+  let cancel = false;
   const centre: string[] = [];
   const game = {
     settings, input: { hit: (code: string) => hits.has(code) },
@@ -47,7 +51,7 @@ function school(control: 'keyboard' | 'pointer', start = 0) {
       return {
         alive: me.alive, pos: me.state.pos, speed: me.state.vel.length(), heading: Math.atan2(-f.x, -f.z), nose: f.y, throttle: me.input.throttle,
         own: me.alive ? { hp: me.hp, missiles: me.missiles, bombs: me.bombs, flares: me.flares, supply: me.supply } : null, def: me.def,
-        lockReady: !!t && me.lockTime >= W.LOCK_TIME * t.def.lockTimeMul, lockId: me.lockId, sel,
+        lockReady: !!t && me.lockTime >= W.LOCK_TIME * t.def.lockTimeMul, lockId: me.lockId, sel, gun,
       };
     },
   };
@@ -59,11 +63,21 @@ function school(control: 'keyboard' | 'pointer', start = 0) {
     room.receiveInput(me.id, new DataView(encodeInput({ seq: ++seq, viewTime: room.time, pitch: 0, yaw: 0, roll: 0, throttle: 0.8, buttons: 0, target: NO_TARGET, ...o })));
     room.tick();
     for (const e of pending.splice(0)) session.onEvent?.(e);
+    const fwd = FWD.clone().applyQuaternion(me.state.quat);
+    let best = -1, held = false;
+    for (const d of room.players.values()) {
+      if (!d.drone || !d.alive) continue;
+      const rel = d.state.pos.clone().sub(me.state.pos), dist = rel.length(), ang = fwd.angleTo(rel);
+      if (dist < GUN_LOCK.range && ang < GUN_LOCK.cone) best = d.id;
+      if (d.id === gun.id) held = gun.phase === 'locked' ? dist < GUN_LOCK.trackRange && ang < GUN_LOCK.trackCone : dist < GUN_LOCK.range && ang < GUN_LOCK.cone;
+    }
+    stepGunLock(gun, DT, { on: me.alive, best, held, chosen: -1, blocked: false, manual: false, cancel, ground: false });
+    cancel = false;
     hits.clear();
     for (const k of keys) hits.add(k);
     tutorial.update(DT);
   };
-  return { room, me, tutorial, settings, rewards, frame, centre, left: () => left, select: (id: number) => { sel = id; }, text: () => String(els.get('tutor-text')!.textContent), title: () => String(els.get('tutor-title')!.textContent) };
+  return { room, me, tutorial, settings, rewards, frame, centre, left: () => left, select: (id: number) => { sel = id; }, gun, cancelGun: () => { cancel = true; }, text: () => String(els.get('tutor-text')!.textContent), title: () => String(els.get('tutor-title')!.textContent) };
 }
 
 type School = ReturnType<typeof school>;
@@ -96,6 +110,16 @@ const PILOTS: Record<string, (s: School, text: string) => [Partial<InputPacket>,
     const rel = d.state.pos.clone().sub(s.me.state.pos), tof = Math.max(0, W.leadTime(rel.x, rel.y, rel.z, d.state.vel.x - s.me.state.vel.x, d.state.vel.y - s.me.state.vel.y, d.state.vel.z - s.me.state.vel.z, W.BULLET_SPEED));
     const p = d.state.pos.clone().addScaledVector(d.state.vel, tof).addScaledVector(s.me.state.vel, -tof);
     return [{ ...towards(s, p.x, p.y, p.z), throttle: rel.length() < 250 ? 0.3 : 0.8, buttons: rel.length() < 900 ? BTN_FIRE | BTN_ASSIST : 0 }, []];
+  },
+  gunlock: (s, text) => {
+    if (/Shaken off/.test(text)) return [level(s), ['Enter']];
+    const f = FWD.clone().applyQuaternion(s.me.state.quat), p = s.me.state.pos;
+    // Being hunted: a steady hard turn, which is what the lesson asks for.
+    if (/enemy can lock you/.test(text)) return [towards(s, p.x + f.z * 800 + f.x * 200, p.y, p.z - f.x * 800 + f.z * 200), []];
+    const [inp] = PILOTS.guns(s, text);
+    if (/always in charge/.test(text) && s.gun.phase === 'locked') s.cancelGun();
+    // The rounds are fired by hand, unguided, and only once the lock is held.
+    return [{ ...inp, buttons: /^Locked/.test(text) ? BTN_FIRE : 0 }, []];
   },
   missiles: (s, text) => {
     const list = drones(s), d = list[0];
@@ -160,9 +184,9 @@ test('flight school: every lesson can be completed by a pilot who follows it, wi
     assert.ok(s.left(), 'the school closes after the last lesson');
     assert.equal(lessonsDone().size, LESSONS.length, 'completion is saved');
     assert.deepEqual(s.rewards, [], 'no coins, XP, missions or statistics from any lesson');
-    assert.ok(seen.size > 25, 'the steps were shown');
+    assert.ok(seen.size > 29, 'the steps were shown');
   }
-  assert.deepEqual(LESSONS.map((l) => l.id), ['flight', 'guns', 'missiles', 'flares', 'bombing', 'resupply', 'minimap', 'progress']);
+  assert.deepEqual(LESSONS.map((l) => l.id), ['flight', 'guns', 'gunlock', 'missiles', 'flares', 'bombing', 'resupply', 'minimap', 'progress']);
 });
 
 test('flight school: lessons can be skipped, replayed out of order and restarted after a crash; completion survives a reload', () => {
@@ -175,7 +199,7 @@ test('flight school: lessons can be skipped, replayed out of order and restarted
   assert.equal(s.tutorial.current, 5);
   assert.equal(lessonsDone().size, 0, 'a skipped lesson is not marked complete');
   // Jump back to an earlier one from the lesson list and finish it.
-  s.tutorial.go(7);
+  s.tutorial.go(LESSONS.findIndex((l) => l.id === 'progress'));
   let frames = 0;
   while (!lessonsDone().has('progress') && frames++ < 900) s.frame(level(s), frames % 20 === 0 ? ['Enter'] : []);
   assert.deepEqual([...lessonsDone()], ['progress']);

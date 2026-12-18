@@ -194,9 +194,17 @@
             <div class="seg wrap" id="set-control"><button data-v="keyboard">WASD keys</button><button data-v="arrows">Arrow keys</button><button data-v="pointer">Trackpad pointer</button><button data-v="mouseAim">Mouse aim</button><button data-v="direct">Mouse stick</button></div>
             <span class="muted">WASD and Arrow keys need no mouse at all and fly the same way: with Arrow keys the arrows climb, descend and turn, and W and S are the throttle. Trackpad pointer: the aircraft flies toward wherever the pointer is on screen. Mouse aim and mouse stick capture the mouse. It can be changed here at any time, also from the pause menu.</span>
           </div>
-          <div class="field">Objective markers
-            <div class="seg" id="set-objectives"><button data-v="all">All nearby</button><button data-v="key">Key objectives</button><button data-v="off">Off</button></div>
-            <span class="muted">Red markers stand over enemy bases, camps, towns and airfields, blue ones over your own, each with its name, distance and how much is left standing. Arrows at the edge of the screen point to the important ones out of view.</span>
+          <div class="field" id="set-ground">Ground objective labels
+            <div class="seg wrap" id="set-objlabels"><button data-v="all">All objectives</button><button data-v="enemy">Enemy objectives only</button><button data-v="major">Major objectives only</button><button data-v="off">Off</button></div>
+            <span class="muted">Farthest a label is shown</span>
+            <div class="seg wrap" id="set-objrange"><button data-v="0.25">0.25 km</button><button data-v="0.5">0.5 km</button><button data-v="1">1 km</button><button data-v="2">2 km</button><button data-v="3">3 km</button><button data-v="5">5 km</button><button data-v="0">Unlimited</button></div>
+            <label class="check"><input id="set-objnames" type="checkbox" /> Objective names</label>
+            <label class="check"><input id="set-objdist" type="checkbox" /> Distance indicators</label>
+            <label class="check"><input id="set-objhealth" type="checkbox" /> Objective health percentages</label>
+            <label class="check"><input id="set-objbars" type="checkbox" /> Health bars on individual structures</label>
+            <label class="check"><input id="set-objarrows" type="checkbox" /> Arrows at the edge of the screen for objectives out of view</label>
+            <label class="check"><input id="set-objwrecks" type="checkbox" /> Markers on destroyed objectives</label>
+            <span class="muted">Red markers stand over the enemy's bases, camps, towns and airfields, blue ones over your own. The distance is measured in a straight line from your aircraft, and labels fade out as they near the limit. The site you are tracking keeps a plain pointer beyond it, so it can still be found. Buildings, bombing and the minimap are not affected.</span>
           </div>
           <div class="field">Camera
             <div class="seg" id="set-camera"><button data-v="0">Chase</button><button data-v="1">Cockpit</button><button data-v="2">Bomb sight</button></div>
@@ -204,6 +212,7 @@
           <label class="field">Control sensitivity <input id="set-sens" type="range" min="0.3" max="3" step="0.05" /><span id="set-sens-v" class="muted"></span></label>
           <label class="field">Field of view <input id="set-fov" type="range" min="55" max="95" step="1" /><span id="set-fov-v" class="muted"></span></label>
           <label class="check"><input id="set-assist" type="checkbox" /> Aim assist: guide gunfire onto the enemy while the crosshair is inside the green aim box</label>
+          <label class="check"><input id="set-gunlock" type="checkbox" /> Gun Lock Assist: keep an enemy near the crosshair for 5 seconds and the aircraft helps steer onto the aim point for up to 8 seconds</label>
           <label class="field">Master volume <input id="set-vol" type="range" min="0" max="1" step="0.05" /><span id="set-vol-v" class="muted"></span></label>
           <label class="field">Sound effects <input id="set-sfx" type="range" min="0" max="1" step="0.05" /><span id="set-sfx-v" class="muted"></span></label>
           <label class="check"><input id="set-engine" type="checkbox" /> Engine sound</label>
@@ -222,11 +231,12 @@
           <div class="row"><button id="binds-reset" class="small">Reset keys to defaults</button><span class="muted">Esc opens the pause menu.</span></div>
           <ul class="tips">
             <li><b>Three ways to fly:</b> choose WASD, Arrow keys or Trackpad / mouse under “Steer with” on the main menu, or in Settings (also from the pause menu). WASD: W and S climb and dive, A and D turn, ↑ and ↓ are the throttle. Arrow keys: ↑ climbs, ↓ descends, ← and → turn, W and S are the throttle. In both, Q and E roll, Space fires the guns, F launches a missile, B drops bombs and G releases a flare.</li>
-            <li><b>Flying:</b> hold a turn key and the aircraft banks and turns by itself; let go and it levels out and keeps its heading. Climb or dive, then release: it holds that angle. The level key returns to straight and level flight.</li>
+            <li><b>Flying:</b> hold a turn key and the aircraft banks and turns by itself; let go and it levels out and keeps its heading. Climb or dive, then release: it holds that angle, however steep, and never pulls out of a dive by itself. Roll onto your back and pull to go down. The level key returns to straight and level flight.</li>
             <li><b>Missiles:</b> press the target key to pick an enemy, keep it near your nose until the diamond reads LOCK, then fire. Each aircraft carries a limited number per life.</li>
             <li><b>Being hunted:</b> when MISSILE flashes, turn hard across the missile's path. A late, tight break makes it overshoot.</li>
             <li><b>Bombing:</b> switch to the bomb sight camera and release when the orange circle is over a ground target. Bombs re-arm slowly.</li>
             <li><b>Coins:</b> earned in online matches for kills, assists, ground targets and finishing matches. Spend them in the Hangar.</li>
+            <li><b>Gun lock:</b> keep an enemy within about 10° of the crosshair and closer than 800 m for five seconds (a yellow ring fills round it). The ring turns green and for up to eight seconds your aircraft eases its nose toward the green aim box, using no more than 65% of its turning power; you still fly, roll, set the throttle and fire. The rounds are not guided during a lock. Steering hard or the cancel key drops it, it then rests for four seconds, and a target that turns hard flies out of it. It can be switched off in Settings.</li>
             <li><b>Guns:</b> a green box marks where to aim so the rounds meet the enemy. Put the crosshair inside it and fire: aim assist guides the rounds while it stays there. It can be switched off in Settings.</li>
             <li><b>Ground attack:</b> camps, towns, airbases and depots hold many separate targets. Each one pays coins, and destroying a whole enemy site pays a bonus shared between everyone who helped.</li>
             <li><b>Finding targets:</b> every site has a marker in the sky above it: red for the enemy's, blue for your own, with its name, distance and the share of its structures still standing. Headquarters and airfields have the larger markers. The objective key tracks the next site, and an arrow at the edge of the screen points to a tracked or important site that is out of view. On the ground, a painted band in the same colours rings each site.</li>

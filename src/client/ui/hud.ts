@@ -71,6 +71,10 @@ export interface ObjectiveMark {
   brief: boolean;
   /** Point to it from the edge of the screen when it is out of view. */
   edge: boolean;
+  /** 0..1: how strongly the pointer is drawn, and its words on top of that (they fade out towards the pilot's distance limit). */
+  alpha: number; words: number;
+  /** Which words the pilot wants: the name, the distance, the share still standing. */
+  showName: boolean; showDist: boolean; showHealth: boolean;
 }
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
@@ -218,9 +222,14 @@ export class Hud {
   }
 
   /** Where the guns are pointing. */
-  crosshair(p: Vector3, assist = false): void {
+  crosshair(p: Vector3, assist = false, rest = 0): void {
     if (!this.project(p)) return;
     const g = this.g, x = this.sx, y = this.sy;
+    if (rest > 0) {
+      // Gun lock resting: a grey arc round the crosshair that runs down until another lock can be started.
+      g.strokeStyle = 'rgba(200,208,216,0.7)';
+      g.beginPath(); g.arc(x, y, 27, -Math.PI / 2, -Math.PI / 2 + rest * Math.PI * 2); g.stroke();
+    }
     g.strokeStyle = assist ? '#4dff7a' : HUDC;
     g.beginPath();
     g.arc(x, y, 3, 0, 7);
@@ -342,16 +351,36 @@ export class Hud {
     g.stroke();
   }
 
-  /** Ground target diamond; `frac` is its remaining health, `label` is drawn when given. */
-  groundMarker(p: Vector3, label: string, dist: number, frac: number, friend: boolean): void {
+  /**
+   * Gun lock on an enemy aircraft: a ring that fills in yellow while the lock is being acquired (`frac` 0..1), and
+   * a green ring that runs down while the lock steers (`frac` = share of its time left).
+   */
+  gunRing(p: Vector3, dist: number, frac: number, locked: boolean): void {
     if (!this.project(p) || this.sx < 20 || this.sx > this.w - 20 || this.sy < 20 || this.sy > this.h - 20) return;
+    const g = this.g, x = this.sx, y = this.sy, r = Math.max(9, Math.min(34, 5500 / Math.max(dist, 60))) * 1.45 + 9;
+    const color = locked ? '#4dff7a' : '#ffd84d', from = -Math.PI / 2;
+    g.strokeStyle = 'rgba(0,0,0,0.5)';
+    g.lineWidth = 6;
+    g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke();
+    g.strokeStyle = color;
+    g.lineWidth = locked ? 4 : 3;
+    g.beginPath(); g.arc(x, y, r, from, from + Math.max(0.02, Math.min(1, frac)) * Math.PI * 2); g.stroke();
+    g.lineWidth = 2;
+    this.label(locked ? 'GUN LOCK' : 'GUN LOCKING', x + r + 52, y + 6, color, locked);
+  }
+
+  /** Ground target diamond; `frac` is its remaining health (drawn as a bar when `bar`), `label` is drawn when given. */
+  groundMarker(p: Vector3, label: string, dist: number, frac: number, friend: boolean, bar = true, far = true, alpha = 1): void {
+    if (alpha <= 0.02 || !this.project(p) || this.sx < 20 || this.sx > this.w - 20 || this.sy < 20 || this.sy > this.h - 20) return;
     const g = this.g, x = this.sx, y = this.sy, r = label ? 9 : 6, color = friend ? FRIEND : ENEMY;
+    g.globalAlpha = alpha;
     g.strokeStyle = color;
     g.beginPath();
     g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
     g.stroke();
-    if (label) this.label(label, x, y - r - 6, color, false, false, km(dist));
-    if (!friend && (label || frac < 1)) this.bar(x, y + r + 4, label ? 44 : 30, 5, frac, color);
+    if (label) this.label(label, x, y - r - 6, color, false, false, far ? km(dist) : '');
+    if (bar && !friend && (label || frac < 1)) this.bar(x, y + r + 4, label ? 44 : 30, 5, frac, color);
+    g.globalAlpha = 1;
   }
 
   /**
@@ -361,6 +390,12 @@ export class Hud {
    * Call in order of importance: a label that would land on an earlier one is left out, pointer only.
    */
   objective(p: Vector3, o: ObjectiveMark): void {
+    this.g.globalAlpha = 1;
+    this.mark(p, o);
+    this.g.globalAlpha = 1;
+  }
+
+  private mark(p: Vector3, o: ObjectiveMark): void {
     const g = this.g, front = this.project(p), gone = o.frac <= 0;
     const color = gone ? GONE : o.friend ? FRIEND : ENEMY, line = o.tracked ? '#ffffff' : 'rgba(0,0,0,0.75)';
     if (!front || this.sx < 64 || this.sx > this.w - 64 || this.sy < 52 || this.sy > this.h - 46) {
@@ -380,10 +415,13 @@ export class Hud {
       g.strokeStyle = line; g.stroke();
       const tx = Math.max(110, Math.min(this.w - 110, x - Math.cos(ang) * 30)), ty = y + (Math.sin(ang) > 0.5 ? -24 : 30);
       for (let i = 0; i < this.taken.length; i += 2) if (Math.abs(this.taken[i] - tx) < 170 && Math.abs(this.taken[i + 1] - ty) < 34) return;
+      if (!o.showName && !o.showDist) return;
       this.taken.push(tx, ty);
-      this.label(o.name, tx, ty, color, true, false, km(o.dist));
+      this.label(o.showName ? o.name : km(o.dist), tx, ty, color, true, false, o.showName && o.showDist ? km(o.dist) : '');
       return;
     }
+    if (o.alpha <= 0.02) return;
+    g.globalAlpha = o.alpha;
     const x = this.sx, y = this.sy, r = o.major ? 12 : o.brief ? 6 : 8, top = y - r * 1.7;
     // The pointer: a filled wedge with its tip on the site. A major site has a bar across the top, like a banner.
     g.beginPath();
@@ -399,13 +437,17 @@ export class Hud {
     }
     // Leave the words out where they would cover an earlier (more important) label.
     const ly = top - (o.major ? 12 : 8);
+    if (o.words <= 0.02 || (!o.showName && !o.showDist && !o.showHealth)) return;
+    g.globalAlpha = o.alpha * o.words;
     for (let i = 0; i < this.taken.length; i += 2) if (Math.abs(this.taken[i] - x) < 150 && Math.abs(this.taken[i + 1] - ly) < 40) return;
     this.taken.push(x, ly);
-    const head = `${o.tracked ? '▶ ' : ''}${o.name}`, far = km(o.dist);
-    if (o.brief) { this.label(head, x, ly, color, false, false, far); return; }
+    // The name and the distance make the head line; either may be switched off, and the distance stands alone without a name.
+    const far = o.showDist ? km(o.dist) : '', name = o.showName ? `${o.tracked ? '▶ ' : ''}${o.name}` : '';
+    const head = name || far, tail = name ? far : '';
+    if (o.brief || !o.showHealth) { if (head) this.label(gone && !o.brief ? `${head} · DESTROYED` : head, x, ly, color, !o.brief, false, tail); return; }
     this.label(gone ? 'DESTROYED' : `${Math.round(o.frac * 100)}% standing${o.note ? ` · ${o.note}` : ''}`, x, ly, color);
     if (!gone) this.bar(x, ly - 23, o.major ? 76 : 56, 5, o.frac, color);
-    this.label(head, x, ly - 28, color, true, o.major || o.tracked, far);
+    if (head) this.label(head, x, ly - 28, color, true, o.major || o.tracked, tail);
   }
 
   /**
@@ -448,6 +490,7 @@ export class Hud {
   /**
    * The predicted-aim box: fire with the crosshair inside it and the rounds are guided onto the target.
    * state 0 = out of range (plain lead pip), 1 = ready, 2 = crosshair inside, 3 = blocked by terrain.
+   * With a gun lock the same box is where the aircraft is steering to: 4 = steering, 5 = on the aim point (the rounds are not guided).
    */
   aimBox(p: Vector3, half: number, state: number): void {
     if (!this.project(p)) return;
@@ -457,7 +500,7 @@ export class Hud {
       g.beginPath(); g.arc(x, y, 7, 0, 7); g.moveTo(x - 2, y); g.lineTo(x + 2, y); g.stroke();
       return;
     }
-    const s = Math.max(14, Math.tan(half) * this.focal()), on = state === 2, color = state === 3 ? '#9aa4ad' : on ? '#4dff7a' : '#2fd35f';
+    const s = Math.max(14, Math.tan(half) * this.focal()), on = state === 2 || state === 5, color = state === 3 ? '#9aa4ad' : on ? '#4dff7a' : '#2fd35f';
     if (on) { g.fillStyle = 'rgba(77,255,122,0.16)'; g.fillRect(x - s, y - s, s * 2, s * 2); }
     g.strokeStyle = 'rgba(0,0,0,0.55)';
     g.lineWidth = on ? 6 : 4;
@@ -467,7 +510,7 @@ export class Hud {
     g.strokeRect(x - s, y - s, s * 2, s * 2);
     g.beginPath(); g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke();
     g.lineWidth = 2;
-    this.label(state === 3 ? 'BLOCKED' : on ? 'AIM ASSIST · FIRE' : 'AIM HERE', x, y + s + 15, color, on);
+    this.label(state === 3 ? 'BLOCKED' : state === 5 ? 'GUN LOCK · FIRE' : state === 4 ? 'GUN LOCK · STEERING' : on ? 'AIM ASSIST · FIRE' : 'AIM HERE', x, y + s + 15, color, on);
   }
 
   /** Where a bomb released now would land. */

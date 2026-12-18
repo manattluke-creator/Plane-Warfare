@@ -105,6 +105,9 @@ export class Sfx {
   }
   lockTick(): void { this.tone(880, 0.05, 0.05); }
   lockOn(): void { this.tone(1320, 0.12, 0.06); }
+  /** Gun lock: a soft, low tick while it is being acquired, and two rising notes when it holds. */
+  gunTick(): void { this.tone(620, 0.04, 0.028); }
+  gunLock(): void { this.tone(740, 0.07, 0.045); setTimeout(() => this.tone(990, 0.1, 0.045), 80); }
   warning(): void { this.tone(520, 0.09, 0.07); }
   /** Low double note while the hull is critical. */
   alarm(): void { this.tone(300, 0.1, 0.045); setTimeout(() => this.tone(240, 0.14, 0.045), 130); }

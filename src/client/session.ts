@@ -21,12 +21,14 @@ import { DT } from '../shared/room.ts';
 import * as W from '../shared/weapons.ts';
 import * as S from '../shared/supply.ts';
 import { SIDE_NAME, relation } from './sides.ts';
+import { isMajor, pickObjectives, type ObjectivePick } from './objectives.ts';
+import { GUN_LOCK, GUN_LOCK_END, groundGuard, gunLockKeys, gunLockStick, newGunLock, stepGunLock, type GunLockLimits } from './gunLock.ts';
 import { DIVE_KEEP, diveHold, keyboardControls, type DiveHold, type KeyCommand } from './flyByWire.ts';
 import type { Game } from './game.ts';
 import { LocalLink, type Incoming, type Link } from './net.ts';
 import { PlaneModel, TEAM_BLUE, TEAM_NONE, TEAM_RED, missileGeometry, planeMaterial } from './render/models.ts';
 import { profile } from './profile.ts';
-import { CAMERAS, activeKeys, keyFlight, keyName, saveSettings } from './settings.ts';
+import { labelFade, CAMERAS, activeKeys, keyFlight, keyName, saveSettings } from './settings.ts';
 import { spectateList, spectatePick, spectateStep } from './spectate.ts';
 import { Track } from './track.ts';
 
@@ -91,9 +93,16 @@ export class Session {
   private near: GroundTarget[] = []; private nearT = 0;
   private siteAlive: number[] = SITES.map((s) => s.targets.length); private nearSite: Site | null = null;
   /** Sites marked on the HUD, most important first, and the one being tracked (`objSel` = the pilot's own choice, -1 = the nearest enemy site). */
-  private objs: { s: Site; major: boolean; tracked: boolean; edge: boolean }[] = []; private objSel = -1;
+  private objs: ObjectivePick<Site>[] = []; private objSel = -1;
   // Gun aiming: smoothed lead offset to the enemy being aimed at, and the aim-assist state shown on the HUD.
   private lead = new Vector3(); private leadId = -1; private leadHalf = 0; private assistState = 0;
+  /** Terrain stands between the guns and the aim point. */
+  private leadBlocked = false;
+  private glHidId = -1; private glHidT = 0;
+  // Gun Lock Assist: its state, what the pilot allows it (see GunLockLimits), whether the pilot is steering hard by
+  // hand, and where the pointer or aim was when the lock took hold (moving it far from there takes the aircraft back).
+  private gl = newGunLock(); private glLim: GunLockLimits = { dive: false, noDown: false }; private glGround = false; private glGuardN = 0;
+  private glManual = false; private glRefX = 0; private glRefY = 0; private glRefAim = new Vector3(); private glTickT = 0;
   private impact = new Vector3(); private impactOk = false; private impactT = 0;
   private targetSel = -1; private targetLine = '';
   private earned = 0; private balance = -1; private helpUntil = performance.now() + 45_000;
@@ -105,6 +114,8 @@ export class Session {
   private boardShown = false; private rosterDirty = true; private disposed = false;
   /** Flight School: the tutorial gives the instructions, so the usual prompts stay quiet. */
   readonly training: boolean;
+  /** Flight School's Gun Lock lesson: the assist works there even when the pilot has it switched off. */
+  gunLockLesson = false;
   /** Every game event, as it arrives (the tutorial watches for what the pilot has done). */
   onEvent: ((e: GameEvent) => void) | null = null;
   // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
@@ -159,11 +170,11 @@ export class Session {
   resync(): void { this.adopt = true; }
 
   /** What the tutorial needs to know about the pilot's aircraft this frame. */
-  tutor(): { alive: boolean; pos: Vector3; speed: number; heading: number; nose: number; throttle: number; own: OwnSnap | null; def: AircraftDef; lockReady: boolean; lockId: number; sel: number } {
+  tutor(): { alive: boolean; pos: Vector3; speed: number; heading: number; nose: number; throttle: number; own: OwnSnap | null; def: AircraftDef; lockReady: boolean; lockId: number; sel: number; gun: { phase: string; id: number } } {
     const f = va.copy(FWD).applyQuaternion(this.quat);
     return {
       alive: this.alive, pos: this.pos, speed: this.pred.vel.length(), heading: Math.atan2(-f.x, -f.z), nose: f.y, throttle: this.throttle,
-      own: this.own, def: this.def, lockReady: this.lockReady, lockId: this.lockId, sel: this.targetSel,
+      own: this.own, def: this.def, lockReady: this.lockReady, lockId: this.lockId, sel: this.targetSel, gun: this.gl,
     };
   }
 
@@ -174,7 +185,7 @@ export class Session {
       id: this.myId, alive: this.alive, phase: this.match?.phase, mode: this.match?.mode, code: this.code,
       pos: this.pos.toArray().map(Math.round), hp: this.own?.hp ?? 0, ammo: this.own?.ammo ?? 0,
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, flares: this.own?.flares ?? 0, supply: this.own?.supply ?? 0, earned: this.earned, maxHp: this.def.hp,
-      targetsAlive: this.targetHp.filter((h) => h > 0).length, sel: this.targetSel, lock: this.lockId, lockReady: this.lockReady,
+      targetsAlive: this.targetHp.filter((h) => h > 0).length, sel: this.targetSel, lock: this.lockId, lockReady: this.lockReady, gun: `${this.gl.phase}:${this.gl.id}:${this.gl.t.toFixed(1)}`, lead: this.leadId, assist: this.assistState,
       throttle: Number(this.throttle.toFixed(2)), speed: Math.round(this.pred.vel.length()),
       kills: me?.[4] ?? 0, deaths: me?.[5] ?? 0, roster: this.rows.length, pending: this.pending.length,
       err: Number(this.err.length().toFixed(3)), rtt: Math.round(this.link.rtt),
@@ -339,7 +350,7 @@ export class Session {
       this.stickX = this.stickY = 0;
       this.throttle = 0.8;
       this.lockId = -1; this.oob = 0;
-      this.kPitch = this.kTurn = this.kRoll = 0; this.leveling = false; this.dive.on = false;
+      this.kPitch = this.kTurn = this.kRoll = 0; this.leveling = false; this.dive.on = false; this.gl = newGunLock();
       this.holdPitch = this.aimPitch;
       this.camQ.copy(t.quat);
       return;
@@ -527,6 +538,12 @@ export class Session {
       else if (inp.actHit('turnLeft') || inp.hit('ArrowLeft') || inp.mouseHit(2)) this.stepSpectate(-1);
     }
 
+    // Gun lock: a firm hand on the controls takes the aircraft back. A tap of a key or a small move of the pointer does not.
+    const G = GUN_LOCK, kp0 = inp.axis('pitchUp', 'pitchDown'), kt0 = inp.axis('turnRight', 'turnLeft');
+    this.glManual = keyFlight(s.control) ? Math.abs(this.kPitch) > G.overrideKey || Math.abs(this.kTurn) > G.overrideKey
+      : kp0 !== 0 || kt0 !== 0 || (s.control === 'pointer' ? Math.hypot(inp.px - this.glRefX, inp.py - this.glRefY) > G.overridePointer
+        : s.control === 'mouseAim' ? this.aim.angleTo(this.glRefAim) > 0.15 : Math.hypot(this.stickX, this.stickY) > 0.7);
+
     this.acc += dt;
     let steps = 0;
     while (this.acc >= DT && steps < 5) { this.step(); this.acc -= DT; steps++; }
@@ -553,6 +570,10 @@ export class Session {
     if (this.alive) {
       const inv = s.invertY ? -1 : 1;
       const kp = inp.axis('pitchUp', 'pitchDown') * inv, kt = inp.axis('turnRight', 'turnLeft'), kr = inp.axis('rollRight', 'rollLeft');
+      // Gun lock steering: only while the lead point being shown is the locked aircraft's.
+      const steering = this.gl.phase === 'locked' && this.leadId === this.gl.id;
+      let assisted = false;
+      if (steering && ++this.glGuardN % 3 === 0) this.guardGround();
       if (keyFlight(s.control)) {
         // Keys ease in and out so a tap is a small correction; sensitivity sets how quickly and how far.
         const rate = clamp(DT * 5 * s.sensitivity, 0.05, 1), gain = clamp(0.45 + 0.4 * s.sensitivity, 0.5, 1);
@@ -566,8 +587,12 @@ export class Session {
         c.pitch = Math.abs(this.kPitch) < 0.03 ? 0 : this.kPitch;
         c.turn = Math.abs(this.kTurn) < 0.03 ? 0 : this.kTurn;
         c.roll = Math.abs(this.kRoll) < 0.03 ? 0 : this.kRoll;
+        // A pitch key during a lock says what the pilot wants of the nose: a dive stays theirs (see GunLockLimits).
+        if (kp !== 0) this.glLim.dive = va.copy(FWD).applyQuaternion(this.pred.quat).y < Math.sin(DIVE_KEEP);
+        const pilotPitch = c.pitch !== 0;
+        if (steering && gunLockKeys(this.pred, this.lead, c, this.glLim) && !pilotPitch) assisted = true;
         // While the pilot is pitching or rolling by hand, the attitude to hold afterwards follows the nose.
-        if (c.pitch !== 0 || c.roll !== 0) this.holdPitch = Math.asin(clamp(va.copy(FWD).applyQuaternion(this.pred.quat).y, -1, 1));
+        if (c.pitch !== 0 || c.roll !== 0 || assisted) this.holdPitch = Math.asin(clamp(va.copy(FWD).applyQuaternion(this.pred.quat).y, -1, 1));
         c.holdPitch = this.holdPitch;
         c.levelWings = s.autoLevel || this.leveling;
         keyboardControls(this.pred, this.def, c, this.ctl);
@@ -575,14 +600,20 @@ export class Session {
       } else {
         if (s.control === 'mouseAim' || s.control === 'pointer') {
           steerToward(this.pred, this.aim, this.ctl);
+          if (steering) { this.glLim.dive = this.aimPitch < DIVE_KEEP; gunLockStick(this.pred, this.lead, this.ctl, this.glLim); }
           pkt.pitch = this.ctl.pitch; pkt.yaw = this.ctl.yaw; pkt.roll = this.ctl.roll;
-        } else { pkt.pitch = -this.stickY * inv; pkt.roll = this.stickX; }
+        } else {
+          this.ctl.pitch = -this.stickY * inv; this.ctl.roll = this.stickX; this.ctl.yaw = 0;
+          if (steering) { this.glLim.dive = false; gunLockStick(this.pred, this.lead, this.ctl, this.glLim); }
+          pkt.pitch = this.ctl.pitch; pkt.yaw = this.ctl.yaw; pkt.roll = this.ctl.roll;
+        }
         if (kp !== 0) pkt.pitch = kp;
         if (kr !== 0) pkt.roll = kr;
         if (kt !== 0) pkt.yaw = kt;
       }
       if (inp.mouseDown(0) || inp.act('fire')) pkt.buttons |= BTN_FIRE;
-      if (s.aimAssist) pkt.buttons |= BTN_ASSIST;
+      // While the gun lock steers the rounds are not guided as well: one aid at a time.
+      if (s.aimAssist && this.gl.phase !== 'locked') pkt.buttons |= BTN_ASSIST;
       if (inp.act('brake')) pkt.buttons |= BTN_BRAKE;
       if (inp.act('bomb')) pkt.buttons |= BTN_BOMB;
       if (this.wantMissile) pkt.buttons |= BTN_MISSILE;
@@ -615,6 +646,16 @@ export class Session {
       while (this.gunT <= 0) { this.gunT += 120 / def.gun.rpm; this.tracer(this.pred.pos, this.pred.quat, this.pred.vel, def, this.gunIdx++, to); }
       if ((this.gunSoundT -= DT) <= 0) { this.gunSoundT = 0.09; g.sfx.gun(); }
     } else this.gunT = 0;
+  }
+
+  /** Gun lock: how much clear air lies under the next three seconds of flight, and what the assist may do about it. */
+  private guardGround(): void {
+    const p = this.pred.pos, v = this.pred.vel;
+    let clear = p.y - Math.max(0, terrainHeight(p.x, p.z));
+    for (let t = 1; t <= 3; t++) clear = Math.min(clear, p.y + v.y * t - Math.max(0, terrainHeight(p.x + v.x * t, p.z + v.z * t)));
+    const g = groundGuard(clear);
+    this.glLim.noDown = g >= 1;
+    this.glGround = g === 2;
   }
 
   private tracer(pos: Vector3, quat: Quaternion, vel: Vector3, def: AircraftDef, idx: number, dir: Vector3 | null = null): void {
@@ -684,38 +725,14 @@ export class Session {
     return SITES.filter((s) => this.siteAlive[s.id] > 0 && !this.friendlySite(s)).sort((a, b) => d2(a) - d2(b));
   }
 
-  /**
-   * Chooses which sites get a marker, so the sky is not papered with labels: always the tracked site and the
-   * ones that decide a battle (headquarters, airfields, harbours, fleets); then, unless the pilot asked for
-   * key objectives only, the few nearest enemy sites and the nearest friendly ones. Edge-of-screen arrows go
-   * to the tracked site and to the enemy's major sites, three at most.
-   */
+  /** Chooses which sites get a marker, by the pilot's Ground Objective Labels settings (see `pickObjectives`). */
   private pickObjectives(): void {
-    const show = this.game.settings.objMarkers, open = this.openSites();
+    const st = this.game.settings, open = this.openSites();
     if (this.objSel >= 0 && !open.some((s) => s.id === this.objSel)) this.objSel = -1; // destroyed, or changed hands
-    const tracked = this.objSel >= 0 ? this.objSel : open[0]?.id ?? -1;
-    this.objs = [];
-    if (show === 'off') return;
-    const d2 = (s: Site): number => (s.x - this.pos.x) ** 2 + (s.z - this.pos.z) ** 2;
-    const major = (s: Site): boolean => s.kind === 'hq' || s.kind === 'airbase' || s.kind === 'harbor' || s.kind === 'fleet';
-    const picked = new Set<number>();
-    let arrows = 0;
-    const add = (s: Site, edge: boolean): void => {
-      if (picked.has(s.id)) return;
-      picked.add(s.id);
-      const want = edge && this.siteAlive[s.id] > 0 && arrows < 3;
-      if (want) arrows++;
-      this.objs.push({ s, major: major(s), tracked: s.id === tracked, edge: want });
-    };
-    if (tracked >= 0) add(SITES[tracked], true);
-    for (const s of open) if (major(s)) add(s, true);
-    for (const s of SITES) if (major(s) && this.friendlySite(s)) add(s, false);
-    if (show === 'all') {
-      open.filter((s) => d2(s) < 8000 ** 2).slice(0, 5).forEach((s) => add(s, false));
-      SITES.filter((s) => this.friendlySite(s) && d2(s) < 5000 ** 2).sort((a, b) => d2(a) - d2(b)).slice(0, 2).forEach((s) => add(s, false));
-      // The wreck of the site being flown over is worth a word, so a pilot does not circle looking for targets.
-      if (this.nearSite && this.siteAlive[this.nearSite.id] === 0) add(this.nearSite, false);
-    }
+    this.objs = pickObjectives(SITES, this.pos.x, this.pos.y, this.pos.z, {
+      labels: st.objLabels, rangeKm: st.objRange, arrows: st.objArrows, wrecks: st.objWrecks, tracked: this.objSel >= 0 ? this.objSel : open[0]?.id ?? -1,
+      friendly: (s) => this.friendlySite(s), standing: (s) => this.siteAlive[s.id] > 0,
+    });
   }
 
   /** O: track the next enemy site out from the aircraft; past the farthest, go back to following the nearest. */
@@ -907,21 +924,25 @@ export class Session {
   private aimAt(v: PlaneView, dt: number): void {
     const rel = vb.subVectors(v.pos, this.pos), own = this.pred.vel;
     const tof = W.leadTime(rel.x, rel.y, rel.z, v.vel.x - own.x, v.vel.y - own.y, v.vel.z - own.z, W.BULLET_SPEED);
-    this.assistState = 0;
+    this.assistState = 0; this.leadBlocked = false;
     if (tof <= 0) { this.leadId = -1; return; }
     rel.addScaledVector(v.vel, tof).addScaledVector(own, -tof);
     if (this.leadId === v.id) this.lead.lerp(rel, 1 - Math.exp(-16 * dt)); else this.lead.copy(rel);
     this.leadId = v.id;
     const dist = this.lead.length(), half = W.assistHalf(dist);
     this.leadHalf = half;
-    if (!this.game.settings.aimAssist || dist > W.ASSIST_RANGE || dist < 15 || (v.flags & PF_PROTECTED) !== 0) return;
+    // The gun lock works from the same aim point, whether or not the rounds are being guided.
+    const lock = this.gl.id === v.id && this.gl.phase !== 'idle';
+    const guide = this.game.settings.aimAssist && dist <= W.ASSIST_RANGE;
+    if ((!guide && !lock) || dist < 15 || (v.flags & PF_PROTECTED) !== 0) return;
     const l = vc.copy(this.lead).applyQuaternion(qa.copy(this.quat).invert());
     const inside = l.z < 0 && Math.abs(Math.atan2(l.x, -l.z)) < half && Math.abs(Math.atan2(l.y, -l.z)) < half;
-    this.assistState = inside ? 2 : 1;
     for (let k = 1; k <= 6; k++) {
       const f = k / 7, y = this.pos.y + this.lead.y * f;
-      if (y < 1100 && y < terrainHeight(this.pos.x + this.lead.x * f, this.pos.z + this.lead.z * f)) { this.assistState = 3; break; }
+      if (y < 1100 && y < terrainHeight(this.pos.x + this.lead.x * f, this.pos.z + this.lead.z * f)) { this.leadBlocked = true; break; }
     }
+    // 4 and 5: the gun lock is steering here (5 = on the aim point); the rounds fly straight.
+    this.assistState = this.leadBlocked ? 3 : this.gl.phase === 'locked' && lock ? (inside ? 5 : 4) : guide ? (inside ? 2 : 1) : 0;
   }
 
   /** Missile lock logic plus everything drawn on the HUD canvas. */
@@ -938,10 +959,17 @@ export class Session {
       let sel = this.planes.get(this.targetSel) ?? null;
       if (sel && (!sel.shown || this.isFriend(sel.id))) { sel = null; this.targetSel = -1; }
       let best = -1, bestAng = W.LOCK_CONE, lead: PlaneView | null = null, leadAng = 0.45;
+      // Gun lock, from the same pass: the enemy nearest the crosshair that may be acquired, and whether the current one still holds.
+      const gl = this.gl, G = GUN_LOCK, tracking = gl.phase === 'locked';
+      let glBest = -1, glAng: number = G.cone, glHeld = false, glChosen = -1;
       for (const v of this.planes.values()) {
         if (!v.shown || this.isFriend(v.id)) continue;
         vb.subVectors(v.pos, this.pos);
         const dist = vb.length(), ang = fwd.angleTo(vb);
+        if ((v.flags & PF_PROTECTED) === 0) {
+          if (dist < G.range && ang < G.cone) { if (ang < glAng) { glAng = ang; glBest = v.id; } if (v === sel) glChosen = v.id; }
+          if (v.id === gl.id) glHeld = tracking ? dist < G.trackRange && ang < G.trackCone : dist < G.range && ang < G.cone;
+        }
         if (canLock && dist < W.LOCK_RANGE && ang < W.LOCK_CONE) {
           if (v === sel) { best = v.id; bestAng = -1; } else if (ang < bestAng) { bestAng = ang; best = v.id; }
         }
@@ -959,21 +987,26 @@ export class Session {
 
       // Ground: every site that matters has a pointer above it; the structures of nearby sites are marked one by one.
       // Only a few carry words, so the sky does not fill with labels; the radar shows the rest.
+      const set = g.settings;
       for (const o of this.objs) {
-        const st = o.s, d = Math.hypot(st.x - this.pos.x, st.z - this.pos.z), friend = this.friendlySite(st), inside = d < st.r + 500;
+        const st = o.s, flat = Math.hypot(st.x - this.pos.x, st.z - this.pos.z), d = Math.hypot(flat, st.y - this.pos.y), friend = this.friendlySite(st), inside = flat < st.r + 500;
+        // Labels fade out towards the pilot's distance limit; the tracked site keeps its pointer, without the words.
+        const fade = labelFade(d, set.objRange);
         hud.objective(vb.set(st.x, st.y + (o.major ? 105 : 75), st.z), {
           name: st.name, dist: d, frac: this.siteAlive[st.id] / st.targets.length, friend, major: o.major, tracked: o.tracked, edge: o.edge,
           note: o.major || o.tracked ? this.siteNote(st) || SITE_LABEL[st.kind] : '',
           // Over the site itself its structures carry the markers; far off, a name is enough unless the site matters.
           brief: inside || (!o.major && !o.tracked && d > 4500),
+          alpha: o.tracked ? 1 : fade, words: o.tracked ? fade : 1, showName: set.objNames, showDist: set.objDist, showHealth: set.objHealth,
         });
       }
       let labels = 0;
-      for (const t of this.near) {
-        const d = vb.set(t.x, t.y + 6, t.z).distanceTo(this.pos), friend = this.friendlyTarget(t);
-        const named = !friend && labels < 4 && d < 1300 && fwd.angleTo(vc.subVectors(vb, this.pos)) < 0.5;
+      if (set.objLabels !== 'off') for (const t of this.near) {
+        const d = vb.set(t.x, t.y + 6, t.z).distanceTo(this.pos), friend = this.friendlyTarget(t), fade = labelFade(d, set.objRange);
+        if (fade <= 0 || (friend && set.objLabels === 'enemy') || (set.objLabels === 'major' && !isMajor(SITES[t.site].kind))) continue;
+        const named = !friend && set.objNames && labels < 4 && d < 1300 && fwd.angleTo(vc.subVectors(vb, this.pos)) < 0.5;
         if (named) labels++;
-        hud.groundMarker(vb, named ? TARGET_KINDS[t.type].name : '', d, this.targetHp[t.id] / 100, friend);
+        hud.groundMarker(vb, named ? TARGET_KINDS[t.type].name : '', d, this.targetHp[t.id] / 100, friend, set.objBars, set.objDist, fade);
       }
       if (this.impactOk) hud.impact(this.impact);
       // The nearest field that will take this aircraft, once there is something to fix or reload.
@@ -999,13 +1032,36 @@ export class Session {
           + (left === 0 ? ' · DESTROYED' : practice ? '' : ` · bonus ${s.bonus} coins`);
       }
 
-      // Guns: the selected enemy if it is in front, otherwise whoever is nearest the crosshair.
-      const gunAt = sel && fwd.angleTo(vb.subVectors(sel.pos, this.pos)) < 0.6 && sel.pos.distanceTo(this.pos) < 1400 ? sel : lead;
+      // Gun lock: step it with what this frame found. The aim point it steers to is last frame's, like everything the pilot sees.
+      // Ground in the line of fire rules a target out for half a second after it clears, so a ridge does not make the ring flicker.
+      const glWant = gl.id >= 0 ? gl.id : glChosen >= 0 ? glChosen : glBest;
+      if (this.leadBlocked && this.leadId === glWant) { this.glHidId = glWant; this.glHidT = 0.5; } else if (this.glHidT > 0) this.glHidT -= dt;
+      const was = gl.phase, ev = stepGunLock(gl, dt, {
+        on: (g.settings.gunLock || this.gunLockLesson) && this.match?.phase !== 'ended', best: glBest, held: glHeld, chosen: glChosen,
+        blocked: this.glHidT > 0 && this.glHidId === glWant, manual: this.glManual, cancel: g.input.actHit('gunCancel'), ground: this.glGround,
+      });
+      if (ev === 'locked') {
+        g.sfx.gunLock();
+        // From here a firm move of the pointer or the mouse takes the aircraft back; remember where they were.
+        this.glRefX = g.input.px; this.glRefY = g.input.py; this.glRefAim.copy(this.aim);
+        this.glLim.dive = keyFlight(g.settings.control) ? this.holdPitch < DIVE_KEEP : this.aimPitch < DIVE_KEEP;
+        this.glLim.noDown = false; this.glGround = false;
+      } else if (ev) {
+        hud.center('', GUN_LOCK_END[ev], 1300);
+        // Mouse aim: the aim point goes with the nose, so the aircraft does not swing back to where the mouse last pointed.
+        if (g.settings.control === 'mouseAim') { this.aimYaw = Math.atan2(-fwd.x, -fwd.z); this.aimPitch = Math.asin(clamp(fwd.y, -1, 1)); }
+        this.glGround = false;
+      } else if (gl.phase === 'acquiring' && (was !== 'acquiring' || (this.glTickT -= dt) <= 0)) { this.glTickT = 0.5; g.sfx.gunTick(); }
+      const locked = gl.id >= 0 ? this.planes.get(gl.id) ?? null : null;
+      if (locked?.shown) hud.gunRing(locked.pos, locked.pos.distanceTo(this.pos), gl.phase === 'locked' ? gl.t / G.hold : gl.t / G.time, gl.phase === 'locked');
+
+      // Guns: the aircraft the gun lock is on, else the selected enemy if it is in front, otherwise whoever is nearest the crosshair.
+      const gunAt = locked?.shown ? locked : sel && fwd.angleTo(vb.subVectors(sel.pos, this.pos)) < 0.6 && sel.pos.distanceTo(this.pos) < 1400 ? sel : lead;
       if (gunAt) {
         this.aimAt(gunAt, dt);
         if (this.leadId >= 0) hud.aimBox(vb.copy(this.pos).add(this.lead), this.leadHalf, this.assistState);
-      } else this.leadId = -1;
-      hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2);
+      } else { this.leadId = -1; this.leadBlocked = false; }
+      hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2 || this.assistState === 5, gl.phase === 'cooldown' ? gl.t / G.cooldown : 0);
       if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));
       if (g.settings.minimap) {
         const map = hud.map, zoom = g.settings.mapZoom, me = this.roster.get(this.myId)?.[2] ?? -1, teams = isTeamMode(this.match?.mode);

@@ -12,7 +12,7 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 - Keyboard-only flying by default (no mouse or trackpad needed), with rebindable keys; mouse flight is optional
 - Machine guns, homing missiles you can out-turn or decoy with flares, bombs, and destructible ground targets defended by anti-aircraft guns
 - Repairs and resupply at friendly airfields, bonuses for destroying several ground targets in one bombing run
-- Flight School: eight short optional lessons that work offline
+- Flight School: nine short optional lessons that work offline
 - Spectate other pilots while waiting to respawn
 - Coins for kills, assists, ground targets and finished matches; five-level upgrades for each aircraft in the Hangar
 - Progress is saved without any account or sign-up
@@ -52,11 +52,13 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 **Sides.** Your own side is always blue and listed first as YOUR TEAM; the enemy is always red, on aircraft, markers, the minimap, bases and the scoreboard alike.
 
-**Finding targets.** Every site has a pointer in the sky above it: red for a target, blue for friendly, with its name, distance and how much is still standing. Headquarters, airfields, harbours and fleets have a larger pointer. The site being tracked has white corner marks, and an arrow at the edge of the screen points to it when it is out of view; `O` tracks the next site out. On the ground, sites stand on a contrasting compound with a red or blue band round it. *Settings > Objective markers* chooses All nearby, Key objectives or Off.
+**Finding targets.** Every site has a pointer in the sky above it: red for a target, blue for friendly, with its name, distance and how much is still standing. Headquarters, airfields, harbours and fleets have a larger pointer. The site being tracked has white corner marks, and an arrow at the edge of the screen points to it when it is out of view; `O` tracks the next site out. On the ground, sites stand on a contrasting compound with a red or blue band round it. *Settings > Ground objective labels* (main menu or pause menu) chooses what is labelled: All objectives, Enemy objectives only, Major objectives only or Off; how far away a label is shown (0.25, 0.5, 1, 2, 3 or 5 km, or Unlimited; 2 km and All by default, measured in a straight line from the aircraft, fading out near the limit); and separate switches for names, distances, health percentages, structure health bars, edge-of-screen arrows and markers on destroyed sites. Changes apply at once and are remembered. The labels are only labels: buildings, collisions, combat and the minimap are unaffected. The site you are tracking keeps a bare pointer beyond the limit, and the edge arrows have their own switch.
 
 **Steering with the trackpad or mouse.** The main menu has a *Steer with* switch: **WASD keys** or **Trackpad / mouse**. In trackpad mode the aircraft flies toward the pointer: left and right of centre turns (tighter the farther out), above and below centre climbs and dives, and the centre flies straight and level. The pointer is never captured. Click fires, right click launches a missile, and every other key still works. **Settings** also keeps the two captured-mouse modes (mouse aim and virtual stick).
 
 **Aim assist.** A green box marks where to aim so gunfire meets the enemy. While the crosshair is inside the box, the server guides the rounds onto that enemy; outside it, rounds fly straight as before. It never steers the aircraft, does not work through terrain, on team-mates or on spawn-protected aircraft, and can be switched off in Settings.
+
+**Gun Lock Assist.** Keep an enemy within about 10° of the crosshair and closer than 800 m for five seconds: a yellow ring fills round it, with a quiet tick, and turns green with a tone when the lock is on. For up to eight seconds the aircraft then eases its own nose toward the green aim box (where the rounds will meet the enemy, not where the enemy is now), using at most 65 % of its turning power. You still fire, and you keep the throttle, roll and stick. While a lock is steering, the rounds are **not** guided, so the two aids never add up. The lock ends when the time is up, when the enemy gets more than about 20° off the nose or beyond 900 m, goes behind terrain or is shot down, when you steer firmly yourself, or when you press `Z` (rebindable); then it rests for four seconds and must be acquired again. It never takes a team-mate or a spawn-protected aircraft, never steers you down toward the ground, and leaves a dive of your own alone. An enemy escapes by turning hard. It is on by default and has its own switch in Settings, separate from aim assist. It only moves your own stick: the server simulates and validates everything exactly as before.
 
 **Sound.** Settings has a master volume, a sound-effects volume, an engine sound switch and an engine volume. Switching the engine off silences the hum immediately and leaves every other sound alone.
 
@@ -64,7 +66,7 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 **Repairs and resupply.** The green box around a friendly runway is a service zone. Fly through it low and slowly (below 220 m and 430 km/h), or land, and the hull, ammunition, missiles, bombs and flares come back over a few seconds. Service pauses if you are being shot at or have just fired. In team games the enemy base will not serve you.
 
-**Flight School.** *Flight School* on the main menu teaches all of this in eight short lessons. Skip or repeat any of them; nothing in it earns coins or XP.
+**Flight School.** *Flight School* on the main menu teaches all of this in nine short lessons, including one on Gun Lock Assist. Skip or repeat any of them; nothing in it earns coins or XP.
 
 ## Ground assault
 
