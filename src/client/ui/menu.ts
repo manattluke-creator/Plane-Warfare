@@ -149,7 +149,7 @@ export class Menu {
     // Steering is offered twice (main menu and settings); both controls show the same choice.
     const steer = (v: string): void => { this.s.control = v as ControlMode; save(); setSteer(v); setControl(v); this.stopCapture(); this.buildBinds(); };
     const setSteer = seg('steer', this.s.control, steer), setControl = seg('set-control', this.s.control, steer);
-    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume' | 'sfxVol' | 'engineVol' | 'festiveVol', fmt: (v: number) => string): void => {
+    const range = (id: string, key: 'sensitivity' | 'fov' | 'volume' | 'sfxVol' | 'engineVol' | 'festiveVol' | 'chatOpacity' | 'chatSize' | 'chatSecs', fmt: (v: number) => string): void => {
       const input = $<HTMLInputElement>(id), out = $(`${id}-v`);
       input.value = String(this.s[key]);
       out.textContent = fmt(this.s[key]);
@@ -158,7 +158,7 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | 'festive' | (typeof OBJ_TOGGLES)[number]): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | 'festive' | 'chat' | 'chatClean' | (typeof OBJ_TOGGLES)[number]): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
@@ -177,6 +177,15 @@ export class Menu {
     this.setCamera = seg('set-camera', String(this.s.camera), (v) => { this.s.camera = Number(v); saveSettings(this.s); });
     check('set-minimap', 'minimap');
     check('set-fps', 'showFps');
+    check('set-chat', 'chat');
+    check('set-chatclean', 'chatClean');
+    range('set-chatopacity', 'chatOpacity', (v) => `${Math.round(v * 100)}%`);
+    range('set-chatsize', 'chatSize', (v) => `${v} px`);
+    range('set-chatsecs', 'chatSecs', (v) => `${v} s`);
+    const blocked = (): void => { const n = this.game.chat.blockedCount; $('set-chatblocked').textContent = n ? `${n} blocked player${n === 1 ? '' : 's'}` : 'No blocked players'; $<HTMLButtonElement>('set-chatunblock').disabled = n === 0; };
+    $('set-chatunblock').addEventListener('click', () => { this.game.chat.unblockAll(); blocked(); });
+    for (const b of document.querySelectorAll('[data-panel="settings"]')) b.addEventListener('click', blocked);
+    blocked();
 
     this.root.addEventListener('click', (e) => {
       this.game.sfx.unlock();

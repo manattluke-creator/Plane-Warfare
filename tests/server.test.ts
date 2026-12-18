@@ -55,6 +55,8 @@ class Bot {
   tok = ''; notice = '';
   /** Room codes the party leader asked this pilot to follow into, and the social nudges received. */
   follows: string[] = []; nudges: string[] = [];
+  /** Chat lines delivered to this pilot, and notes about their own chat. */
+  chats: { id: number; n: string; ch: number; m: string }[] = []; notes: string[] = [];
   private seq = 0;
   private waiters: { ok: (m: ServerMessage) => void; types: string[] }[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -83,6 +85,8 @@ class Bot {
       else if (m.t === 'profile') { this.profile = m; if (!m.acct) this.save = m.save; }
       else if (m.t === 'acct') this.notice = m.state;
       else if (m.t === 'follow') this.follows.push(m.code);
+      else if (m.t === 'chat') this.chats.push({ id: m.id, n: m.n, ch: m.ch, m: m.m });
+      else if (m.t === 'chatno') this.notes.push(m.why);
       else if (m.t === 'social') this.nudges.push(`${m.k ?? ''}:${m.from ?? ''}`);
       const i = this.waiters.findIndex((w) => w.types.includes(m.t));
       if (i >= 0) this.waiters.splice(i, 1)[0].ok(m);
@@ -974,4 +978,88 @@ test('Christmas event: its own rooms on its own map, a shared escort of people a
   const d = await new Bot('Elf Four').connect();
   assert.equal((await d.enter({ t: 'join', code: solo.code })).mode, 'xmas');
   for (const x of [a, b, c, d, q]) x.close();
+});
+
+test('text chat over the network: All reaches the match and nobody else, Team reaches one side, and the server filters, limits and takes reports', { timeout: 40_000 }, async () => {
+  const [a, b, c, d, out, idle] = await Promise.all(['ChatA', 'ChatB', 'ChatC', 'ChatD', 'ChatOut', 'ChatIdle'].map((n) => new Bot(n).connect()));
+  const w = await a.enter({ t: 'create', mode: 'tdm', name: 'Chat room', pub: false, bots: false });
+  for (const x of [b, c, d]) await x.enter({ t: 'join', code: w.code });
+  await out.enter({ t: 'create', mode: 'ffa', name: 'Elsewhere', pub: false, bots: false });
+  const room = [a, b, c, d];
+  await until(() => room.every((x) => x.roster.length === 4 && (x.me()?.[2] ?? -1) >= 0), 3000, 'four pilots on two sides');
+  const side = (x: Bot): number => x.me()![2];
+  const mates = room.filter((x) => side(x) === side(a)), others = room.filter((x) => side(x) !== side(a));
+  assert.ok(mates.length >= 2 && others.length >= 1, 'two sides');
+  const last = (x: Bot): string => x.chats.at(-1)?.m ?? '';
+  const settle = (): Promise<void> => sleep(650);
+
+  // All chat: everyone in the room, as plain text, with the sender's id and callsign set by the server. Guests can talk.
+  a.send({ t: 'chat', ch: 0, m: '  hello   <b>all</b> \n ', id: 99, n: 'Somebody Else' });
+  await until(() => room.every((x) => x.chats.length === 1), 2000, 'all chat delivered');
+  for (const x of room) assert.deepEqual(x.chats[0], { id: a.id, n: 'ChatA', ch: 0, m: 'hello <b>all</b>' });
+  assert.equal(a.profile?.acct, undefined, 'the sender is a guest');
+  // Team chat: only the sender's side.
+  await settle();
+  a.send({ t: 'chat', ch: 1, m: 'team only' });
+  await until(() => mates.every((x) => last(x) === 'team only'), 2000, 'team chat delivered');
+  await sleep(250);
+  assert.ok(mates.every((x) => x.chats.at(-1)!.ch === 1) && others.every((x) => x.chats.length === 1), 'the other side never sees it');
+  // The other side has its own team channel.
+  others[0].send({ t: 'chat', ch: 1, m: 'their plan' });
+  await until(() => others.every((x) => last(x) === 'their plan'), 2000, 'the other side\'s team chat');
+  await sleep(250);
+  assert.ok(mates.every((x) => last(x) === 'team only'));
+  // Slurs are masked for everyone, swearing is not.
+  await settle();
+  b.send({ t: 'chat', ch: 0, m: 'what a ch1nk move, damn' });
+  await until(() => room.every((x) => last(x) === 'what a **** move, damn'), 2000, 'masked');
+  // Threats and personal details are refused: only the sender hears about it.
+  const seen = room.map((x) => x.chats.length);
+  c.send({ t: 'chat', ch: 0, m: 'i know where you live' });
+  await until(() => c.notes.includes('threat'), 2000, 'threat refused');
+  await settle();
+  c.send({ t: 'chat', ch: 0, m: 'call me on 555-867-5309' });
+  await until(() => c.notes.includes('private'), 2000, 'personal details refused');
+  // Too long is cut to 250 characters; junk is ignored.
+  await settle();
+  d.send({ t: 'chat', ch: 0, m: 'x'.repeat(5000) });
+  await until(() => room.every((x) => last(x).length === 250), 2000, 'cut to length');
+  for (const junk of [{ t: 'chat' }, { t: 'chat', m: 42 }, { t: 'chat', ch: 'x', m: {} }, { t: 'chat', m: '   ' }, { t: 'report' }, { t: 'report', id: 'x' }, { t: 'report', id: d.id }]) d.send(junk);
+  await sleep(300);
+  assert.deepEqual(room.map((x) => x.chats.length), seen.map((n) => n + 1), 'nothing else was delivered');
+  assert.deepEqual([d.notes, b.notes], [[], []]);
+  // Another room and the lobby hear nothing, and cannot speak into this room.
+  out.send({ t: 'chat', ch: 0, m: 'anyone there' });
+  await until(() => last(out) === 'anyone there', 2000, 'the other room has its own chat');
+  await settle();
+  out.send({ t: 'chat', ch: 1, m: 'no teams here' });
+  await until(() => out.notes.includes('noteam'), 2000, 'no team channel without teams');
+  idle.send({ t: 'chat', ch: 0, m: 'from the lobby' });
+  await sleep(300);
+  assert.equal(out.chats.length, 1);
+  assert.equal(idle.chats.length + idle.notes.length, 0);
+  assert.ok(room.every((x) => !x.chats.some((m) => /anyone|lobby|teams here/.test(m.m))));
+  // Rate limit: a flood is mostly dropped, and the sender is told.
+  const before = b.chats.length;
+  for (let i = 0; i < 25; i++) { a.send({ t: 'chat', ch: 0, m: `spam ${i}` }); await sleep(40); }
+  await sleep(300);
+  assert.ok(b.chats.length - before <= 3, `${b.chats.length - before} of 25 got through`);
+  assert.ok(a.notes.includes('fast'));
+  // Reports: acknowledged, logged by the server, and three different reporters pause that pilot's chat.
+  for (const x of [b, c]) x.send({ t: 'report', id: a.id });
+  await until(() => b.notes.includes('reported') && c.notes.includes('reported'), 2000, 'reports acknowledged');
+  b.send({ t: 'report', id: a.id }); // the same reporter twice counts once
+  await sleep(200);
+  assert.ok(!a.notes.includes('muted'));
+  d.send({ t: 'report', id: a.id });
+  await until(() => a.notes.includes('muted'), 2000, 'chat paused after three reports');
+  const n = c.chats.length;
+  a.send({ t: 'chat', ch: 0, m: 'still here?' });
+  await sleep(300);
+  assert.equal(c.chats.length, n, 'a paused pilot is not heard');
+  // Everyone else carries on, and the game was never disturbed.
+  await settle();
+  c.send({ t: 'chat', ch: 0, m: 'gg' });
+  await until(() => room.every((x) => last(x) === 'gg'), 2000, 'chat still works');
+  assert.ok(room.every((x) => !x.closed));
 });

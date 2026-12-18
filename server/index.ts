@@ -6,6 +6,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import { CH_ALL, CH_TEAM, ChatLimiter, moderate, tidy, type ChatNote } from '../src/shared/chat.ts';
 import { AIRCRAFT, UPGRADE_CATS, cleanLevels, grantEvent, ownsAircraft, upgradeCost, upgradeFits, upgradeMax } from '../src/shared/aircraft.ts';
 import {
   MODE_NAME, PROTOCOL_VERSION, sanitizeName,
@@ -41,6 +42,8 @@ interface Client {
   asked: string;
   room: GameRoom | null; pid: number;
   msgs: number; alive: boolean;
+  /** Chat: this sender's allowance, their last few messages (kept only to go with a report), until when their chat is paused, who has reported them and how many reports they have made. */
+  chat: ChatLimiter; said: string[]; chatOff: number; flags: Set<Client>; reports: number;
   profile: Profile | null; dirty: boolean;
   /** Requests are handled one at a time, in order, because signing in to an account waits for the database. */
   queue: Promise<void>; gone: boolean;
@@ -742,6 +745,8 @@ function leaveRoom(c: Client, keepSlot: boolean): void {
     room.removePlayer(c.pid);
   }
   c.room = null; c.pid = -1;
+  // Reports and the lines kept for them belong to the room that was left.
+  c.flags.clear(); c.said = [];
 }
 
 function joinRoom(c: Client, room: GameRoom): void {
@@ -896,6 +901,12 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
     case 'vote':
       c.room?.vote(c.pid, m.m);
       break;
+    case 'chat':
+      chat(c, m.ch, m.m);
+      break;
+    case 'report':
+      report(c, m.id);
+      break;
     case 'gunlock':
       c.room?.setGunLock(c.pid, Number(m.id));
       break;
@@ -905,6 +916,51 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
         c.room?.setAircraft(c.pid, c.aircraft);
       }
       break;
+  }
+}
+
+// ---- text chat --------------------------------------------------------------------------------
+// Messages go only to the people in the sender's room, and on the team channel only to the sender's side.
+// Everything is checked here: length, rate, slurs, threats and personal details. Nothing is stored; a
+// sender's last few lines are held in memory only so that a report has something to show.
+
+const CHAT_SUSPEND_MS = 10 * 60_000, CHAT_REPORTS = 3, CHAT_REPORT_LIMIT = 10;
+
+function chat(c: Client, ch: unknown, raw: unknown): void {
+  const room = c.room, p = room?.players.get(c.pid);
+  if (!room || !p) return;
+  const now = Date.now(), no = (why: ChatNote): void => send(c, { t: 'chatno', why });
+  if (now < c.chatOff) { no('muted'); return; }
+  const text = tidy(raw);
+  if (!text) return;
+  const limited = c.chat.check(now, text);
+  if (limited) { no(limited); return; }
+  const v = moderate(text);
+  if (!v.ok) { if (v.why !== 'empty') no(v.why); return; }
+  const team = Number(ch) === CH_TEAM;
+  if (team && p.team < 0) { no('noteam'); return; }
+  c.said.push(v.text);
+  if (c.said.length > 5) c.said.shift();
+  const msg = JSON.stringify({ t: 'chat', id: c.pid, n: c.name, ch: team ? CH_TEAM : CH_ALL, m: v.text } satisfies ServerMessage);
+  for (const o of members.get(room)?.values() ?? []) {
+    if (team && room.players.get(o.pid)?.team !== p.team) continue;
+    if (o.ws.readyState === o.ws.OPEN) o.ws.send(msg);
+  }
+}
+
+/** One player reports another in the same room. The report is logged for the operator; three different reporters pause that player's chat. */
+function report(c: Client, id: unknown): void {
+  const room = c.room, o = room ? members.get(room)?.get(Number(id)) : undefined;
+  if (!room || !o || o === c || c.reports >= CHAT_REPORT_LIMIT) return;
+  send(c, { t: 'chatno', why: 'reported' });
+  if (o.flags.has(c)) return;
+  c.reports++;
+  o.flags.add(c);
+  console.log(`chat report: room ${room.code}: ${JSON.stringify(c.name)} reported ${JSON.stringify(o.name)} (${o.profile?.acct ? 'registered' : 'guest'}); recent messages: ${JSON.stringify(o.said)}`);
+  if (o.flags.size >= CHAT_REPORTS && Date.now() >= o.chatOff) {
+    o.chatOff = Date.now() + CHAT_SUSPEND_MS;
+    o.flags.clear();
+    send(o, { t: 'chatno', why: 'muted' });
   }
 }
 
@@ -941,7 +997,7 @@ const wss = new WebSocketServer({
 
 wss.on('connection', (ws) => {
   if (clients.size >= MAX_CLIENTS) { ws.close(1013, 'Server full'); return; }
-  const c: Client = { ws, name: 'Pilot', asked: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, profile: null, dirty: false, queue: Promise.resolve(), gone: false };
+  const c: Client = { ws, name: 'Pilot', asked: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, chat: new ChatLimiter(), said: [], chatOff: 0, flags: new Set(), reports: 0, profile: null, dirty: false, queue: Promise.resolve(), gone: false };
   clients.add(c);
   ws.on('message', (data, isBinary) => onMessage(c, data, isBinary));
   ws.on('pong', () => { c.alive = true; });

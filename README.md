@@ -70,6 +70,19 @@ The aircraft holds the nose angle you leave it at and levels its wings when no t
 
 **Flight School.** *Flight School* on the main menu teaches all of this in ten short lessons, including one on Gun Lock Assist. Skip or repeat any of them; nothing in it earns coins or XP.
 
+## Text chat
+
+Online matches have a chat window under the kill feed in the top-right corner. It works the same for registered pilots and guests; Practice and Flight School have none.
+
+- **Keys.** Enter opens the chat box, Enter sends, Esc closes. While the box is open nothing typed, clicked or moved reaches the aircraft. Tab switches channel while typing, Page Up and Page Down scroll.
+- **Channels.** All goes to everyone in the match; Team goes only to your side (not offered in Free-for-All). The channel stays where you left it and is shown beside the text box.
+- **The window.** Each line shows the sender's rank badge and name in their team colour (your side blue, the enemy red). Messages fade after 15 seconds without activity; the arrow on the window opens the last 80 lines to scroll through.
+- **Mute, block, report.** Click a name in the opened window. Mute hides that player for the match, Block hides them in every match (the list is kept in this browser and can be cleared in Settings), Report sends their recent lines to the server log and mutes them for you. Three different players reporting the same pilot pause that pilot's chat for ten minutes.
+- **What is filtered.** Swearing, jokes and trash talk are allowed. The server always masks racial and other hate slurs, including spellings with digits, symbols, spaces or look-alike letters, and leaves ordinary words alone (Niger, raccoon, cockpit, snigger). It refuses threats that reach outside the game, telling someone to harm themselves, and personal details: phone numbers, email, street and internet addresses, somebody's real name. "I will kill you" is the game and is fine.
+- **Limits.** 250 characters a message; a burst of five, then one every two and a half seconds; no immediate repeats; hammering the key earns a fifteen-second pause.
+- **Settings.** Chat on or off, window opacity, text size, how long messages stay, and an optional swear-word filter that is off unless you switch it on.
+- Messages are relayed over the game's own WebSocket and are never stored; they are plain text from end to end.
+
 ## Ground assault
 
 The original map has 18 military sites with 228 separate targets (the newer maps have 20 to 22 sites and about 265 targets each): 2 airbases, 4 camps, 3 towns, 3 industrial complexes and 6 outposts. Each structure has its own health and coin reward and shows damaged and destroyed states. One bomb damages everything inside its blast. Destroying every target of an enemy site pays a bonus (larger for bigger and better defended sites) shared between the pilots who did the damage. Sites are rebuilt after a few minutes. Your own team's sites pay nothing. Destroying several targets in one bombing run pays extra: Double Destruction (2 targets, +15 coins), Triple Destruction (3, +30) and Mass Destruction (5, +60).

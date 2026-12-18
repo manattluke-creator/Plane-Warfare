@@ -266,6 +266,12 @@
           <label class="check"><input id="set-autolevel" type="checkbox" /> Level the wings automatically when no turn key is held</label>
           <label class="check"><input id="set-minimap" type="checkbox" /> Show the minimap (M changes its zoom)</label>
           <label class="check"><input id="set-fps" type="checkbox" /> Show performance counter</label>
+          <label class="check"><input id="set-chat" type="checkbox" /> Text chat in online matches (Enter opens it, Enter sends, Esc closes)</label>
+          <label class="field">Chat window opacity <input id="set-chatopacity" type="range" min="0.1" max="1" step="0.05" /><span id="set-chatopacity-v" class="muted"></span></label>
+          <label class="field">Chat text size <input id="set-chatsize" type="range" min="11" max="20" step="1" /><span id="set-chatsize-v" class="muted"></span></label>
+          <label class="field">Chat messages stay for <input id="set-chatsecs" type="range" min="5" max="60" step="5" /><span id="set-chatsecs-v" class="muted"></span></label>
+          <label class="check"><input id="set-chatclean" type="checkbox" /> Hide swear words in chat (slurs are always hidden for everyone)</label>
+          <div class="row"><button id="set-chatunblock" class="small">Unblock everyone</button><span class="muted" id="set-chatblocked"></span></div>
         </section>
 
         <section class="panel" id="panel-controls" hidden>
@@ -277,6 +283,7 @@
           <ul class="tips">
             <li><b>Three ways to fly:</b> choose WASD, Arrow keys or Trackpad / mouse under “Steer with” on the main menu, or in Settings (also from the pause menu). WASD: W and S climb and dive, A and D turn, ↑ and ↓ are the throttle. Arrow keys: ↑ climbs, ↓ descends, ← and → turn, W and S are the throttle. In both, Q and E roll, Space fires the guns, F launches a missile, B drops bombs and G releases a flare.</li>
             <li><b>Flying:</b> hold a turn key and the aircraft banks and turns by itself; let go and it levels out and keeps its heading. Climb or dive, then release: it holds that angle, however steep, and never pulls out of a dive by itself. Roll onto your back and pull to go down. The level key returns to straight and level flight.</li>
+            <li><b>Chat:</b> in an online match, Enter opens the chat box, Enter sends and Esc closes it; Tab switches between All and Team while typing. Nothing you type moves the aircraft. Click a name in the chat to mute, block or report that player.</li>
             <li><b>Missiles:</b> press the target key to pick an enemy, keep it near your nose until the diamond reads LOCK, then fire. Each aircraft carries a limited number per life.</li>
             <li><b>Being hunted:</b> when MISSILE flashes, turn hard across the missile's path. A late, tight break makes it overshoot.</li>
             <li><b>Bombing:</b> switch to the bomb sight camera and release when the orange circle is over a ground target. Bombs re-arm slowly.</li>

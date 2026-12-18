@@ -2,6 +2,7 @@
  * Owns the renderer, the scene and the frame loop. Outside a match it flies the selected aircraft
  * behind the menu; during one it hands each frame to the Session.
  */
+import { Chat } from './ui/chat.ts';
 import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, WebGLRenderer, type Object3D } from 'three';
 import { aircraftDef } from '../shared/aircraft.ts';
 import type { ServerMessage } from '../shared/protocol.ts';
@@ -43,6 +44,8 @@ export class Game {
   tutorial: Tutorial | null = null;
   onSessionEnd: ((reason?: string) => void) | null = null;
   onPause: (() => void) | null = null;
+  /** Text chat of an online match. */
+  chat!: Chat;
 
   /** Latest measurements, also read by automated tests. */
   readonly perf = { fps: 0, draws: 0, tris: 0, scale: 1, frameMs: 0, worstMs: 0, cpuMs: 0 };
@@ -82,7 +85,8 @@ export class Game {
     this.hud = new Hud($('hud'), this.camera);
     this.input = new Input(canvas, activeKeys(this.settings));
     // Mouse flight pauses when the pointer is released; keyboard flight never captures it (Esc pauses instead).
-    this.input.onLockChange = (locked) => { if (!locked && this.input.wantLock) this.pause(); };
+    this.input.onLockChange = (locked, quiet) => { if (!locked && this.input.wantLock && !quiet) this.pause(); };
+    this.chat = new Chat($('hud'), this.input, this.settings, () => this.paused);
     this.applySettings();
     addEventListener('resize', () => this.resize());
     this.resize();
@@ -115,6 +119,7 @@ export class Game {
     document.body.classList.toggle('no-map', !s.minimap);
     this.sfx.setVolume(s.volume);
     this.stats.hidden = !s.showFps;
+    this.chat?.apply();
     this.resize();
   }
 
@@ -275,6 +280,9 @@ export class Game {
     this.link = link;
     this.setMap(welcome.map ?? 0);
     this.session = new Session(this, link, welcome);
+    const session = this.session;
+    if (link.online) this.chat.attach({ me: welcome.id, who: (id) => session.who(id), send: (o) => link.sendJson(o) });
+    else this.chat.detach();
     this.camera.clearViewOffset();
     this.camera.fov = this.settings.fov;
     this.camera.updateProjectionMatrix();
@@ -293,6 +301,7 @@ export class Game {
   pause(): void {
     if (!this.session || this.paused) return;
     this.paused = true;
+    this.chat.close();
     this.input.enabled = false;
     this.input.clear();
     this.input.unlock();
@@ -310,6 +319,7 @@ export class Game {
     this.tutorial = null;
     this.session.dispose();
     this.session = null;
+    this.chat.detach();
     this.clearStage();
     this.link = null;
     this.paused = false;
@@ -334,6 +344,7 @@ export class Game {
       // A paused practice flight stands still; an online match cannot, the server keeps flying it.
       if (!this.paused || this.link?.online) { this.session.update(dt); this.tutorial?.update(dt); }
     } else this.flyShowcase(dt);
+    this.chat.update(now);
     this.fx.update(dt);
     this.world.update(this.camera.position, this.session?.focus() ?? null, this.session?.supplyMask() ?? 0, this.session?.supplyPulse() ?? 0);
     if ((this.cullT -= dt) <= 0) { this.cullT = 0.5; this.targets.cull(this.camera.position, this.quality.viewDist); }

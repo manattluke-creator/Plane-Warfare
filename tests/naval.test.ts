@@ -431,9 +431,9 @@ test('Practice Mode: a target ship to shoot at, any ship to sail, and never a co
   assert.deepEqual(s.rewards, [], 'Practice never pays');
 });
 
-test('the Update Log leads with Naval Warfare', () => {
-  const u = UPDATES[0], text = JSON.stringify(u);
-  assert.equal(u.title, 'Naval Warfare');
-  assert.ok(Number(u.version) > Number(UPDATES[1].version));
+test('the Update Log has the Naval Warfare entry', () => {
+  const i = UPDATES.findIndex((x) => x.title === 'Naval Warfare'), u = UPDATES[i], text = JSON.stringify(u);
+  assert.ok(u, 'listed');
+  assert.ok(Number(u.version) > Number(UPDATES[i + 1].version));
   for (const word of ['Patrol Boat', 'Destroyer', 'Battleship', 'Naval Training', 'naval base', 'upgrades']) assert.ok(text.toLowerCase().includes(word.toLowerCase()), word);
 });

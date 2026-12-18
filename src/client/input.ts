@@ -10,6 +10,9 @@ export class Input {
   locked = false;
   /** Mouse flight modes capture the pointer on click; keyboard flight never needs to. */
   wantLock = false;
+  /** Set while the pilot is typing a chat message: nothing pressed, clicked or moved counts as flying. */
+  muted = false;
+  private quiet = false;
   mouseX = 0;
   mouseY = 0;
   wheel = 0;
@@ -17,7 +20,8 @@ export class Input {
   px = 0;
   py = 0;
   buttons = 0;
-  onLockChange: ((locked: boolean) => void) | null = null;
+  /** `quiet` is true when the game itself let the pointer go (to type), not the pilot. */
+  onLockChange: ((locked: boolean, quiet: boolean) => void) | null = null;
   private binds: KeyMap;
   private keys = new Set<string>();
   private keyHits = new Set<string>();
@@ -28,7 +32,7 @@ export class Input {
     this.el = el;
     this.binds = binds;
     addEventListener('keydown', (e) => {
-      if (!this.enabled || e.ctrlKey || e.metaKey) return;
+      if (!this.enabled || this.muted || e.ctrlKey || e.metaKey) return;
       // Keys the game uses must not also act on the page: arrows and Space scroll it, Tab moves the focus.
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow') || this.bound(e.code)) e.preventDefault();
       if (!e.repeat) this.keyHits.add(e.code);
@@ -37,13 +41,14 @@ export class Input {
     addEventListener('keyup', (e) => this.keys.delete(e.code));
     addEventListener('blur', () => { this.keys.clear(); this.buttons = 0; });
     el.addEventListener('mousedown', (e) => {
-      if (!this.enabled) return;
+      if (!this.enabled || this.muted) return;
       if (this.wantLock && !this.locked) { this.lock(); return; }
       this.buttons |= 1 << e.button;
       this.buttonHits |= 1 << e.button;
     });
     addEventListener('mouseup', (e) => { this.buttons &= ~(1 << e.button); });
     addEventListener('mousemove', (e) => {
+      if (this.muted) return;
       this.px = (e.clientX / Math.max(1, innerWidth)) * 2 - 1;
       this.py = (e.clientY / Math.max(1, innerHeight)) * 2 - 1;
       if (!this.locked) return;
@@ -51,7 +56,7 @@ export class Input {
       this.mouseY += e.movementY;
     });
     el.addEventListener('wheel', (e) => {
-      if (!this.enabled) return;
+      if (!this.enabled || this.muted) return;
       e.preventDefault();
       this.wheel += Math.sign(e.deltaY);
     }, { passive: false });
@@ -59,7 +64,9 @@ export class Input {
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === el;
       if (!this.locked) this.buttons = 0;
-      this.onLockChange?.(this.locked);
+      const quiet = this.quiet && !this.locked;
+      if (!this.locked) this.quiet = false;
+      this.onLockChange?.(this.locked, quiet);
     });
   }
 
@@ -77,6 +84,13 @@ export class Input {
 
   unlock(): void {
     if (document.pointerLockElement === this.el) document.exitPointerLock();
+  }
+
+  /** Lets the pointer go without that counting as the pilot pausing (the chat box needs the cursor). */
+  release(): void {
+    if (document.pointerLockElement !== this.el) return;
+    this.quiet = true;
+    document.exitPointerLock();
   }
 
   /** Switches to another set of keys (the flight controls were changed). Anything held is let go, so no key is left stuck down. */

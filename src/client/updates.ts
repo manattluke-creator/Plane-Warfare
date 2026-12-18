@@ -22,6 +22,20 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '3.1', date: '2026-12-18', title: 'Multiplayer Chat',
+    summary: 'Talk to the other pilots in your match, or just to your team.',
+    features: [
+      'Text chat in every online match, for registered pilots and guests alike. Press Enter to open the chat box, Enter again to send, Esc to close. Nothing you type moves or fires your aircraft.',
+      'Two channels: All (everyone in the match) and Team (only your side). Tab switches while you type, or click All or Team on the chat window.',
+      'The chat window sits under the kill feed in the top-right corner. Messages show the sender\'s rank badge and name in their team colour, fade after 15 seconds, and the arrow on the window opens the recent messages to scroll through.',
+      'Click a name in the chat to mute that player for the match, block them in every match, or report them.',
+      'Chat settings: switch chat off, set the window opacity, text size and how long messages stay, and an optional swear-word filter (off unless you turn it on).',
+    ],
+    improvements: [
+      'Swearing, jokes and trash talk are fine. Slurs are always hidden, real-world threats and personal details such as phone numbers and addresses are not sent, and messages are limited to 250 characters and a sensible rate.',
+    ],
+  },
+  {
     version: '3.0', date: '2026-12-18', title: 'Naval Warfare',
     summary: 'Take a warship to sea: three ship classes, naval bases and a fleet for each side.',
     features: [

@@ -225,6 +225,9 @@ export class Session {
     hideEventResult();
   }
 
+  /** The roster row of a player in this match (name, team, rank and so on), if they are still in it. */
+  who(id: number): RosterRow | undefined { return this.roster.get(id); }
+
   // ---- network ----------------------------------------------------------------------------
 
   private onMessage(m: Incoming): void {
@@ -257,6 +260,12 @@ export class Session {
         this.rosterDirty = true;
         break;
       }
+      case 'chat':
+        this.game.chat.receive(m);
+        break;
+      case 'chatno':
+        this.game.chat.note(m.why);
+        break;
       case 'xmas':
         this.xm = m;
         this.santaAlert(m.max > 0 ? m.hp / m.max : 1);

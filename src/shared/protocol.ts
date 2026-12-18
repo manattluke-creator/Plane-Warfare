@@ -166,6 +166,10 @@ export type ServerMessage =
   | ({ t: 'profile' } & ProfileMessage)
   /** The session presented with `hello` could not be used: it ended, or the account service is not answering. */
   | { t: 'acct'; state: 'expired' | 'unavailable' }
+  /** A chat message for this pilot: the sender's player id and callsign, the channel (0 = everyone in the match, 1 = the sender's team) and the text, already moderated. Plain text. */
+  | { t: 'chat'; id: number; n: string; ch: number; m: string }
+  /** A note about chat for this pilot alone: why a message was not sent, or that a report was received (a key of CHAT_NOTES). */
+  | { t: 'chatno'; why: string }
   | { t: 'error'; msg: string };
 
 export interface InputPacket {
