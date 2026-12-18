@@ -296,8 +296,9 @@ export const UPGRADE_CATS = ['engine', 'speed', 'accel', 'agility', 'armor', 'gu
 export type UpgradeCat = (typeof UPGRADE_CATS)[number];
 export const UPGRADE_MAX = 5;
 /**
- * Gun Lock Range: how far away Gun Lock Assist may acquire an enemy, per level. The first is what every aircraft has.
- * It changes only where the steering aid may start: rounds fly exactly as far, as hard and as straight as before.
+ * Gun Lock Range, per level; the first is what every aircraft has. A lock is acquired under the aim-assist box, whose own
+ * range is shorter than any of these, so in practice this is how far a lock that is on will hold (times GUN_LOCK_TRACK).
+ * Rounds fly exactly as far, as hard and as straight as before.
  */
 export const GUN_LOCK_RANGES = [1000, 1500, 2000, 2300, 2600, 2900, 3200, 3500, 3750, 4000];
 /** To acquire: the enemy within this angle of the nose (rad, 10 degrees) for this long (s); once locked it may wander to the wider angle. */
@@ -318,7 +319,7 @@ export const UPGRADE_INFO: Record<UpgradeCat, { name: string; desc: string }> = 
   missiles: { name: 'Missile capacity', desc: 'Carries more homing missiles and re-arms the rails a little faster.' },
   bombs: { name: 'Bomb capacity', desc: 'Carries more bombs and re-arms them a little faster.' },
   reload: { name: 'Reload speed', desc: 'Guns, missile rails and bombs re-arm faster.' },
-  gunLock: { name: 'Gun Lock Range', desc: 'Gun Lock Assist can acquire an enemy from farther away. The guns themselves do not change.' },
+  gunLock: { name: 'Gun Lock Range', desc: 'A gun lock, once acquired under the aim-assist box, holds on an enemy out to this range. The guns themselves do not change.' },
 };
 const COSTS = [150, 250, 400, 600, 900];
 /** Gun Lock Range has nine steps: the same first five prices, then dearer; the last costs about what a late aircraft does. */

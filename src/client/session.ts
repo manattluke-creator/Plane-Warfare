@@ -101,8 +101,8 @@ export class Session {
   private glHidId = -1; private glHidT = 0;
   /** The room has refused the gun lock this client reported. */
   private glDenied = false;
-  /** While idle: the enemy the gun lock would take, which is given the aim box. And whether the green box was drawn last frame. */
-  private glCand = -1; private glBox = false;
+  /** The aim-assist box (the green lead box, as it has always been drawn) was on the screen last frame. */
+  private glBox = false;
   // Gun Lock Assist: its state, what the pilot allows it (see GunLockLimits), whether the pilot is steering hard by
   // hand, and where the pointer or aim was when the lock took hold (moving it far from there takes the aircraft back).
   private gl = newGunLock(); private glLim: GunLockLimits = { dive: false, noDown: false }; private glGround = false; private glGuardN = 0;
@@ -939,8 +939,9 @@ export class Session {
     const dist = this.lead.length(), half = W.assistHalf(dist);
     this.leadHalf = half;
     // The gun lock works from the same aim point, whether or not the rounds are being guided.
-    // Also for the enemy a lock is about to be taken on: its box is what starts the count, out to the range bought.
-    const lock = (this.gl.id === v.id && this.gl.phase !== 'idle') || this.glCand === v.id;
+    // A lock that is on steers from the same aim point. Until then this is the aim-assist box and nothing else: its own
+    // setting, range and target, exactly as before the gun lock existed, because the lock's count hangs on it.
+    const lock = this.gl.id === v.id && this.gl.phase === 'locked';
     const guide = this.game.settings.aimAssist && dist <= W.ASSIST_RANGE;
     if ((!guide && !lock) || dist < 15 || (v.flags & PF_PROTECTED) !== 0) return;
     const l = vc.copy(this.lead).applyQuaternion(qa.copy(this.quat).invert());
@@ -952,8 +953,7 @@ export class Session {
       if (y < 1100 && y < terrainHeight(this.pos.x + this.lead.x * f, this.pos.z + this.lead.z * f)) { this.leadBlocked = true; break; }
     }
     // 4 and 5: the gun lock is steering here (5 = on the aim point); the rounds fly straight.
-    // 6: a box for acquiring a gun lock where the rounds are not guided (beyond aim-assist range, or aim assist off).
-    this.assistState = this.leadBlocked ? 3 : this.gl.phase === 'locked' && lock ? (inside && dist <= W.BULLET_SPEED * W.BULLET_LIFE ? 5 : 4) : guide ? (inside ? 2 : 1) : 6;
+    this.assistState = this.leadBlocked ? 3 : lock ? (inside && dist <= W.BULLET_SPEED * W.BULLET_LIFE ? 5 : 4) : inside ? 2 : 1;
   }
 
   /** Missile lock logic plus everything drawn on the HUD canvas. */
@@ -1047,7 +1047,8 @@ export class Session {
       // Ground in the line of fire rules a target out for half a second after it clears, so a ridge does not make the ring flicker.
       const glWant = gl.id >= 0 ? gl.id : glChosen >= 0 ? glChosen : glBest;
       if (this.leadBlocked && this.leadId === glWant) { this.glHidId = glWant; this.glHidT = 0.5; } else if (this.glHidT > 0) this.glHidT -= dt;
-      // The count needs the green aim box of that enemy on the screen: last frame's, like the aim point itself.
+      // The count needs the aim-assist box itself on that enemy, on the screen: last frame's, like the aim point.
+      // The gun lock's own ring is no substitute, and neither puts the box anywhere it would not otherwise be.
       const glOn = (g.settings.gunLock || this.gunLockLesson) && this.match?.phase !== 'ended';
       const was = gl.phase, ev = stepGunLock(gl, dt, {
         on: glOn, best: glBest, held: glHeld, chosen: glChosen, box: this.glBox && this.leadId === glWant,
@@ -1072,14 +1073,12 @@ export class Session {
       const locked = gl.id >= 0 ? this.planes.get(gl.id) ?? null : null;
       if (locked?.shown) hud.gunRing(locked.pos, locked.pos.distanceTo(this.pos), gl.phase === 'locked' ? gl.t / G.hold : gl.t / G.time, gl.phase === 'locked');
 
-      // Guns: the aircraft the gun lock is on or would take next (so its box can start the count, out to the range bought),
-      // else the selected enemy if it is in front, otherwise whoever is nearest the crosshair.
-      const cand = glOn && gl.phase === 'idle' && glWant >= 0 ? this.planes.get(glWant) ?? null : null;
-      this.glCand = cand?.shown ? cand.id : -1;
-      const gunAt = locked?.shown ? locked : cand?.shown ? cand : sel && fwd.angleTo(vb.subVectors(sel.pos, this.pos)) < 0.6 && sel.pos.distanceTo(this.pos) < 1400 ? sel : lead;
+      // Guns: the aircraft a gun lock is steering on; otherwise, as ever, the selected enemy if it is in front, else whoever
+      // is nearest the crosshair. While a lock is only being acquired the box stays where aim assist alone would put it.
+      const gunAt = gl.phase === 'locked' && locked?.shown ? locked : sel && fwd.angleTo(vb.subVectors(sel.pos, this.pos)) < 0.6 && sel.pos.distanceTo(this.pos) < 1400 ? sel : lead;
       if (gunAt) {
         this.aimAt(gunAt, dt);
-        this.glBox = this.leadId >= 0 && hud.aimBox(vb.copy(this.pos).add(this.lead), this.leadHalf, this.assistState, gl.phase === 'acquiring' && gl.id === this.leadId ? gl.t / G.time : 0);
+        this.glBox = this.leadId >= 0 && hud.aimBox(vb.copy(this.pos).add(this.lead), this.leadHalf, this.assistState);
       } else { this.leadId = -1; this.leadBlocked = false; this.glBox = false; }
       hud.crosshair(vb.copy(this.pos).addScaledVector(fwd, 800), this.assistState === 2 || this.assistState === 5, gl.phase === 'cooldown' ? gl.t / G.cooldown : 0);
       if (g.settings.control === 'mouseAim' || g.settings.control === 'pointer') hud.aimRing(vb.copy(this.pos).addScaledVector(this.aim, 800));

@@ -54,8 +54,9 @@ export interface GunLockInput {
   /** Terrain stands between the guns and the aim point. */
   blocked: boolean;
   /**
-   * The green aim box for this enemy is on the screen (for the current target, or in `idle` for the one that would be
-   * taken). The five seconds only start, and only run, while it is: no box, no progress.
+   * The aim-assist box (the original green lead box, under aim assist's own setting, range and choice of target) is on
+   * the screen and on this enemy: the current target, or in `idle` the one that would be taken. The five seconds only
+   * start, and only run, while it is. The gun lock's own ring does not count.
    */
   box: boolean;
   /** The pilot is steering hard by hand. */

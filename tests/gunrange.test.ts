@@ -7,6 +7,7 @@ import test from 'node:test';
 import { GUN_LOCK, newGunLock, stepGunLock, type GunLockInput } from '../src/client/gunLock.ts';
 import { AIRCRAFT, GUN_LOCK_RANGES, GUN_LOCK_TRACK, UPGRADE_CATS, cleanLevels, gunLockRange, upgradeCost, upgradeMax, upgradedDef } from '../src/shared/aircraft.ts';
 import { terrainHeight, useMap } from '../src/shared/map.ts';
+import { BTN_ASSIST } from '../src/shared/protocol.ts';
 import { GUN_LOCK_ACQ_MS, GUN_LOCK_HOLD_MS, GUN_LOCK_REST_MS, GUN_LOCK_SLACK, GameRoom, type Player } from '../src/shared/room.ts';
 import * as W from '../src/shared/weapons.ts';
 
@@ -54,6 +55,7 @@ function duel(level: number, mode: 'ffa' | 'tdm' = 'ffa'): { room: GameRoom; a: 
   room.setUpgrades(a.id, { [AIRCRAFT[0].key]: levels(level) });
   const b = room.addPlayer('B', 0)!, c = mode === 'tdm' ? room.addPlayer('C', 0)! : null;
   for (let i = 0; i < 60; i++) room.tick();
+  a.buttons = BTN_ASSIST; // aim assist on, as the client reports it with every input
   const at = (d: number, who: Player = b, aside = 0): void => {
     for (const p of [a, who]) { p.state.pos.set(p === a ? 0 : aside, 2000, p === a ? 3000 : 3000 - d); p.state.quat.identity(); p.state.vel.set(0, 0, -150); p.state.ang.set(0, 0, 0); p.protectUntil = 0; }
   };
@@ -67,10 +69,10 @@ test('the room checks every reported gun lock against the range that aircraft ha
     const { room, a, b, gone, at, hold } = duel(level);
     assert.equal(gunLockRange(a.def), range, 'the level in force is the one the room holds, applied at spawn');
     const limit = range * GUN_LOCK_TRACK + GUN_LOCK_SLACK;
-    hold(5.2, range - 20); at(limit - 20); room.setGunLock(a.id, b.id);
-    assert.deepEqual([a.gunLockId, gone()], [b.id, 0], `level ${level + 1}: a lock inside ${range} m (plus the tracking margin) stands`);
+    hold(5.2, 800); at(limit - 20); room.setGunLock(a.id, b.id);
+    assert.deepEqual([a.gunLockId, gone()], [b.id, 0], `level ${level + 1}: a lock acquired under the aim-assist box holds out to ${range} m (plus the tracking margin)`);
     room.setGunLock(a.id, -1); a.gunLockRest = 0;
-    hold(5.2, range - 20); at(limit + 20); room.setGunLock(a.id, b.id);
+    hold(5.2, 800); at(limit + 20); room.setGunLock(a.id, b.id);
     assert.deepEqual([a.gunLockId, gone()], [-1, 1], `level ${level + 1}: one beyond it is refused and the client is told`);
   }
   // A client claiming a level it has not bought gets nowhere: the room never reads the range from the client.
@@ -188,4 +190,26 @@ test('the room keeps its own five seconds: an enemy must stay in the cone and ra
   assert.ok(d.a.gunSeen.has(d.b.id), 'in the cone and in range the whole time');
   d.room.setGunLock(d.a.id, d.b.id);
   assert.deepEqual([d.a.gunLockId, d.gone()], [-1, 1], 'refused: the ridge is in the way');
+});
+
+test('the room counts only what the aim-assist box would show: aim assist on, the aim point within its 900 m', () => {
+  // The longest range bought does not move the box: an enemy at 1,500 m is in the cone and in gun lock range, but not under the box.
+  let d = duel(9);
+  d.hold(6, 1500); d.room.setGunLock(d.a.id, d.b.id);
+  assert.deepEqual([d.a.gunSeen.has(d.b.id), d.a.gunLockId, d.gone()], [false, -1, 1], 'no aim-assist box at 1,500 m, so no count and no lock');
+  d.hold(5.2, 850); d.room.setGunLock(d.a.id, d.b.id);
+  assert.equal(d.a.gunLockId, d.b.id, 'under the box for five seconds: allowed');
+  // ...and the range bought is how far that lock then holds.
+  d.at(3900); for (let i = 0; i < 7; i++) { d.room.tick(); d.at(3900); }
+  assert.equal(d.a.gunLockId, d.b.id, 'level 10: still held at 3,900 m');
+  // Aim assist switched off: no box, so no count, at any distance.
+  d = duel(0);
+  d.a.buttons = 0;
+  d.hold(6, 600); d.room.setGunLock(d.a.id, d.b.id);
+  assert.deepEqual([d.a.gunSeen.size, d.a.gunLockId, d.gone()], [0, -1, 1], 'aim assist off: refused');
+  // Switched on part of the way through: the five seconds start from there.
+  d.a.buttons = BTN_ASSIST; d.hold(3, 600); d.room.setGunLock(d.a.id, d.b.id);
+  assert.equal(d.a.gunLockId, -1, 'three seconds of box is not five');
+  d.hold(2.2, 600); d.room.setGunLock(d.a.id, d.b.id);
+  assert.equal(d.a.gunLockId, d.b.id);
 });
