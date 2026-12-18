@@ -105,6 +105,7 @@ Open it with the **Christmas Event** button on the main menu.
 - The top of the screen shows the sleigh's health, raiders left, distance to go and the raid number. You respawn beside the sleigh a few seconds after being shot down.
 - **Win** if the sleigh arrives, **lose** if it is shot down. Either way the next journey starts shortly after.
 - **Reward: the Santa Sleigh**, a Christmas 2026 exclusive aircraft with guns, missiles and bombs, flying like a multirole fighter. Every pilot who is there when the sleigh arrives and has flown the escort for at least 90 seconds gets it, once, for good. It appears in the Hangar under *Event aircraft* and can be flown in every mode, also after the event. It cannot be bought, and only the server gives it. Anyone can test-fly it in Practice from the event panel.
+- **The sleigh's own kit.** It throws snowballs and drops Christmas presents (the same damage as the rounds and bombs they replace), trails red and white smoke when damaged, and has an ability of its own, **Christmas Spirit** (ability key, V): 20% hull back to every friendly aircraft within 500 m and 10% to itself, then a 60-second rest. It is switched off in Free-for-All. To pay for it the sleigh carries three missiles and a slightly slower gun than a multirole.
 - When the event ends the button disappears and the server stops opening escorts; sleighs already earned are kept. The dates are in `src/shared/xmas.ts`.
 - Festive sounds have their own switch and volume in Settings.
 

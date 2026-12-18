@@ -7,7 +7,7 @@
 import { Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, aircraftDef, boostedDef, flaresOf, ownsAircraft, upgradedDef, type AircraftDef, GUN_LOCK_TRACK, gunLockRange } from '../shared/aircraft.ts';
 import { XMAS, santaPath } from '../shared/xmas.ts';
-import { hideEventResult, showEventResult } from './ui/eventUi.ts';
+import { hideEventResult, showAchievement, showEventResult } from './ui/eventUi.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
 import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type Site } from '../shared/map.ts';
@@ -41,7 +41,7 @@ const va = new Vector3(), vb = new Vector3(), vc = new Vector3(), qa = new Quate
 const COIN_TEXT: Record<RewardReason, string> = {
   kill: 'Enemy aircraft destroyed', assist: 'Assist', target: 'Ground target destroyed', bomb: 'Bombing bonus', complex: 'Whole site destroyed', streak: 'Kill streak bonus',
   multi: 'Multi-target bonus',
-  win: 'Victory bonus', match: 'Match completed', death: '',
+  win: 'Victory bonus', match: 'Match completed', death: '', thief: 'Christmas Thief',
 };
 const range = (d: number): string => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`);
 
@@ -255,6 +255,8 @@ export class Session {
         break;
       case 'unlocked':
         this.unlocked = m.key;
+        // Anything but the event's own reward is a secret found: say so, whatever is going on.
+        if (m.key !== XMAS.reward) { showAchievement('You Stole Christmas!', `${AIRCRAFT.find((a) => a.key === m.key)?.name ?? 'A secret aircraft'} unlocked · it is in your Hangar`); this.game.sfx.lament(); this.game.sfx.bells(4, 1.2); }
         if (this.match?.mode === 'xmas' && this.match.phase === 'ended') this.eventOver(this.match.winner === 0);
         break;
       case 'ev':
@@ -477,8 +479,17 @@ export class Session {
           hud.center(`RAID ${e.n} OF ${this.xm?.waves ?? 9}`, 'Raiders inbound: stop them before they reach the sleigh', 2800);
           g.sfx.bells(3);
           break;
+        case 'spirit': {
+          // Christmas Spirit: a ring from the sleigh that used it, and motes on everyone it healed.
+          const src = this.planes.get(e.id), mine = e.id === this.myId;
+          if (src && (src.shown || mine)) g.fx.spirit(mine ? this.pos : src.pos, mine ? this.pred.vel : src.vel);
+          for (const id of e.ids) { const t = this.planes.get(id), me = id === this.myId; if (t && (t.shown || me)) g.fx.heal(me ? this.pos : t.pos, me ? this.pred.vel : t.vel); }
+          if (mine) { hud.center('CHRISTMAS SPIRIT', e.ids.length ? `${e.ids.length} friendly aircraft healed` : 'No friendly aircraft within 500 m', 1800); g.sfx.bells(2); }
+          else if (e.ids.includes(this.myId)) { hud.center('', `Christmas Spirit from ${this.name(e.id)}: hull restored`, 1800); g.sfx.bells(1); }
+          break;
+        }
         case 'bomb':
-          g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz));
+          g.fx.bomb(e.id, va.set(e.x, e.y, e.z), vb.set(e.vx, e.vy, e.vz), (e.o === this.myId ? this.def : this.planes.get(e.o)?.model.def)?.fx ?? 0);
           if (e.o === this.myId) g.sfx.missile(0.12);
           break;
         case 'tgt':
@@ -577,6 +588,12 @@ export class Session {
     if (inp.actHit('boost') && this.def.boost && this.alive) {
       if ((this.own?.boostCd ?? 0) > 0) g.hud.center('', 'Afterburner cooling down', 1000);
       else if ((this.own?.boost ?? 0) <= 0) { this.wantBoost = true; g.sfx.burner(); }
+    }
+    if (inp.actHit('boost') && this.def.spirit && this.alive) {
+      const cd = (this.own?.boostCd ?? 0) * this.def.spirit.cd;
+      if (this.match?.mode === 'ffa') g.hud.center('', 'Christmas Spirit is off in Free-for-All', 1200);
+      else if (cd > 0) g.hud.center('', `Christmas Spirit ready in ${Math.ceil(cd)} s`, 1000);
+      else this.wantBoost = true;
     }
     if (inp.actHit('flare')) {
       if (this.alive && (this.own?.flares ?? 0) <= 0) g.hud.center('', 'No flares left · resupply at a friendly airfield', 1400);
@@ -716,7 +733,7 @@ export class Session {
     vb.set(m[0], m[1], m[2] - 1).applyQuaternion(quat).add(pos);
     if (dir) vc.copy(dir); else vc.copy(FWD).applyQuaternion(quat);
     vc.multiplyScalar(W.BULLET_SPEED).add(vel);
-    this.game.fx.tracer(vb, vc, W.BULLET_LIFE * 0.85);
+    this.game.fx.tracer(vb, vc, W.BULLET_LIFE * 0.85, def.fx ?? 0);
     this.game.fx.muzzle(vb, vel);
   }
 
@@ -750,12 +767,12 @@ export class Session {
       const stage = W.damageStage(v.hp);
       if (stage && near && (v.smokeT -= dt) <= 0) {
         v.smokeT = g.fx.damageInterval(stage);
-        g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage);
+        g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage, v.model.def.fx ?? 0);
       }
-      // The Santa Sleigh leaves a thin trail of sparks behind its runners.
-      if (v.model.def.event && near && (v.sparkT -= dt) <= 0) {
+      // A sleigh leaves a thin trail of sparks behind its runners.
+      if (v.model.def.fx && near && (v.sparkT -= dt) <= 0) {
         v.sparkT = 0.07;
-        g.fx.sparkle(vb.set((Math.random() - 0.5) * 2.2, -1.1, 5.2).applyQuaternion(v.quat).add(v.pos));
+        g.fx.sparkle(vb.set((Math.random() - 0.5) * 2.2, -1.1, 5.2).applyQuaternion(v.quat).add(v.pos), v.model.def.fx);
       }
     }
     for (const m of this.missiles.values()) {
@@ -1225,7 +1242,7 @@ export class Session {
     const fly = keyFlight(s.control)
       ? `${n(k.pitchUp)}/${n(k.pitchDown)} climb/dive · ${n(k.turnLeft)}/${n(k.turnRight)} turn · ${n(k.rollLeft)}/${n(k.rollRight)} roll`
       : s.control === 'pointer' ? 'Move the pointer to steer · click fires' : 'Mouse steers';
-    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.flare)} flare${this.def.boost ? ` · ${n(k.boost)} afterburner` : ''} · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
+    return `${fly} · ${n(k.throttleUp)}/${n(k.throttleDown)} throttle · ${n(k.fire)} guns · ${n(k.missile)} missile · ${n(k.bomb)} bomb · ${n(k.flare)} flare${this.def.boost ? ` · ${n(k.boost)} afterburner` : this.def.spirit ? ` · ${n(k.boost)} Christmas Spirit` : ''} · ${n(k.target)} target · ${n(k.level)} level · ${n(k.camera)} camera`;
   }
 
   private updateStatus(dt: number): void {
@@ -1291,6 +1308,8 @@ export class Session {
       missiles: this.own?.missiles ?? 0, bombs: this.own?.bombs ?? 0, bombMax: def.bombs, bombRegen: this.own?.bombRegen ?? 0,
       flares: this.own?.flares ?? 0, flareCd: this.own?.flareCd ?? 0, flareKey: keyName(activeKeys(g.settings).flare),
       boost: def.boost ? this.own?.boost ?? 0 : -1, boostCd: this.own?.boostCd ?? 0, boostKey: keyName(activeKeys(g.settings).boost),
+      ability: def.spirit ? ((cd: number, off: boolean) => ({ label: 'SPIRIT', ready: !off && cd <= 0, text: off ? 'OFF IN FFA' : cd > 0 ? `${Math.ceil(cd)} s` : `READY [${keyName(activeKeys(g.settings).boost)}]` }))((this.own?.boostCd ?? 0) * def.spirit.cd, m?.mode === 'ffa')
+        : def.bombCoins ? { label: 'THIEF', ready: false, text: `BOMBS +${Math.round((def.bombCoins - 1) * 100)}%` } : null,
       supplyLine: supply.line, supplyFrac: supply.frac, supplyOn: supply.on,
       spec, specKeys: spec ? `${keyFlight(g.settings.control) ? `${keyName(activeKeys(g.settings).turnLeft)} / ${keyName(activeKeys(g.settings).turnRight)}` : 'Click / right-click, or ← / →'}: next or previous pilot${m?.mode === 'tdm' ? '  ·  your team only' : ''}` : '',
       target: this.targetLine, help: this.alive ? this.helpLine() : '', coins: practice ? -1 : this.earned, streak: this.alive ? this.streak : 0,

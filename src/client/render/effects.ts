@@ -32,7 +32,7 @@ class ParticlePool {
     const mat = additive
       ? new MeshBasicMaterial({ transparent: true, blending: AdditiveBlending, depthWrite: false, fog: false })
       : new MeshBasicMaterial();
-    this.mesh = new InstancedMesh(new IcosahedronGeometry(1, 0), mat, max);
+    this.mesh = new InstancedMesh(new IcosahedronGeometry(0.6, 0), mat, max);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
     this.mesh.setColorAt(0, new Color(1, 1, 1)); // allocates the per-instance colour buffer
@@ -85,6 +85,13 @@ const FLASH = new Color(1, 0.95, 0.75), SPARK = new Color(1, 0.8, 0.3);
 const SMOKE_DARK = new Color(0.1, 0.1, 0.11), SMOKE_MID = new Color(0.32, 0.32, 0.34), SMOKE_LIGHT = new Color(0.78, 0.8, 0.83);
 const DEBRIS = new Color(0.12, 0.12, 0.13);
 const FLARE = new Color(1, 0.62, 0.3);
+// Festive looks, by an aircraft's `fx`: 1 = Santa's sleigh, 2 = the green one.
+const SNOWBALL = [new Color(1, 1, 1), new Color(1, 1, 1), new Color(0.55, 1, 0.66)];
+const FEST_SMOKE = [[], [new Color(0.86, 0.12, 0.14), new Color(0.97, 0.97, 0.97)], [new Color(0.2, 0.66, 0.22), new Color(0.04, 0.05, 0.04)]];
+const WRAP = [[], [new Color(0.84, 0.16, 0.18), new Color(1, 0.8, 0.25), new Color(0.96, 0.96, 0.96), new Color(0.84, 0.16, 0.18)], [new Color(0.22, 0.66, 0.2), new Color(0.56, 0.24, 0.72), new Color(0.56, 0.24, 0.72), new Color(0.22, 0.66, 0.2)]];
+const THIEF = [new Color(0.35, 1, 0.4), new Color(0.72, 0.35, 1), new Color(0.2, 0.75, 0.25)];
+const HEAL = [new Color(1, 0.22, 0.2), new Color(1, 1, 1)];
+const TUMBLE = new Vector3(0.83, 0.5, 0.25).normalize();
 const TINSEL = [new Color(1, 0.84, 0.35), new Color(1, 0.3, 0.25), new Color(0.4, 1, 0.5), new Color(1, 1, 1)];
 const rand = (a: number): number => (Math.random() - 0.5) * 2 * a;
 
@@ -96,19 +103,22 @@ export class Effects {
   private glow: ParticlePool;
   private smoke: ParticlePool;
   private tracers: InstancedMesh;
-  private tr = new Float32Array(TRACERS * 7); // x y z vx vy vz life
+  private tr = new Float32Array(TRACERS * 8); // x y z vx vy vz life kind (0 = tracer, else a snowball of that look)
+  private balls: InstancedMesh;
+  private gifts: InstancedMesh;
+  private alt = 0; private clock = 0;
   private trN = 0;
   private budget: number;
   private v = new Vector3();
   // Falling bombs: a fixed pool flown locally from the server's release event.
   private bombMesh: InstancedMesh;
-  private bombs = new Float32Array(MAX_BOMBS * 7); // x y z vx vy vz id
+  private bombs = new Float32Array(MAX_BOMBS * 8); // x y z vx vy vz id kind (0 = bomb, else a present of that look)
   private bombN = 0;
   private wrecks = new Float32Array(MAX_WRECKS * 8); // x y z vx vy vz life emitTimer
   private wreckN = 0;
   private flares = new Float32Array(MAX_FLARES * 8); // x y z vx vy vz life emitTimer
   private flareN = 0;
-  private m4 = new Matrix4(); private q4 = new Quaternion(); private one = new Vector3(1, 1, 1);
+  private m4 = new Matrix4(); private q4 = new Quaternion(); private one = new Vector3(1, 1, 1); private s3 = new Vector3();
 
   /** `budget` scales particle counts with the graphics setting. */
   constructor(budget: number) {
@@ -127,14 +137,18 @@ export class Effects {
     this.bombMesh = new InstancedMesh(bombGeo, new MeshBasicMaterial({ color: 0x2c3136 }), MAX_BOMBS);
     this.bombMesh.frustumCulled = false;
     this.bombMesh.count = 0;
-    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers, this.bombMesh);
+    // Snowballs and presents: the sleighs' rounds and bombs. Looks only; nothing is drawn until one is in the air.
+    this.balls = new InstancedMesh(new IcosahedronGeometry(1, 0), new MeshBasicMaterial({ color: 0xffffff, fog: false }), TRACERS);
+    this.gifts = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial({ color: 0xffffff }), MAX_BOMBS * 3);
+    for (const m of [this.balls, this.gifts]) { m.frustumCulled = false; m.count = 0; m.visible = false; m.setColorAt(0, SNOWBALL[0]); }
+    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers, this.bombMesh, this.balls, this.gifts);
   }
 
   /** A bullet streak; purely cosmetic (hits are decided by the server). */
-  tracer(p: Vector3, vel: Vector3, life: number): void {
-    const i = (this.trN < TRACERS ? this.trN++ : Math.floor(Math.random() * TRACERS)) * 7;
+  tracer(p: Vector3, vel: Vector3, life: number, kind = 0): void {
+    const i = (this.trN < TRACERS ? this.trN++ : Math.floor(Math.random() * TRACERS)) * 8;
     const t = this.tr;
-    t[i] = p.x; t[i + 1] = p.y; t[i + 2] = p.z; t[i + 3] = vel.x; t[i + 4] = vel.y; t[i + 5] = vel.z; t[i + 6] = life;
+    t[i] = p.x; t[i + 1] = p.y; t[i + 2] = p.z; t[i + 3] = vel.x; t[i + 4] = vel.y; t[i + 5] = vel.z; t[i + 6] = life; t[i + 7] = kind;
   }
 
   muzzle(p: Vector3, vel: Vector3): void {
@@ -162,8 +176,15 @@ export class Effects {
    * One puff from a damaged aircraft at `p`: light = a thin pale wisp, moderate = grey smoke,
    * critical = thick dark smoke with flame and the odd shower of sparks.
    */
-  damageTrail(p: Vector3, stage: number): void {
+  damageTrail(p: Vector3, stage: number, kind = 0): void {
     if (stage <= 0) return;
+    if (kind) {
+      // A sleigh smokes in two colours, turn and turn about.
+      const c = FEST_SMOKE[kind][(this.alt ^= 1)], crit = stage >= 3, k = stage === 1 ? 0.6 : crit ? 1.6 : 1.1;
+      this.smoke.spawn(p, rand(2), 1 + rand(1), rand(2), (crit ? 1.7 : 1.2) + Math.random() * 0.6, k, k * 4, c, c);
+      if (crit) this.glow.spawn(p, rand(2), rand(2), rand(2), 0.3, 1.7, 0.4, FIRE_A, FIRE_B);
+      return;
+    }
     if (stage === 1) { this.smoke.spawn(p, rand(1), 0.5 + rand(0.5), rand(1), 0.9 + Math.random() * 0.4, 0.6, 2.4, SMOKE_LIGHT, SMOKE_LIGHT); return; }
     const crit = stage >= 3;
     this.smoke.spawn(p, rand(2), 1 + rand(1), rand(2), (crit ? 1.7 : 1.3) + Math.random() * 0.8, crit ? 1.6 : 1.1, crit ? 6.5 : 4.2, crit ? SMOKE_DARK : SMOKE_MID, SMOKE_LIGHT);
@@ -242,9 +263,31 @@ export class Effects {
   }
 
   /** One glint of the Santa Sleigh's trail: a small festive spark that hangs and fades. */
-  sparkle(p: Vector3): void {
-    const c = TINSEL[Math.floor(Math.random() * TINSEL.length)];
+  sparkle(p: Vector3, kind = 1): void {
+    const pal = kind === 2 ? THIEF : TINSEL, c = pal[Math.floor(Math.random() * pal.length)];
     this.glow.spawn(p, rand(2.2), rand(2.2) - 1.2, rand(2.2), 0.7 + Math.random() * 0.6, 0.55, 0.05, c, c);
+  }
+
+  /** A present bursting on the ground: a puff of wrapping-paper colours on top of the ordinary blast. */
+  private confetti(p: Vector3, kind: number): void {
+    const pal = kind === 2 ? THIEF : TINSEL;
+    for (let i = 0; i < Math.ceil(12 * this.budget); i++) { const c = pal[i % pal.length]; this.glow.spawn(p, rand(34), 10 + Math.random() * 26, rand(34), 0.7 + Math.random() * 0.7, 1.5, 0.2, c, c); }
+  }
+
+  /** Christmas Spirit going off at `p`: a red-and-white burst that travels with the sleigh (`vel`), so its pilot sees it too. */
+  spirit(p: Vector3, vel: Vector3): void {
+    // Puffs that show against a bright sky as well as a dark one, thrown out in every direction, with a few sparks among them.
+    const n = Math.ceil(16 * this.budget);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, up = Math.sin(i * 2.4) * 0.8, k = 55 * Math.sqrt(1 - up * up * 0.6), c = HEAL[i & 1];
+      this.smoke.spawn(p, vel.x + Math.cos(a) * k, vel.y + up * 45, vel.z + Math.sin(a) * k, 0.8 + Math.random() * 0.3, 0.9, 2.3, c, c);
+      if (i % 3 === 0) this.glow.spawn(p, vel.x + Math.cos(a) * 90, vel.y + up * 60, vel.z + Math.sin(a) * 90, 0.7, 1.8, 0.3, c, c);
+    }
+  }
+
+  /** An aircraft healed by it: a few red and white motes rising off the airframe. */
+  heal(p: Vector3, vel: Vector3): void {
+    for (let i = 0; i < Math.ceil(9 * this.budget); i++) { const c = HEAL[i & 1]; this.smoke.spawn(p, vel.x + rand(9), vel.y + 3 + Math.random() * 9, vel.z + rand(9), 0.8 + Math.random() * 0.5, 1.2, 2.6, c, c); }
   }
 
   missileTrail(p: Vector3): void {
@@ -259,29 +302,45 @@ export class Effects {
   }
 
   /** Starts drawing a bomb released at `p` with velocity `vel`; it disappears when it reaches the surface. */
-  bomb(id: number, p: Vector3, vel: Vector3): void {
+  bomb(id: number, p: Vector3, vel: Vector3, kind = 0): void {
     if (this.bombN >= MAX_BOMBS) return;
-    this.bombs.set([p.x, p.y, p.z, vel.x, vel.y, vel.z, id], this.bombN++ * 7);
+    this.bombs.set([p.x, p.y, p.z, vel.x, vel.y, vel.z, id, kind], this.bombN++ * 8);
   }
 
   private updateBombs(dt: number): void {
     const b = this.bombs;
+    let plain = 0, wrapped = 0;
+    this.clock += dt;
     for (let k = 0; k < this.bombN; k++) {
-      const i = k * 7;
+      const i = k * 8, kind = b[i + 7];
       b[i + 4] -= BOMB_GRAVITY * dt;
       b[i] += b[i + 3] * dt; b[i + 1] += b[i + 4] * dt; b[i + 2] += b[i + 5] * dt;
       if (b[i + 1] <= Math.max(0, terrainHeight(b[i], b[i + 2]))) {
+        if (kind) this.confetti(this.v.set(b[i], b[i + 1] + 2, b[i + 2]), kind);
         this.bombN--;
-        b.copyWithin(i, this.bombN * 7, (this.bombN + 1) * 7);
+        b.copyWithin(i, this.bombN * 8, (this.bombN + 1) * 8);
         k--;
+        continue;
+      }
+      if (kind) {
+        // A tumbling box and two bands of ribbon: three instances of one cube.
+        const pal = WRAP[kind], odd = (b[i + 6] & 1) * 2;
+        this.q4.setFromAxisAngle(TUMBLE, this.clock * 4 + b[i + 6]);
+        this.v.set(b[i], b[i + 1], b[i + 2]);
+        for (const [sx, sy, sz, c] of [[1.7, 1.7, 1.7, 0], [1.82, 1.82, 0.42, 1], [0.42, 1.82, 1.82, 1]]) {
+          this.gifts.setMatrixAt(wrapped, this.m4.compose(this.v, this.q4, this.s3.set(sx, sy, sz)));
+          this.gifts.setColorAt(wrapped++, pal[odd + c]);
+        }
         continue;
       }
       this.v.set(b[i + 3], b[i + 4], b[i + 5]).normalize();
       this.q4.setFromUnitVectors(BACK, this.v);
-      this.bombMesh.setMatrixAt(k, this.m4.compose(this.v.set(b[i], b[i + 1], b[i + 2]), this.q4, this.one));
+      this.bombMesh.setMatrixAt(plain++, this.m4.compose(this.v.set(b[i], b[i + 1], b[i + 2]), this.q4, this.one));
     }
-    this.bombMesh.count = this.bombN;
+    this.bombMesh.count = plain;
     this.bombMesh.instanceMatrix.needsUpdate = true;
+    this.gifts.count = wrapped; this.gifts.visible = wrapped > 0;
+    if (wrapped) { this.gifts.instanceMatrix.needsUpdate = true; this.gifts.instanceColor!.needsUpdate = true; }
   }
 
   update(dt: number): void {
@@ -290,13 +349,14 @@ export class Effects {
     this.updateFlares(dt);
     this.glow.update(dt);
     this.smoke.update(dt);
-    const t = this.tr, m = this.tracers.instanceMatrix.array, v = this.v;
+    const t = this.tr, mt = this.tracers.instanceMatrix.array, mb = this.balls.instanceMatrix.array, v = this.v;
+    let nt = 0, nb = 0;
     for (let k = 0; k < this.trN; k++) {
-      const i = k * 7;
+      const i = k * 8;
       if ((t[i + 6] -= dt) <= 0) {
         this.trN--;
         if (k === this.trN) break;
-        t.copyWithin(i, this.trN * 7, (this.trN + 1) * 7);
+        t.copyWithin(i, this.trN * 8, (this.trN + 1) * 8);
         k--;
         continue;
       }
@@ -307,14 +367,18 @@ export class Effects {
       const rl = Math.hypot(rx, rz) || 1;
       rx /= rl; rz /= rl;
       const ux = v.y * rz - v.z * ry, uy = v.z * rx - v.x * rz, uz = v.x * ry - v.y * rx;
-      const o = k * 16;
+      // A snowball is a short fat lump in its own colour; everything else is the usual streak.
+      const kind = t[i + 7], m = kind ? mb : mt, o = (kind ? nb : nt) * 16, len = kind ? 2.6 : TRACER_LEN;
+      if (kind) this.balls.setColorAt(nb++, SNOWBALL[kind]); else nt++;
       m[o] = rx; m[o + 1] = ry; m[o + 2] = rz; m[o + 3] = 0;
       m[o + 4] = ux; m[o + 5] = uy; m[o + 6] = uz; m[o + 7] = 0;
-      m[o + 8] = v.x * TRACER_LEN; m[o + 9] = v.y * TRACER_LEN; m[o + 10] = v.z * TRACER_LEN; m[o + 11] = 0;
+      m[o + 8] = v.x * len; m[o + 9] = v.y * len; m[o + 10] = v.z * len; m[o + 11] = 0;
       m[o + 12] = t[i]; m[o + 13] = t[i + 1]; m[o + 14] = t[i + 2]; m[o + 15] = 1;
     }
-    this.tracers.count = this.trN;
+    this.tracers.count = nt;
     this.tracers.instanceMatrix.needsUpdate = true;
+    this.balls.count = nb; this.balls.visible = nb > 0;
+    if (nb) { this.balls.instanceMatrix.needsUpdate = true; this.balls.instanceColor!.needsUpdate = true; }
   }
 
   dispose(): void {

@@ -37,6 +37,8 @@ export interface HudStatus {
   flares: number; flareCd: number; flareKey: string;
   /** Afterburner: burn left 0..1 (-1 = this aircraft has none), cool-down left 0..1 and its key. */
   boost: number; boostCd: number; boostKey: string;
+  /** An aircraft's own ability, shown on the same row: its name, what to show and whether it can be used now. */
+  ability?: { label: string; text: string; ready: boolean } | null;
   /** Airfield resupply: message ('' hides the panel), overall progress 0..1 (-1 = no bar) and whether it is under way. */
   supplyLine: string; supplyFrac: number; supplyOn: boolean;
   /** While waiting to respawn: who is being watched ('' = nobody) and the key reminder under it. */
@@ -675,8 +677,11 @@ export class Hud {
     this.hpBar.parentElement!.classList.toggle('crit', s.alive && s.damage >= 3);
     this.text(this.ammo, s.reload > 0 ? `RELOAD ${Math.round((1 - s.reload) * 100)}%` : String(s.ammo));
     this.text(this.msl, s.missiles > 0 ? `${s.pylons.map((c) => (c <= 0 ? '▲' : '△')).join('')} ×${s.missiles}` : 'EMPTY');
-    this.burnRow.hidden = s.boost < 0;
-    if (s.boost >= 0) {
+    this.burnRow.hidden = s.boost < 0 && !s.ability;
+    const lab = this.burnRow.firstElementChild!, want = s.ability?.label ?? 'BURN';
+    if (lab.textContent !== want) lab.textContent = want;
+    if (s.ability) { this.text(this.burn, s.ability.text); this.burnRow.classList.toggle('hud-ready', s.ability.ready); }
+    else if (s.boost >= 0) {
       this.text(this.burn, s.boost > 0 ? `LIT ${Math.ceil(s.boost * 100)}%` : s.boostCd > 0 ? `COOL ${Math.round((1 - s.boostCd) * 100)}%` : `READY [${s.boostKey}]`);
       this.burnRow.classList.toggle('hud-ready', s.boost > 0);
     }

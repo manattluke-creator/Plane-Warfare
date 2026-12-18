@@ -126,11 +126,13 @@ test('Santa Sleigh: an event aircraft with guns, missiles and bombs, flying like
   // Weapons and handling inside the range the multirole fighters span, give or take a tenth.
   assert.ok(SLEIGH.gun.damage > 0 && SLEIGH.gun.mounts.length >= 2 && SLEIGH.missiles >= 2 && SLEIGH.bombs >= 2 && SLEIGH.pylons.length >= 2);
   const multi = AIRCRAFT.filter((a) => a.cls === 'multirole');
-  for (const k of ['maxSpeed', 'accel', 'pitchRate', 'rollRate', 'hp', 'missiles', 'bombs'] as const) {
+  // (Missiles excepted since it gained Christmas Spirit: it carries one fewer than any multirole, to pay for the ability.)
+  assert.equal(SLEIGH.missiles, Math.min(...AIRCRAFT.filter((a) => a.cls === 'multirole').map((a) => a.missiles)) - 1);
+  for (const k of ['maxSpeed', 'accel', 'pitchRate', 'rollRate', 'hp', 'bombs'] as const) {
     const lo = Math.min(...multi.map((a) => a[k])), hi = Math.max(...multi.map((a) => a[k]));
     assert.ok(SLEIGH[k] >= lo * 0.9 && SLEIGH[k] <= hi * 1.1, `${k} ${SLEIGH[k]} is in the multirole range ${lo}..${hi}`);
   }
-  assert.equal(SLEIGH.gun.damage * SLEIGH.gun.rpm, AIRCRAFT[0].gun.damage * AIRCRAFT[0].gun.rpm, 'the Skylance\'s guns');
+  assert.ok(SLEIGH.gun.damage * SLEIGH.gun.rpm < AIRCRAFT[0].gun.damage * AIRCRAFT[0].gun.rpm && SLEIGH.gun.damage === AIRCRAFT[0].gun.damage, 'the Skylance\'s guns, firing a little slower');
   assert.ok(upgradedDef(SLEIGH, [5, 5, 5, 5, 5, 5, 5, 5, 5, 9]).hp > SLEIGH.hp, 'it takes upgrades like any aircraft');
 });
 

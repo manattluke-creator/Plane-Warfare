@@ -367,3 +367,10 @@ body.xmas .nav > button.primary { border-left-color: #3ed06a; }
   .menu-col { gap: 0.32rem; } .nav { gap: 0.28rem; } .nav > button, .nav.pair > button { padding: 0.37rem 0.9rem; } .nav > button.primary { padding: 0.55rem 0.9rem; }
   .nav > button.event-btn span { display: none; } .logo { font-size: 2.6rem; } .logo span:last-child { font-size: 2rem; }
 }
+/* secret achievement */
+#achieve { position: fixed; left: 50%; top: 4.2rem; z-index: 60; width: min(26rem, calc(100% - 2rem)); padding: 0.7rem 1.2rem 0.8rem; text-align: center; pointer-events: none;
+  background: linear-gradient(180deg, rgb(18 46 22 / 0.96), rgb(12 20 14 / 0.96)); border: 1px solid #6fe07a; border-top: 4px solid #6fe07a; box-shadow: 0 0 28px rgb(80 230 100 / 0.35); transform: translateX(-50%); }
+#achieve.show { animation: ach-in 7s ease both; }
+@keyframes ach-in { 0% { opacity: 0; transform: translate(-50%, -140%); } 7% { opacity: 1; transform: translate(-50%, 0); } 90% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, -30%); } }
+.ach-kicker { font-size: 0.72rem; letter-spacing: 0.22em; color: #c79bff; font-weight: 700; } .ach-title { font-size: 1.7rem; font-weight: 800; font-style: italic; color: #8dff96; line-height: 1.15; } .ach-sub { font-size: 0.9rem; color: #dfeee0; }
+.trait.perk { color: #ffd27a; }

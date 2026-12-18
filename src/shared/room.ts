@@ -52,6 +52,8 @@ const FWD = new Vector3(0, 0, -1);
 const UP = new Vector3(0, 1, 0);
 const va = new Vector3(), vb = new Vector3(), vf = new Vector3(), qa = new Quaternion(), ea = new Euler(0, 0, 0, 'YXZ');
 /** What the AI wingmen of the Christmas event fly (indices into AIRCRAFT). */
+/** The aircraft given for the secret above. */
+export const SECRET_AIRCRAFT = 'grinch';
 const ESCORT_AIRCRAFT = [0, 3, 13, 1, 14, 4];
 
 export interface RoomOptions {
@@ -740,6 +742,18 @@ export class GameRoom {
     if (p.alive) this.stepPlayer(p, inp.buttons, pressed, inp.target);
   }
 
+  /** Christmas Spirit: hull back to every friendly aircraft near `p` (never the escorted sleigh, which is the objective) and a little to `p`. */
+  private spirit(p: Player, s: NonNullable<AircraftDef['spirit']>): void {
+    const ids: number[] = [], mend = (t: Player, share: number): void => { t.hp = Math.min(t.def.hp, t.hp + Math.round(t.def.hp * share)); };
+    for (const t of this.players.values()) {
+      if (t === p || !t.alive || t.santa || this.isEnemy(p, t) || t.state.pos.distanceTo(p.state.pos) > s.radius) continue;
+      mend(t, s.heal); ids.push(t.id);
+    }
+    mend(p, s.self);
+    p.boostCd = s.cd;
+    this.events.push({ k: 'spirit', id: p.id, ids });
+  }
+
   private stepPlayer(p: Player, buttons: number, pressed: number, target: number): void {
     const def = p.def;
     p.input.brake = (buttons & BTN_BRAKE) !== 0;
@@ -748,6 +762,10 @@ export class GameRoom {
       if ((pressed & BTN_BOOST) !== 0 && p.boost <= 0 && p.boostCd <= 0 && this.phase !== 'ended') p.boost = def.boost.secs;
       else if (p.boost > 0) { if ((p.boost -= DT) <= 0) { p.boost = 0; p.boostCd = def.boost.cd; } }
       else if (p.boostCd > 0) p.boostCd = Math.max(0, p.boostCd - DT);
+    } else if (def.spirit) {
+      // Christmas Spirit shares the ability key and its cooldown gauge. Free-for-All has no friends to heal, so it is off there.
+      if (p.boostCd > 0) p.boostCd = Math.max(0, p.boostCd - DT);
+      else if ((pressed & BTN_BOOST) !== 0 && this.phase !== 'ended' && this.mode !== 'ffa') this.spirit(p, def.spirit);
     }
     stepFlight(p.state, p.input, p.boost > 0 ? boostedDef(def) : def, DT);
     p.landed = runwayRoll(p.state, DT);
@@ -1153,6 +1171,8 @@ export class GameRoom {
       if (this.pays(p)) {
         this.reward(p, kind.coins, 'target');
         if (w === 'bomb') this.reward(p, W.COIN_BOMB_BONUS, 'bomb');
+        // Christmas Thief: half as much again for a structure bombed, paid as coins alone. A structure pays once until it is rebuilt.
+        if (w === 'bomb' && p.def.bombCoins) this.reward(p, Math.round((kind.coins + W.COIN_BOMB_BONUS) * (p.def.bombCoins - 1)), 'thief');
       }
       // Several targets in one bombing run. Only bombs count, each target can only fall once until it is
       // rebuilt minutes later, and each bonus level is reached once per run, so there is nothing to repeat.
@@ -1162,7 +1182,7 @@ export class GameRoom {
         const tier = W.destructionTier(p.run);
         if (tier) {
           this.events.push({ k: 'multi', id: p.id, n: p.run });
-          if (this.pays(p)) this.reward(p, tier.coins, 'multi');
+          if (this.pays(p)) { this.reward(p, tier.coins, 'multi'); if (p.def.bombCoins) this.reward(p, Math.round(tier.coins * (p.def.bombCoins - 1)), 'thief'); }
         }
       }
     }
@@ -1294,6 +1314,10 @@ export class GameRoom {
       killer.killsOn.set(v.id, repeats + 1);
       if (this.pays(killer)) this.reward(killer, v.raider ? XMAS.killCoins : v.bot ? W.COIN_KILL_BOT : cheap ? W.COIN_KILL_IDLE : farmed ? W.COIN_KILL_REPEAT : W.COIN_KILL, 'kill', !v.bot && !v.drone && !cheap && !farmed ? 1 : 0);
       if (killer.alive && !cheap && !farmed && this.phase !== 'ended') streak = ++killer.streak;
+      // The secret: a person shoots down a person flying Santa's sleigh, with their own weapon, in a public match that is under way.
+      // Not an AI on either end, not a crash credited afterwards, not a parked or repeatedly farmed victim, not a private room.
+      if (v.def.key === XMAS.reward && !v.santa && !v.drone && !killer.drone && from === killer.id && (w === 'gun' || w === 'missile' || w === 'bomb')
+        && this.isPublic && !this.event && this.pays(killer) && !cheap && !farmed && this.isEnemy(killer, v)) this.onUnlock?.(killer.id, SECRET_AIRCRAFT);
     } else if (w === 'crash' || w === 'boundary') v.score = Math.max(0, v.score - 25);
     if (this.pays(v)) this.reward(v, 0, 'death');
     const assists: number[] = [];
@@ -1631,7 +1655,7 @@ export class GameRoom {
         hp: p.hp, ammo: p.ammo, reload: p.reloadLeft / def.gun.reload, pylons: p.pylons.map((c) => c / def.missileReload),
         missiles: p.missiles, bombs: p.bombs, bombRegen: p.bombs < def.bombs ? p.bombRegen / def.bombReload : 0,
         flares: p.flares, flareCd: p.flareCd / W.FLARE_CD, supply: p.supply,
-        boost: def.boost ? p.boost / def.boost.secs : 0, boostCd: def.boost ? p.boostCd / def.boost.cd : 0,
+        boost: def.boost ? p.boost / def.boost.secs : 0, boostCd: def.boost ? p.boostCd / def.boost.cd : def.spirit ? p.boostCd / def.spirit.cd : 0,
       } : null;
       this.send(p.id, encodeSnapshot(this.time, this.tickN, p.lastSeq, own, body));
     }

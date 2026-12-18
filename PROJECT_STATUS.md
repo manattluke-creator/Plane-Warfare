@@ -4,6 +4,15 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Sleigh abilities and the secret aircraft (protocol v10)
+
+- **Santa Sleigh**: `fx: 1` (snowballs for tracers, presents for bombs, red and white damage smoke, all client-side looks in `render/effects.ts`; damage is unchanged) and `spirit` (Christmas Spirit). The room applies it in `GameRoom.spirit` on the ability button: +20% of max hull to living friendly aircraft within 500 m, +10% to itself, never above the maximum, never the escorted sleigh of the event, 60 s cooldown, off in Free-for-All. Clients get a `spirit` event. The HUD's ability row shows SPIRIT and its state. Gun 1,000 rpm (was 1,100), 360 rounds, 3 missiles (was 4).
+- **Secret aircraft** (id 16, key `grinch`, `secret: true`): **player-facing text must never say how it is earned**; a test checks the Update Log. The Hangar hides it until owned. `GameRoom.kill` calls `onUnlock(killer, 'grinch')` when a person shoots down a person flying the Santa Sleigh with their own gun, missile or bomb in a **public** room during a match. Not granted for: AI on either end, crashes (also crash credit), self-destruction, team-mates, a parked victim, a victim farmed 4+ times, private rooms, Practice, the escort event. The server's `grant` is idempotent, so it is given once. The client shows the "You Stole Christmas!" card (`showAchievement`).
+- **Christmas Thief** (`bombCoins: 1.5`): for a ground target destroyed with a bomb the room pays an extra reward of reason `thief`, half of the target coins, bombing bonus and multi-target bonus. `xpFor('thief')` is 0 and it moves no mission or statistic. A structure pays once until rebuilt; Practice pays nothing. Bomb damage is the ordinary one.
+- **Stats**: slower and less agile than Santa's and every fighter, 136 hull, 7 bombs, 2 missiles, 950 rpm gun.
+- **Tests**: 205 pass (`tests/sleighs.test.ts` is new). In browsers on a local server: one client earned the Santa Sleigh, a second shot it down in a public Free-for-All and got the card and the aircraft, the first got nothing, the Hangar listed it only for the second, and it survived a reload. Christmas Spirit healed five wingmen in an escort and left the escorted sleigh alone. The bombing bonus was paid on a real room (for example 70 + 15 gave 43 more).
+- **Name**: "Grinch" was the name asked for. The model is an original green sleigh with a hooded driver and no likeness of the Dr. Seuss character.
+
 ### Gun Lock Range fix (client and server; protocol still v9)
 
 - **Root cause**: the count was tied to the aim-assist box, and the box was limited to 900 m of aim point (`ASSIST_RANGE`), its target to 1,400 m, and the server's `inAimBox` to the same 900 m. So no lock could be acquired beyond 900 m at any level.

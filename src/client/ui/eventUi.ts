@@ -10,6 +10,19 @@ const $ = (id: string): HTMLElement => document.getElementById(id)!;
 let timer = 0;
 let onHide: (() => void) | null = null;
 
+let toast = 0;
+/** A secret found: a card that drops in at the top of the screen for a few seconds, over whatever is going on. */
+export function showAchievement(title: string, sub: string): void {
+  const box = $('achieve');
+  $('achieve-title').textContent = title;
+  $('achieve-sub').textContent = sub;
+  box.hidden = false;
+  // Restart the animation if one is already showing.
+  box.classList.remove('show'); void box.offsetWidth; box.classList.add('show');
+  clearTimeout(toast);
+  toast = window.setTimeout(() => { box.hidden = true; }, 7000);
+}
+
 const onKey = (e: KeyboardEvent): void => { if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') hideEventResult(); };
 
 /**

@@ -5,7 +5,7 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice' | 'xmas';
 /** Team Deathmatch and Ground War are fought between two sides; so is the Christmas event, with every pilot on the same one. */
@@ -13,7 +13,7 @@ export const isTeamMode = (m: string | undefined): boolean => m === 'tdm' || m =
 export const MODE_NAME: Record<GameMode, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', gw: 'Ground War', practice: 'Practice', xmas: 'Operation: Save Santa' };
 export type Phase = 'warmup' | 'playing' | 'ended';
 export type Weapon = 'gun' | 'missile' | 'bomb' | 'aa' | 'crash' | 'boundary';
-export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death';
+export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death' | 'thief';
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -77,6 +77,8 @@ export type GameEvent =
   | { k: 'spawn'; id: number }
   /** Christmas event: raid `n` (1-based) has set out for the sleigh. */
   | { k: 'wave'; n: number }
+  /** Christmas Spirit used by `id`: the friendly aircraft it healed. */
+  | { k: 'spirit'; id: number; ids: number[] }
   | { k: 'start' }
   /** A bomb was released; clients fly it locally from this state until the matching boom. */
   | { k: 'bomb'; id: number; o: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }

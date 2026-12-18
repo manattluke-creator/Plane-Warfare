@@ -22,6 +22,19 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '2.2', date: '2026-12-18', title: 'Santa\'s New Tricks', festive: true,
+    summary: 'The Santa Sleigh gets its own weapons, looks and a team ability.',
+    features: [
+      'Christmas Spirit, the Santa Sleigh\'s own ability: press the ability key (V) to restore 20% hull to every friendly aircraft within 500 m and 10% to yourself, with a red-and-white burst. It rests for 60 seconds and is switched off in Free-for-All.',
+      'The Santa Sleigh now throws snowballs instead of tracer rounds and drops Christmas presents instead of bombs; a present bursts into festive sparks where it lands.',
+      'A damaged sleigh trails red and white smoke.',
+    ],
+    improvements: [
+      'To pay for its new ability the Santa Sleigh hits a little softer than a fighter: three missiles instead of four and a slightly slower gun. Snowballs and presents do exactly the damage of the rounds and bombs they replace.',
+      'The Hangar lists an aircraft\'s own ability under its class, and the flight panel shows when Christmas Spirit is ready.',
+    ],
+  },
+  {
     version: '2.1', date: '2026-12-18', title: 'Gun Lock Range Fix',
     summary: 'The Gun Lock Range upgrade now does what it says.',
     fixes: [

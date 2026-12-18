@@ -36,6 +36,7 @@ export const LIVERY: Record<string, [number, number]> = {
   cyclone: [0x8d9aa0, 0x687479],
   vanguard: [0x6f7f6a, 0x54614f],
   sleigh: [0xc8202a, 0x9a1720],
+  grinch: [0x4f9a2e, 0x35701f],
 };
 
 /** Geometry for one aircraft, team colour and paint scheme (built on first use, then shared by every instance). */
@@ -550,6 +551,42 @@ function airframe(def: AircraftDef, accent: number): Airframe {
           tilt(0.09, 0.62, 0.09, FUR, [x + e * 0.14, -0.52, z + 0.62], -0.6);
         }
       }
+      break;
+    }
+    case 'grinch': {
+      // The green sleigh: a lopsided tub on mismatched iron runners, a firework lashed to each side to push it along,
+      // a hooded driver, and a sack of stolen presents too big for the back.
+      const PURPLE = 0x7a3fb0, LIME = 0x9be24a, SACK = 0x6b4a2e, IRON = 0x3a3f3a, CLOAK = 0x1c3a20, ROPE = 0xc9a13a;
+      const rot = (w: number, h: number, d: number, color: number, pos: V3, r: V3): void => add(prep(new BoxGeometry(w, h, d), color, pos, r));
+      const ball = (r: number, color: number, pos: V3, scale: V3 = ONE): void => add(prep(new SphereGeometry(r, 6, 5), color, pos, ZERO, scale));
+      rot(2.2, 1.0, 4.6, main, [0, 0, 2.2], [0, 0, 0.07]);
+      rot(2.2, 1.6, 0.28, main, [0.05, 0.62, -0.42], [-0.5, 0, 0.12]);
+      rot(1.4, 0.5, 0.26, second, [0.28, 1.5, -0.78], [0.9, 0, 0.32]);
+      rot(2.2, 1.25, 0.25, main, [0, 0.82, 4.5], [0.1, 0, -0.06]);
+      box(2.42, 0.24, 0.8, accent, [0, 0.05, 3.5]);
+      for (const z of [2.2, 4.2]) box(3.3, 0.1, 0.35, DARK, [0, -0.82, z]);
+      sides((_m, side) => {
+        rot(0.15, 0.55, 4.6, second, [side * 1.1, 0.75 + side * 0.07, 2.2], [0, 0, 0.07]);
+        box(0.16, 0.14, side > 0 ? 6.4 : 5.5, IRON, [side * 0.95, -1.15, side > 0 ? 1.8 : 2.25]);
+        rot(0.16, 0.14, 1.4, IRON, [side * 0.95, -0.74, side > 0 ? -1.9 : -1.0], [0.69 + side * 0.2, 0, 0]);
+        for (const z of [0.6, 3.8]) box(0.1, 0.7, 0.1, IRON, [side * 0.95, -0.8, z]);
+        add(prep(new CylinderGeometry(0.22, 0.22, 2.4, 6), side > 0 ? PURPLE : LIME, [side * 1.42, 0.2, 3.2], [Math.PI / 2, 0, 0]));
+        add(prep(new ConeGeometry(0.25, 0.55, 6), accent, [side * 1.42, 0.2, 1.75], [-Math.PI / 2, 0, 0]));
+        box(0.5, 0.08, 0.08, ROPE, [side * 1.25, 0.2, 3.0]);
+      });
+      box(0.7, 0.8, 0.5, CLOAK, [0, 0.95, 1.2]);
+      ball(0.3, CLOAK, [0, 1.56, 1.2]);
+      add(prep(new ConeGeometry(0.3, 0.6, 6), CLOAK, [0, 1.95, 1.3], [0.35, 0, 0]));
+      box(0.56, 0.14, 0.2, PURPLE, [0, 1.32, 0.96]);
+      ball(1.0, SACK, [0, 1.55, 3.35], [1.05, 1.25, 1.2]);
+      box(0.5, 0.12, 0.5, ROPE, [0, 2.7, 3.35]);
+      const gift = (w: number, h: number, color: number, ribbon: number, pos: V3, lean: number): void => {
+        rot(w, h, w, color, pos, [0, 0, lean]); rot(w + 0.04, h + 0.04, 0.14, ribbon, pos, [0, 0, lean]); rot(0.14, h + 0.04, w + 0.04, ribbon, pos, [0, 0, lean]);
+      };
+      gift(0.7, 0.6, 0x3fae3a, PURPLE, [-0.72, 1.0, 2.5], 0.3);
+      gift(0.6, 0.5, PURPLE, LIME, [0.75, 0.95, 2.55], -0.25);
+      gift(0.65, 0.55, 0xc8202a, 0xf4f4f4, [0.7, 1.9, 3.9], 0.5);
+      gift(0.5, 0.5, 0xd8a020, 0xc8202a, [-0.7, 2.05, 3.0], -0.4);
       break;
     }
 

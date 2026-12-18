@@ -43,6 +43,8 @@ export const XP_PVP_KILL = 120;
 export function xpFor(why: RewardReason, coins: number, full = false): number {
   if (why === 'kill' && full) return XP_PVP_KILL;
   if (why === 'win') return coins * 3;
+  // Christmas Thief pays coins only.
+  if (why === 'thief') return 0;
   return Math.max(0, coins) * 2;
 }
 

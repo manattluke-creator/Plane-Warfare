@@ -41,6 +41,16 @@ export interface AircraftDef {
   rank: number;
   /** An event reward: never free and never sold; owned only once the server has granted it. The text is shown in the Hangar. */
   event?: string;
+  /** Not listed in the Hangar until it is owned, and nothing says how it is earned. */
+  secret?: boolean;
+  /** The aircraft's own ability, as the Hangar words it. */
+  perk?: string;
+  /** Festive looks for its rounds, bombs, smoke and trail (cosmetic only): 1 = Santa's, 2 = the green sleigh's. */
+  fx?: 1 | 2;
+  /** Christmas Spirit: on the ability key, heals friendly aircraft within `radius` m by `heal` of their hull and itself by `self`, then rests `cd` s. */
+  spirit?: { heal: number; self: number; radius: number; cd: number };
+  /** Christmas Thief: coins for ground targets destroyed with bombs are multiplied by this (the extra is paid without XP). */
+  bombCoins?: number;
   // Class traits. Every aircraft of a class has the same one; they are plain numbers so the server and the client agree.
   /** Fighters: how fast this aircraft's own missile lock builds (1 = stock). */
   lockRate?: number;
@@ -256,13 +266,28 @@ export const AIRCRAFT: AircraftDef[] = [
   {
     // The reward for winning Operation: Save Santa. A multirole in all but looks: its numbers sit between the Skylance and the Cyclone.
     id: 15, key: 'sleigh', name: 'Santa Sleigh', cls: 'event', role: 'Christmas 2026 exclusive', price: 0, rank: 0, event: 'Christmas 2026', supplyRate: 1.4,
-    blurb: 'A red-and-gold sleigh drawn by flying reindeer, with presents in the back and a full war load underneath. Earned by bringing Santa home in Operation: Save Santa.',
+    fx: 1, spirit: { heal: 0.2, self: 0.1, radius: 500, cd: 60 },
+    perk: 'Christmas Spirit: restores 20% hull to friendly aircraft within 500 m and 10% to itself. 60 s cooldown; not in Free-for-All.',
+    blurb: 'A red-and-gold sleigh drawn by flying reindeer. It throws snowballs, drops presents and keeps its side flying, but hits a little softer than a fighter. Earned by bringing Santa home in Operation: Save Santa.',
     maxSpeed: 232, minSpeed: 55, accel: 30, pitchRate: 1.42, rollRate: 3.2, yawRate: 0.44, response: 3.3, gLimit: 30,
     hp: 124, hitRadius: 6.4, lockTimeMul: 1,
-    gun: { damage: 6, rpm: 1100, ammo: 400, reload: 3, mounts: [[-1.15, -0.1, -1.2], [1.15, -0.1, -1.2]] },
-    pylons: [[-1.5, -1.0, 2.2], [1.5, -1.0, 2.2], [-1.5, -1.0, 4.2], [1.5, -1.0, 4.2]], missileReload: 9.5, missiles: 4, bombs: 4, bombReload: 10.5, turnDrag: 1.02,
+    gun: { damage: 6, rpm: 1000, ammo: 360, reload: 3, mounts: [[-1.15, -0.1, -1.2], [1.15, -0.1, -1.2]] },
+    pylons: [[-1.5, -1.0, 2.2], [1.5, -1.0, 2.2], [-1.5, -1.0, 4.2], [1.5, -1.0, 4.2]], missileReload: 10.5, missiles: 3, bombs: 4, bombReload: 10.5, turnDrag: 1.02,
     cockpit: [0, 1.7, 0.75],
-    rating: { speed: 7, agility: 7, armor: 6, firepower: 7 },
+    rating: { speed: 7, agility: 7, armor: 6, firepower: 6 },
+  },
+  {
+    // A secret: see GameRoom.kill. Built for ground attack: more bombs and hull than Santa's, less of a dogfighter.
+    id: 16, key: 'grinch', name: 'Grinch Sleigh', cls: 'event', role: 'Secret aircraft', price: 0, rank: 0, event: 'Secret', secret: true, supplyRate: 1.4,
+    fx: 2, bombCoins: 1.5,
+    perk: 'Christmas Thief (passive): 50% more coins for ground targets destroyed with bombs.',
+    blurb: 'A crooked green sleigh piled high with stolen presents. It throws icy snowballs and drops what it stole. Slow in a turn, so keep it over the target and out of dogfights.',
+    maxSpeed: 224, minSpeed: 55, accel: 28, pitchRate: 1.27, rollRate: 2.8, yawRate: 0.42, response: 3.0, gLimit: 28,
+    hp: 136, hitRadius: 6.4, lockTimeMul: 1,
+    gun: { damage: 6, rpm: 950, ammo: 360, reload: 3.2, mounts: [[-1.15, -0.1, -1.2], [1.15, -0.1, -1.2]] },
+    pylons: [[-1.5, -1.0, 2.2], [1.5, -1.0, 2.2]], missileReload: 11, missiles: 2, bombs: 7, bombReload: 9, turnDrag: 1.03,
+    cockpit: [0, 1.7, 0.75],
+    rating: { speed: 6, agility: 5, armor: 7, firepower: 7 },
   },
 ];
 

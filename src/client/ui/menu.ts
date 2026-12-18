@@ -642,7 +642,8 @@ export class Menu {
   private showCards(): void {
     for (const b of $('aircraft-list').querySelectorAll('button')) {
       const a = AIRCRAFT[Number(b.dataset.id)], own = this.owns(a);
-      b.hidden = this.classFilter !== 'all' && a.cls !== this.classFilter;
+      // A secret aircraft is not listed until it is owned.
+      b.hidden = (this.classFilter !== 'all' && a.cls !== this.classFilter) || (!!a.secret && !own);
       b.classList.toggle('on', a.id === this.view);
       b.classList.toggle('locked', !own);
       b.classList.toggle('flying', a.id === this.s.aircraft);
@@ -676,6 +677,7 @@ export class Menu {
     const trait = info.appendChild(document.createElement('div'));
     trait.className = 'trait';
     trait.textContent = `${cls.name} · ${cls.trait}`;
+    if (a.perk) { const perk = info.appendChild(document.createElement('div')); perk.className = 'trait perk'; perk.textContent = `★ ${a.perk}`; }
     info.appendChild(document.createElement('p')).textContent =
       a.blurb + (this.game.session && (own || practising) ? ' Your choice applies the next time you respawn.' : '');
     const stats: [string, number, number][] = [
