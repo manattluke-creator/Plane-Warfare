@@ -22,6 +22,15 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '2.1', date: '2026-12-18', title: 'Gun Lock Range Fix',
+    summary: 'The Gun Lock Range upgrade now does what it says.',
+    fixes: [
+      'The green aim box and the Gun Lock countdown ring now appear on enemies out to your aircraft\'s Gun Lock Range: 1,000 m at level 1, 2,000 m at level 3, 4,000 m at level 10. Before, both stopped at 900 m whatever you had bought.',
+      'The server counts a gun lock by the same range, so a lock earned at long range is no longer refused.',
+      'Unchanged: bullets fly as far and hit as hard as before, rounds are guided only inside 900 m, and the five-second count still starts with the aim box and resets when it goes.',
+    ],
+  },
+  {
     version: '2.0', date: '2026-12-17', title: 'The Christmas Update', festive: true,
     summary: 'Operation: Save Santa is open until 5 January 2027.',
     features: [

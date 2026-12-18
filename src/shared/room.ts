@@ -431,11 +431,14 @@ export class GameRoom {
     return true;
   }
 
-  /** The aim point for the guns on `t` is within aim-assist range of `p` (the test the aim-assist box is drawn by, with latency allowance). */
-  private inAimBox(p: Player, t: Player): boolean {
+  /**
+   * The aim-assist box would be on `t` for `p`: the test the client draws it by (`aimBoxInRange`), with latency allowance.
+   * `range` is the Gun Lock Range this aircraft has bought, which is as far as the box reaches.
+   */
+  private inAimBox(p: Player, t: Player, range: number): boolean {
     const s = p.state, o = t.state, x = o.pos.x - s.pos.x, y = o.pos.y - s.pos.y, z = o.pos.z - s.pos.z;
     const vx = o.vel.x - s.vel.x, vy = o.vel.y - s.vel.y, vz = o.vel.z - s.vel.z, tof = W.leadTime(x, y, z, vx, vy, vz, W.BULLET_SPEED);
-    return tof > 0 && Math.hypot(x + vx * tof, y + vy * tof, z + vz * tof) <= W.ASSIST_RANGE + GUN_LOCK_SLACK;
+    return tof > 0 && W.aimBoxInRange(Math.hypot(x + vx * tof, y + vy * tof, z + vz * tof) - GUN_LOCK_SLACK, Math.hypot(x, y, z), range + GUN_LOCK_SLACK);
   }
 
   /** Five times a second: which enemies are in this pilot's acquisition cone and range, under the aim-assist box, and since when. */
@@ -444,8 +447,8 @@ export class GameRoom {
     for (const id of seen.keys()) if (!this.players.has(id)) seen.delete(id);
     for (const t of this.players.values()) {
       if (t === p) continue;
-      // The count belongs to the aim-assist box: aim assist on, and the aim point within its range, as for guided rounds.
-      if (!assist || !this.inSights(p, t, range, GUN_LOCK_CONE) || !this.inAimBox(p, t)) seen.delete(t.id);
+      // The count belongs to the aim-assist box: aim assist on, and the enemy within the range the box reaches for this aircraft.
+      if (!assist || !this.inSights(p, t, range, GUN_LOCK_CONE) || !this.inAimBox(p, t, range)) seen.delete(t.id);
       else if (!seen.has(t.id)) seen.set(t.id, this.time);
     }
   }

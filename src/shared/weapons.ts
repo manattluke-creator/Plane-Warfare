@@ -102,6 +102,12 @@ export const COIN_MIN_ACTIVE_TICKS = 450;
 // Aim assist. The green box on the HUD is drawn with these same numbers, and the server alone
 // decides whether a round qualifies, so the client cannot widen it.
 export const ASSIST_RANGE = 900;
+/**
+ * Whether the aim-assist box is offered on an enemy `away` metres off whose aim point is `lead` metres off. Rounds are
+ * guided no farther than ASSIST_RANGE, as ever; the box itself also reaches as far as the aircraft's Gun Lock Range
+ * (`lockRange`, 0 when the gun lock is not in use), because the gun lock's count starts under it.
+ */
+export function aimBoxInRange(lead: number, away: number, lockRange: number): boolean { return lead <= ASSIST_RANGE || away <= lockRange; }
 /** How hard an assisted round may correct in flight, rad/s. */
 export const ASSIST_TURN = 1.2;
 /** Half-size of the aim box as an angle seen from the shooter: about 26 m across the target, never tiny. */

@@ -295,7 +295,7 @@ test('a lone pilot who flies no better than an AI wingman can bring Santa home',
   useMap(0);
 });
 
-test('update log: newest first, complete entries, the Christmas Update on top', () => {
+test('update log: newest first, complete entries, the Christmas Update among them', () => {
   assert.ok(UPDATES.length >= 8);
   const num = (v: string): number => Number(v.split('.')[0]) * 1000 + Number(v.split('.')[1] ?? 0);
   UPDATES.forEach((u, i) => {
@@ -304,8 +304,9 @@ test('update log: newest first, complete entries, the Christmas Update on top', 
     assert.ok(u.title.length > 2 && (u.features?.length ?? 0) + (u.improvements?.length ?? 0) + (u.fixes?.length ?? 0) > 0, `${u.title} says what changed`);
     if (i > 0) { assert.ok(num(u.version) < num(UPDATES[i - 1].version), 'versions fall'); assert.ok(u.date <= UPDATES[i - 1].date, 'dates never rise'); }
   });
-  const top = UPDATES[0], text = JSON.stringify(top);
-  assert.equal(top.title, 'The Christmas Update');
+  // Later updates go above it; the Christmas Update stays in the history.
+  const top = UPDATES.find((u) => u.title === 'The Christmas Update')!, text = JSON.stringify(top);
+  assert.ok(top && top.version === '2.0');
   for (const must of ['Operation: Save Santa', 'Santa Sleigh', 'North Pole Run', 'Festive main menu', 'limited-time', '5 January 2027']) assert.ok(text.includes(must), `mentions ${must}`);
   assert.ok((top.improvements?.length ?? 0) > 0 && (top.fixes?.length ?? 0) > 0, 'recent improvements and fixes are listed');
   assert.equal(updateDate('2026-12-17'), '17 December 2026');

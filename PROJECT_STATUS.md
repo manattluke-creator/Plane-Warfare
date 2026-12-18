@@ -4,6 +4,12 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Gun Lock Range fix (client and server; protocol still v9)
+
+- **Root cause**: the count was tied to the aim-assist box, and the box was limited to 900 m of aim point (`ASSIST_RANGE`), its target to 1,400 m, and the server's `inAimBox` to the same 900 m. So no lock could be acquired beyond 900 m at any level.
+- **Fix**: one shared rule, `aimBoxInRange` in `src/shared/weapons.ts`. With Gun Lock Assist in use the box is offered on enemies out to the aircraft's Gun Lock Range; the client (`aimAt`, target pick) and the room (`inAimBox`) both use it. Guided rounds keep `ASSIST_RANGE`, so beyond 900 m the box reads AIM HERE and guides nothing. Bullet reach and damage are untouched. With Gun Lock Assist off the box is exactly as before.
+- **Tests**: 200 pass; `tests/gunrange.test.ts` checks all ten levels just inside and outside on the room. In a real page (Practice) at every level: box and ring drawn on every frame 30 m inside the range, neither 70 m outside; a full lock taken and held by the room at each level; count resets when the box or target goes. Two clients on a local server at level 2 and level 1 agree with the server.
+
 ### The Christmas Update: Operation: Save Santa, the Santa Sleigh and the Update Log (protocol v9)
 
 - **Event mode** `xmas` (`src/shared/xmas.ts`, `GameRoom` in `src/shared/room.ts`): 1 to 6 people escort Santa's sleigh along a fixed 23.7 km route (9.4 minutes at 42 m/s) on its own map, North Pole Run (map id 4, never in the normal rotation, votes or Practice). AI wingmen fill the escort to six. Raiders come in nine raids set off by distance flown, at most five in the air, the rest queued; a raider fights the escort for 22 s (3 s less per extra person) before it may turn on the sleigh. The sleigh arriving wins, the sleigh shot down loses, and the next journey starts after the results.

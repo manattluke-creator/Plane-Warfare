@@ -192,16 +192,27 @@ test('the room keeps its own five seconds: an enemy must stay in the cone and ra
   assert.deepEqual([d.a.gunLockId, d.gone()], [-1, 1], 'refused: the ridge is in the way');
 });
 
-test('the room counts only what the aim-assist box would show: aim assist on, the aim point within its 900 m', () => {
-  // The longest range bought does not move the box: an enemy at 1,500 m is in the cone and in gun lock range, but not under the box.
+test('the aim-assist box, and so the count, reaches exactly as far as the Gun Lock Range bought: all ten levels', () => {
+  for (const [level, range] of GUN_LOCK_RANGES.entries()) {
+    // The rule the client draws the box by: with the gun lock in use it is offered out to the range bought and no farther...
+    assert.ok(W.aimBoxInRange(range - 5, range - 5, range) && W.aimBoxInRange(range + 400, range, range), `level ${level + 1}: box at ${range} m`);
+    assert.ok(!W.aimBoxInRange(range + 5, range + 5, range), `level ${level + 1}: no box beyond ${range} m`);
+    // ...and the room counts by the same rule (it allows 120 m for latency).
+    const inside = duel(level);
+    inside.hold(5.2, range - 20); inside.room.setGunLock(inside.a.id, inside.b.id);
+    assert.deepEqual([inside.a.gunSeen.has(inside.b.id), inside.a.gunLockId, inside.gone()], [true, inside.b.id, 0], `level ${level + 1}: acquired at ${range - 20} m`);
+    const outside = duel(level);
+    outside.hold(6, range + GUN_LOCK_SLACK + 20); outside.room.setGunLock(outside.a.id, outside.b.id);
+    assert.deepEqual([outside.a.gunSeen.has(outside.b.id), outside.a.gunLockId, outside.gone()], [false, -1, 1], `level ${level + 1}: nothing at ${range + GUN_LOCK_SLACK + 20} m`);
+  }
+  // Without the gun lock the box is the aim-assist box it always was: 900 m of aim point, whatever has been bought.
+  assert.ok(W.aimBoxInRange(900, 900, 0) && !W.aimBoxInRange(901, 901, 0) && !W.aimBoxInRange(2000, 2000, 0));
+  // A lock taken at long range holds as before.
   let d = duel(9);
-  d.hold(6, 1500); d.room.setGunLock(d.a.id, d.b.id);
-  assert.deepEqual([d.a.gunSeen.has(d.b.id), d.a.gunLockId, d.gone()], [false, -1, 1], 'no aim-assist box at 1,500 m, so no count and no lock');
-  d.hold(5.2, 850); d.room.setGunLock(d.a.id, d.b.id);
-  assert.equal(d.a.gunLockId, d.b.id, 'under the box for five seconds: allowed');
-  // ...and the range bought is how far that lock then holds.
-  d.at(3900); for (let i = 0; i < 7; i++) { d.room.tick(); d.at(3900); }
-  assert.equal(d.a.gunLockId, d.b.id, 'level 10: still held at 3,900 m');
+  d.hold(5.2, 3900); d.room.setGunLock(d.a.id, d.b.id);
+  assert.equal(d.a.gunLockId, d.b.id, 'level 10: acquired at 3,900 m');
+  d.at(4400); for (let i = 0; i < 7; i++) { d.room.tick(); d.at(4400); }
+  assert.equal(d.a.gunLockId, d.b.id, 'level 10: still held at 4,400 m');
   // Aim assist switched off: no box, so no count, at any distance.
   d = duel(0);
   d.a.buttons = 0;
