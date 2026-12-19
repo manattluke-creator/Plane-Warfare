@@ -290,8 +290,13 @@ test('match: ends at the score limit, shows results, then restarts', () => {
   h.run(3, both({ buttons: BTN_FIRE }));
   assert.equal(h.room.phase, 'ended');
   assert.equal(h.room.winner, a.id);
-  h.run(RESULTS_MS / 1000 + 2, both());
-  assert.equal(h.room.phase, 'playing');
+  // The results screen is a vote: both ask for the same mode again, then the same map.
+  h.run(1, both());
+  for (const p of [a, b]) h.room.vote(p.id, 'mode', 'ffa');
+  h.run(RESULTS_MS / 2000, both());
+  for (const p of [a, b]) h.room.vote(p.id, 'map', h.room.map);
+  h.run(RESULTS_MS / 2000 + 1, both());
+  assert.deepEqual([h.room.mode, h.room.phase], ['ffa', 'playing']);
   assert.deepEqual([a.kills, a.score, b.deaths], [0, 0, 0]);
   assert.ok(a.alive && b.alive);
 });

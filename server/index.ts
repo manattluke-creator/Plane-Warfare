@@ -20,7 +20,9 @@ import { XMAS, xmasOpen } from '../src/shared/xmas.ts';
 import { DEFAULT_PREFS, isSquadBoard, type FriendRow, type PartyView, type Presence, type SocialState } from '../src/shared/social.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
 import { COSMETIC_KINDS, RANKS, canWear, packWorn, promoCoins, rankIndex, type CosmeticKind } from '../src/shared/ranks.ts';
+import { countModes } from '../src/shared/popularity.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
+import { Activity, type EndHow } from './activity.ts';
 import { migrate, openDb, type Sql } from './db.ts';
 import { Parties } from './party.ts';
 import { Social, type Who } from './social.ts';
@@ -47,6 +49,8 @@ interface Client {
   profile: Profile | null; dirty: boolean;
   /** Requests are handled one at a time, in order, because signing in to an account waits for the database. */
   queue: Promise<void>; gone: boolean;
+  /** The developer's activity log: this connection's session there, and how it ended when the server ended it. */
+  sess: string | null; end: EndHow | ''; key: string;
 }
 
 // ---- progression ------------------------------------------------------------------------------
@@ -158,6 +162,7 @@ function sendProfile(c: Client): void {
     t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: p.acct ? '' : signProfile(p), persist: PERSIST,
     missions: missionsView(p.m, Date.now()), skins: p.k, air: p.o, pa: p.pa, cos: p.cos, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
     call: !p.acct && accounts?.taken(c.asked) ? guestCall(c.asked) : undefined,
+    dev: isDev(p.acct?.id) || undefined,
   });
 }
 
@@ -309,6 +314,10 @@ const DB_URL = process.env.DATABASE_URL ?? '';
 let db: Sql | null = null;
 let accounts: Accounts | null = null;
 let social: Social | null = null;
+/** The one account that may read the activity log, by its id (never by its name); empty when there is none. */
+let devId = '';
+const isDev = (id: string | undefined): boolean => !!id && !!devId && id === devId;
+const activity = new Activity();
 const parties = new Parties();
 /** Usernames of accounts seen lately, so a party can be shown without asking the database. */
 const callsigns = new Map<string, string>();
@@ -335,6 +344,8 @@ async function startAccounts(): Promise<void> {
     await so.init();
     so.onTags = retag;
     social = so;
+    devId = String((await db.query(`SELECT v FROM server_settings WHERE k = 'dev_account'`)).rows[0]?.v ?? '');
+    await activity.use(db);
     accounts = a;
     console.log('Accounts and leaderboards are on.');
   } catch (e) {
@@ -505,6 +516,17 @@ async function socialApi(s: Session, so: Social, path: string, b: Record<string,
   return null;
 }
 
+/** Notes in the activity log who this connection now is. Signing in or out starts a session of its own. */
+function track(c: Client): void {
+  const p = c.profile;
+  if (!p || c.gone) return;
+  const key = p.acct ? `a:${p.acct.id}` : `g:${p.id}`;
+  if (c.sess && c.key === key) { activity.rename(c.sess, c.name); return; }
+  activity.end(c.sess, 'switch');
+  c.key = key;
+  c.sess = activity.begin(key, p.acct?.id ?? null, c.name);
+}
+
 /** Decides whose progress a connection plays for: the account its session token names, else the guest save. */
 async function identify(c: Client, tok: unknown, save: unknown): Promise<void> {
   if (c.room) { sendProfile(c); return; } // never mid-match
@@ -514,7 +536,7 @@ async function identify(c: Client, tok: unknown, save: unknown): Promise<void> {
       try {
         const s = await accounts.resolve(tok), p = s && await accountProfile(s);
         if (c.gone) return;
-        if (s && p) { c.profile = p; c.name = s.name; sendProfile(c); return; }
+        if (s && p) { c.profile = p; c.name = s.name; track(c); sendProfile(c); return; }
         state = 'expired';
       } catch { /* the database is not answering: play as a guest for now, the account is untouched */ }
     }
@@ -522,6 +544,7 @@ async function identify(c: Client, tok: unknown, save: unknown): Promise<void> {
   }
   c.profile = loadProfile(save);
   c.name = guestCall(c.asked);
+  track(c);
   sendProfile(c);
   void syncFromStore(c);
 }
@@ -584,6 +607,16 @@ async function api(req: IncomingMessage, path: string, query: URLSearchParams): 
       const now = Date.now(), resets = span === 'all' ? 0 : span === 'day' ? msToReset(now) : (weekOf(today()) * 7 - 3 + 7) * DAY_MS - now;
       const out: BoardPage = { board, span, page, pages, total: rows.length, rows: rows.slice((page - 1) * BOARD_PAGE, page * BOARD_PAGE), me: s ? await standing(a, s, rows, board, span) : null, resets };
       return { ...out };
+    }
+    if (path.startsWith('dev/')) {
+      // Only the pinned account, proved by its session: everybody else is told there is nothing here.
+      const s = bearer ? await a.resolve(bearer) : null;
+      if (!s || !isDev(s.id)) throw new ApiError(404, 'Not found.');
+      const q = (k: string): string => query.get(k) ?? '', n = (k: string): number => Number(query.get(k)) || 0;
+      if (path === 'dev/overview') return { ...await activity.overview(n('tz')), matches: matches() };
+      if (path === 'dev/log') return { ...await activity.log({ q: q('q'), from: n('from'), to: n('to'), mode: q('mode'), kind: q('kind'), session: q('s'), before: n('before') }) };
+      if (path === 'dev/sessions') return { ...await activity.sessions({ q: q('q'), who: q('who'), from: n('from'), to: n('to'), mode: q('mode'), before: n('before') }) };
+      throw new ApiError(404, 'Not found.');
     }
     if (path === 'pilot') {
       const card = await a.pilot(query.get('u'));
@@ -711,6 +744,13 @@ const emptySince = new Map<GameRoom, number>();
 const tokens = new Map<string, { code: string; pid: number }>();
 let publicCount = 0;
 
+/** The rooms with somebody in them, each with the number of people connected to it (AI pilots are not people). */
+function matches(): { mode: GameMode; map: number; isPublic: boolean; people: number }[] {
+  const out: { mode: GameMode; map: number; isPublic: boolean; people: number }[] = [];
+  for (const [room, list] of members) if (list.size > 0) out.push({ mode: room.mode, map: room.map, isPublic: room.isPublic, people: list.size });
+  return out;
+}
+
 function send(c: Client, msg: ServerMessage): void {
   if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg));
 }
@@ -724,14 +764,15 @@ function makeCode(): string {
   }
 }
 
-/** Public rooms change map after every match; a private room stays on the map its host chose. */
+/** Every room votes on its next mode and map after each round; a private room starts on the map its host chose. */
 function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPublic, map = 0): GameRoom | null {
   if (rooms.size >= MAX_ROOMS) return null;
   const list = new Map<number, Client>();
   const room = new GameRoom({
-    code: makeCode(), name, mode, isPublic, bots: BOTS && bots, map, rotate: isPublic,
+    code: makeCode(), name, mode, isPublic, bots: BOTS && bots, map,
     onReward: (pid, coins, why, n) => reward(list.get(pid), coins, why, n),
     onUnlock: (pid, key) => grant(list.get(pid), key),
+    onRound: (m, at) => { for (const c of list.values()) activity.event(c.sess, 'round', m, at); },
   }, (pid, msg) => {
     const c = list.get(pid);
     if (c && c.ws.readyState === c.ws.OPEN) c.ws.send(msg);
@@ -741,9 +782,10 @@ function createRoom(mode: GameMode, name: string, isPublic: boolean, bots = isPu
   return room;
 }
 
-function attach(c: Client, room: GameRoom, pid: number, token: string): void {
+function attach(c: Client, room: GameRoom, pid: number, token: string, back = false): void {
   c.room = room; c.pid = pid;
   members.get(room)!.set(pid, c);
+  activity.event(c.sess, back ? 'rejoin' : 'join', room.mode, room.map);
   room.setUpgrades(pid, c.profile?.up ?? null);
   room.setSkins(pid, c.profile?.k ?? null);
   room.setRank(pid, rankIndex(c.profile?.stats.xp ?? 0));
@@ -758,6 +800,8 @@ function leaveRoom(c: Client, keepSlot: boolean): void {
   const room = c.room;
   if (!room) return;
   members.get(room)?.delete(c.pid);
+  // A dropped connection is logged as the disconnection it is, with the match it was in.
+  if (!c.gone) activity.event(c.sess, 'leave', room.mode, room.map);
   if (keepSlot) room.disconnect(c.pid);
   else {
     const p = room.players.get(c.pid);
@@ -839,7 +883,8 @@ function eventPlay(c: Client, alone: boolean): void {
     if (!r.event || !r.isPublic || r.humanCount(true) + seats > r.capacity || (r.phase === 'playing' && r.journey > 0.5)) continue;
     if (!best || r.humanCount() > best.humanCount()) best = r;
   }
-  best ??= createRoom('xmas', alone ? 'Santa escort' : `Santa escort ${++eventCount}`, !alone, false);
+  // The escort flies with its own wingmen; should the lobby later vote itself into another mode, a public one is filled like any other.
+  best ??= createRoom('xmas', alone ? 'Santa escort' : `Santa escort ${++eventCount}`, !alone, !alone);
   if (best) joinRoom(c, best);
   else send(c, { t: 'error', msg: 'The server is full. Please try again in a minute.' });
 }
@@ -851,7 +896,7 @@ function resume(c: Client, token: unknown): void {
   if (!rec || !room || !p) { send(c, { t: 'error', msg: 'Your session expired.' }); return; }
   leaveRoom(c, false);
   c.name = p.name;
-  attach(c, room, p.id, p.token);
+  attach(c, room, p.id, p.token, true);
 }
 
 function onText(c: Client, text: string): void {
@@ -922,7 +967,7 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       leaveRoom(c, false);
       break;
     case 'vote':
-      c.room?.vote(c.pid, m.m);
+      c.room?.vote(c.pid, m.s, m.v);
       break;
     case 'chat':
       chat(c, m.ch, m.m);
@@ -1002,7 +1047,13 @@ const http = createServer((req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const url = new URL(req.url ?? '/', 'http://server');
   if (url.pathname.startsWith('/api/')) serveApi(req, res, url.pathname.slice(5), url.searchParams);
-  else if (req.url === '/' || req.url === '/health') {
+  else if (url.pathname === '/modes') {
+    // Live popularity for the main menu: counts only, of people only.
+    let on = 0;
+    for (const c of clients) if (c.profile) on++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, ...countModes(matches(), on, xmasOpen()) }));
+  } else if (req.url === '/' || req.url === '/health') {
     let players = 0;
     for (const r of rooms.values()) players += r.humanCount();
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1020,12 +1071,20 @@ const wss = new WebSocketServer({
 
 wss.on('connection', (ws) => {
   if (clients.size >= MAX_CLIENTS) { ws.close(1013, 'Server full'); return; }
-  const c: Client = { ws, name: 'Pilot', asked: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, chat: new ChatLimiter(), said: [], chatOff: 0, flags: new Set(), reports: 0, profile: null, dirty: false, queue: Promise.resolve(), gone: false };
+  const c: Client = { ws, name: 'Pilot', asked: 'Pilot', aircraft: 0, room: null, pid: -1, msgs: 0, alive: true, chat: new ChatLimiter(), said: [], chatOff: 0, flags: new Set(), reports: 0, profile: null, dirty: false, queue: Promise.resolve(), gone: false, sess: null, end: '', key: '' };
   clients.add(c);
   ws.on('message', (data, isBinary) => onMessage(c, data, isBinary));
   ws.on('pong', () => { c.alive = true; });
   ws.on('error', () => ws.terminate());
-  ws.on('close', () => { c.gone = true; leaveRoom(c, true); clients.delete(c); void flushStore(); void flushAccounts(); });
+  ws.on('close', (code) => {
+    c.gone = true;
+    leaveRoom(c, true);
+    clients.delete(c);
+    // 1006 is a connection that vanished without saying goodbye; anything else was closed on purpose.
+    activity.end(c.sess, c.end || (code === 1006 ? 'lost' : 'left'));
+    c.sess = null;
+    void flushStore(); void flushAccounts();
+  });
 });
 
 // Fixed-rate simulation: catch up after a stall, but never spiral.
@@ -1046,6 +1105,8 @@ setInterval(() => { for (const c of clients) { c.msgs = 0; if (c.dirty) sendProf
 setInterval(() => { for (const c of clients) if (c.profile && c.profile.m.d < today()) sendProfile(c); }, 30_000);
 setInterval(() => void flushStore(), 15_000);
 setInterval(() => void flushAccounts(), 10_000);
+setInterval(() => void activity.flush(), 30_000);
+setInterval(() => { activity.purge().catch(() => { /* housekeeping only */ }); }, 6 * 3_600_000);
 // Account profiles nobody is using any more are dropped from memory once they are safely stored.
 setInterval(() => {
   const inUse = new Set<Profile>(), now = Date.now();
@@ -1062,7 +1123,7 @@ setInterval(() => { const on = online(); nudge(parties.sweep((id) => on.has(id))
 setInterval(() => {
   const now = Date.now();
   for (const c of clients) {
-    if (!c.alive) { c.ws.terminate(); continue; }
+    if (!c.alive) { c.end = 'timeout'; c.ws.terminate(); continue; }
     c.alive = false;
     c.ws.ping();
   }
@@ -1089,7 +1150,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       setTimeout(() => process.exit(0), 1500).unref();
     };
     // Account progress is written out before anyone is disconnected, so a restart loses nothing.
-    void flushAccounts().then(stop, stop);
+    void Promise.allSettled([flushAccounts(), activity.stop()]).then(stop);
     setTimeout(() => process.exit(0), 9000).unref();
   });
 }

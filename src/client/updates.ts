@@ -22,6 +22,23 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '3.3', date: '2026-12-18', title: 'Votes, Live Modes & Crash Explosions',
+    summary: 'The lobby now votes on what to play next, the main menu shows what everyone is flying, and a crash is an explosion.',
+    features: [
+      'End-of-round voting: after every online match the lobby has 20 seconds to choose what comes next. First 10 seconds, the game mode; next 10, the map. Vote counts and the countdown are live, and you can change your vote until time runs out.',
+      'The winning mode and map start straight away and everyone stays together. A tie is settled at random, and so is a round where nobody votes. Maps show whether they have naval combat. Private matches vote too.',
+      'Live Now on the main menu: how many pilots are flying each game mode, how many public matches are running and how many pilots are online, refreshed every 15 seconds. The busiest mode is marked Most Popular, and Join takes you straight into the mode you pick.',
+      'Crash explosions: an aircraft that hits the ground, a building, a tank or a ship goes up where it struck, with fire, sparks, debris, rising black smoke and a scorch mark. Into the sea it throws up a column of spray instead.',
+      'Crash splash damage: a wreck hurts enemy structures, tanks and ships close by. Bigger and faster aircraft do more (up to 100 for a fighter, 300 for a bomber), fading to nothing at the edge of the blast (40 to 80 metres).',
+    ],
+    improvements: [
+      'Buildings, vehicles and ships are now solid to aircraft: fly into one and you crash.',
+      'Crashing is never a way to score. Crash damage pays no coins, XP, score or bombing bonus, never harms your own side, and does nothing while you are still spawn-protected. Whoever shot the aircraft down still gets the kill.',
+      'Teams are dealt in again when the lobby changes between team and solo modes, and everything already earned is kept.',
+      'Smoke, debris and scorch marks clean themselves up, and Low graphics uses fewer particles.',
+    ],
+  },
+  {
     version: '3.2', date: '2026-12-18', title: 'Rank Rewards',
     summary: 'Rank no longer locks anything away. It now earns you coins, looks and bragging rights.',
     features: [

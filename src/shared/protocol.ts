@@ -5,14 +5,24 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice' | 'xmas';
+export type VoteStage = 'mode' | 'map';
+/** One line on what a mode asks of its pilots, for the vote and the main menu. */
+export const MODE_BLURB: Record<GameMode, string> = {
+  tdm: 'Two sides. First to 30 kills.',
+  ffa: 'All against all. First to 15.',
+  gw: 'Destroy the enemy bases and HQ.',
+  practice: 'A quiet range with training drones.',
+  xmas: 'Escort Santa\'s sleigh home.',
+};
 /** Team Deathmatch and Ground War are fought between two sides; so is the Christmas event, with every pilot on the same one. */
 export const isTeamMode = (m: string | undefined): boolean => m === 'tdm' || m === 'gw' || m === 'xmas';
 export const MODE_NAME: Record<GameMode, string> = { tdm: 'Team Deathmatch', ffa: 'Free-for-All', gw: 'Ground War', practice: 'Practice', xmas: 'Operation: Save Santa' };
 export type Phase = 'warmup' | 'playing' | 'ended';
-export type Weapon = 'gun' | 'missile' | 'bomb' | 'shell' | 'aa' | 'crash' | 'boundary';
+/** 'crash': the aircraft flew into something. 'ram': caught in the blast of somebody else's crash. */
+export type Weapon = 'gun' | 'missile' | 'bomb' | 'shell' | 'aa' | 'crash' | 'boundary' | 'ram';
 export type RewardReason = 'kill' | 'assist' | 'target' | 'bomb' | 'complex' | 'streak' | 'multi' | 'win' | 'match' | 'death' | 'thief' | 'ship';
 
 export const MSG_INPUT = 1;
@@ -61,8 +71,12 @@ export interface MatchInfo {
   winner: number;
   /** Which battle map the room is on (index into MAP_INFO). */
   map?: number;
-  /** On the results screen of a room that changes map: votes so far for each map, by map index. */
-  vote?: number[];
+  /**
+   * On the results screen: the vote for the next round. `stage` is 'mode' for the first half and 'map' for the
+   * second; `ends` is the room clock time at which the stage closes; `modes` are on offer, `mode` the one that won;
+   * `maps` are on offer for it; `n` counts the votes for each option of the current stage, in the order offered.
+   */
+  vote?: { stage: VoteStage; ends: number; modes: GameMode[]; mode?: GameMode; maps?: number[]; n: number[] };
   /** Ground War: each side's remaining military strength in percent, and whether its headquarters can be attacked yet. */
   gw?: { s: [number, number]; open: [boolean, boolean] };
 }
@@ -73,6 +87,8 @@ export type GameEvent =
   | { k: 'hit'; a: number; v: number; d: number; x: number; y: number; z: number }
   | { k: 'kill'; killer: number; victim: number; assists: number[]; w: Weapon }
   | { k: 'boom'; x: number; y: number; z: number; s: number }
+  /** An aircraft has crashed at (x, y, z): `r` is its blast radius in metres, `w` 1 when it went into the water. */
+  | { k: 'crash'; x: number; y: number; z: number; r: number; w: number }
   | { k: 'launch'; id: number; x: number; y: number; z: number }
   | { k: 'spawn'; id: number }
   /** Christmas event: raid `n` (1-based) has set out for the sleigh. */
@@ -138,6 +154,8 @@ export interface ProfileMessage {
   cos?: number[];
   /** For a guest whose callsign is a registered pilot's username: the name they fly under online instead. */
   call?: string;
+  /** Present only for the game's developer: shows the tools that the server will open for that account alone. */
+  dev?: boolean;
 }
 
 export type ServerMessage =

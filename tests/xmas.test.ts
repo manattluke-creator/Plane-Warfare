@@ -24,7 +24,7 @@ type Open = { players: Map<number, Player>; santa: Player | null; santaDist: num
 function escort(people: number, code = 'XMAS1') {
   const sent: { to: number; m: ServerMessage }[] = [], unlocks: [number, string][] = [], coins: [number, number, string][] = [];
   const room = new GameRoom({
-    code, name: 'Santa escort', mode: 'xmas', isPublic: true, bots: false, map: 0,
+    code, name: 'Santa escort', mode: 'xmas', isPublic: true, bots: false, map: 0, seasonal: () => true,
     onUnlock: (id, key) => unlocks.push([id, key]), onReward: (id, n, why) => coins.push([id, n, why]),
   }, (to, msg) => { if (typeof msg === 'string') sent.push({ to, m: JSON.parse(msg) as ServerMessage }); });
   const humans = Array.from({ length: people }, (_, i) => room.addPlayer(`P${i}`, 0)!);
@@ -238,9 +238,12 @@ test('winning: the sleigh arrives, the escort wins, and the reward goes once to 
   assert.deepEqual(e.unlocks, [[flew.id, 'sleigh']], 'not the idle pilot, not the one who left');
   const end = e.sent.filter((s) => s.m.t === 'xmas').pop()!.m as Extract<ServerMessage, { t: 'xmas' }>;
   assert.equal(end.d, path.length);
-  // The next journey starts by itself from the North Pole, with no raiders left over, and can be won again;
+  // Voted for again, the next journey starts from the North Pole, with no raiders left over, and can be won again;
   // the room asks again, and it is the profile that refuses a second copy (see the reward test).
-  e.run(14);
+  e.room.vote(flew.id, 'mode', 'xmas');
+  e.run(10.5);
+  e.room.vote(flew.id, 'map', XMAS.map);
+  e.run(11);
   assert.equal(r.phase, 'playing');
   assert.ok(r.santaDist < 200 && r.wave === 0 && r.santa!.alive && r.santa!.hp === r.santa!.def.hp);
   assert.equal(e.all().filter((p) => p.raider).length, 0);
@@ -267,7 +270,7 @@ test('losing: the sleigh has one life; shot down, the raiders win, nothing is un
   // When everyone leaves, the journey is abandoned and the room goes quiet.
   e.run(8);
   e.room.removePlayer(me.id);
-  e.run(2);
+  e.run(8);
   assert.equal(r.phase, 'warmup');
   assert.equal(e.all().filter((p) => p.bot).length, 0);
   useMap(0);

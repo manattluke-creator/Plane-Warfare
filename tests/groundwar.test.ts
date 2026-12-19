@@ -107,8 +107,13 @@ test('nothing destroyed in a Ground War comes back until the match is over; the 
   assert.ok(!h.events.some((e) => e.k === 'tup'), 'no target was reported rebuilt');
   // The next match starts with both sides at full strength.
   h.priv.endsAt = h.room.time;
-  h.run(RESULTS_MS / 1000 + 4, idle);
-  assert.equal(h.room.phase, 'playing');
+  // The lobby votes for another Ground War on the same map.
+  h.run(1, idle);
+  for (const p of h.room.players.values()) h.room.vote(p.id, 'mode', 'gw');
+  h.run(RESULTS_MS / 2000, idle);
+  for (const p of h.room.players.values()) h.room.vote(p.id, 'map', h.room.map);
+  h.run(RESULTS_MS / 2000 + 3, idle);
+  assert.deepEqual([h.room.mode, h.room.phase], ['gw', 'playing']);
   assert.deepEqual([h.room.strength(0), h.room.strength(1)], [100, 100]);
   assert.ok(depot.targets.every((id) => h.priv.targets[id].alive));
 

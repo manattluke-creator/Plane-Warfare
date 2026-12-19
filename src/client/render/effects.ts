@@ -3,13 +3,18 @@
  * tracers, one for glowing particles, one for smoke/debris. Nothing is allocated during play.
  */
 import {
-  AdditiveBlending, BoxGeometry, Color, CylinderGeometry, Group, IcosahedronGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Quaternion, Vector3,
+  AdditiveBlending, BoxGeometry, CircleGeometry, Color, CylinderGeometry, Group, IcosahedronGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Quaternion, Vector3,
 } from 'three';
 import { BOMB_GRAVITY, FLARE_LIFE, stepFlare } from '../../shared/weapons.ts';
 import { terrainHeight } from '../../shared/map.ts';
 import { TRAILS } from '../../shared/ranks.ts';
 
 const MAX_BOMBS = 48;
+/** Crash sites that can burn at once, and scorch marks that can lie on the ground at once; the oldest gives way. */
+const MAX_FIRES = 6, MAX_SCORCH = 8;
+/** Seconds a scorch mark stays before it has faded away. */
+const SCORCH_LIFE = 45;
+const UP = new Vector3(0, 1, 0);
 /** Burning fragments thrown out when an aircraft is destroyed. */
 export const MAX_WRECKS = 12;
 /** Flares burning at once; more than this are simply not drawn. */
@@ -122,6 +127,11 @@ export class Effects {
   private wreckN = 0;
   private flares = new Float32Array(MAX_FLARES * 8); // x y z vx vy vz life emitTimer
   private flareN = 0;
+  private fires = new Float32Array(MAX_FIRES * 6); // x y z life emitTimer size
+  private fireN = 0;
+  private scorchMesh: InstancedMesh;
+  private scorch = new Float32Array(MAX_SCORCH * 8); // x y z radius life nx ny nz
+  private scorchN = 0;
   private m4 = new Matrix4(); private q4 = new Quaternion(); private one = new Vector3(1, 1, 1); private s3 = new Vector3();
 
   /** `budget` scales particle counts with the graphics setting. */
@@ -145,7 +155,13 @@ export class Effects {
     this.balls = new InstancedMesh(new IcosahedronGeometry(1, 0), new MeshBasicMaterial({ color: 0xffffff, fog: false }), TRACERS);
     this.gifts = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial({ color: 0xffffff }), MAX_BOMBS * 3);
     for (const m of [this.balls, this.gifts]) { m.frustumCulled = false; m.count = 0; m.visible = false; m.setColorAt(0, SNOWBALL[0]); }
-    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers, this.bombMesh, this.balls, this.gifts);
+    // Scorch marks: flat dark discs laid on the ground where an aircraft came down.
+    const disc = new CircleGeometry(1, 14);
+    disc.rotateX(-Math.PI / 2);
+    this.scorchMesh = new InstancedMesh(disc, new MeshBasicMaterial({ color: 0x0d0c0b, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), MAX_SCORCH);
+    this.scorchMesh.frustumCulled = false;
+    this.scorchMesh.count = 0;
+    this.group.add(this.smoke.mesh, this.glow.mesh, this.tracers, this.bombMesh, this.balls, this.gifts, this.scorchMesh);
   }
 
   /** A bullet streak; purely cosmetic (hits are decided by the server). */
@@ -204,6 +220,65 @@ export class Effects {
     for (let k = 0; k < n && this.wreckN < MAX_WRECKS; k++) {
       this.wrecks.set([p.x, p.y, p.z, vel.x * 0.55 + rand(38), vel.y * 0.55 + 6 + rand(30), vel.z * 0.55 + rand(38), 2.2 + Math.random() * 2.2, 0], this.wreckN++ * 8);
     }
+  }
+
+  /**
+   * An aircraft has come down at `p` (`radius`: the reach of its blast, which grows with the size of the
+   * aircraft). On land: sparks and debris thrown up, a fire that sends dark smoke climbing for some seconds,
+   * and a scorch mark that fades away. In the water: a tall column of spray and a ring of foam, and no fire.
+   */
+  crash(p: Vector3, radius: number, water: boolean): void {
+    const size = Math.max(0.8, radius / 40), n = this.budget, v = this.v;
+    if (water) {
+      for (let i = 0; i < Math.ceil(16 * n * size); i++) this.smoke.spawn(p, rand(7 * size), 16 + Math.random() * 30 * size, rand(7 * size), 1 + Math.random() * 0.9, 1.6 * size, 4.5 * size, FOAM_A, FOAM_B);
+      for (let i = 0; i < Math.ceil(10 * n * size); i++) { const a = Math.random() * Math.PI * 2, r = 16 + Math.random() * 14; this.smoke.spawn(p, Math.cos(a) * r * size, 2.5, Math.sin(a) * r * size, 1.3 + Math.random() * 0.8, 2 * size, 6 * size, FOAM_A, FOAM_B); }
+      return;
+    }
+    for (let i = 0; i < Math.ceil(9 * n * size); i++) this.glow.spawn(p, rand(34), 14 + Math.random() * 34, rand(34), 0.6 + Math.random() * 0.6, 0.9, 0.15, SPARK, FIRE_B);
+    for (let i = 0; i < Math.ceil(7 * n * size); i++) this.smoke.spawn(p, rand(40), 16 + Math.random() * 30, rand(40), 1.3 + Math.random(), 0.9, 0.5, DEBRIS, DEBRIS);
+    // A cloud of black smoke rolls up from the impact before the fire takes over.
+    for (let i = 0; i < Math.ceil(6 * n * size); i++) this.smoke.spawn(p, rand(9 * size), 14 + Math.random() * 14, rand(9 * size), 2.6 + Math.random() * 1.6, 5 * size, 15 * size, SMOKE_DARK, SMOKE_MID);
+    // The oldest fire and the oldest mark make room when every slot is taken.
+    if (this.fireN === MAX_FIRES) { this.fires.copyWithin(0, 6, MAX_FIRES * 6); this.fireN--; }
+    this.fires.set([p.x, p.y, p.z, 8 + 3 * size, 0, size], this.fireN++ * 6);
+    if (this.scorchN === MAX_SCORCH) { this.scorch.copyWithin(0, 8, MAX_SCORCH * 8); this.scorchN--; }
+    // The mark lies along the slope it fell on.
+    const e = 4, h = (x: number, z: number): number => Math.max(0, terrainHeight(x, z));
+    v.set(h(p.x - e, p.z) - h(p.x + e, p.z), 2 * e, h(p.x, p.z - e) - h(p.x, p.z + e)).normalize();
+    this.scorch.set([p.x, h(p.x, p.z) + 0.35, p.z, radius * 0.42, SCORCH_LIFE, v.x, v.y, v.z], this.scorchN++ * 8);
+  }
+
+  /** Fires burning and marks lying on the ground (for tests and the performance read-out). */
+  get fireCount(): number { return this.fireN; }
+  get scorchCount(): number { return this.scorchN; }
+
+  /** Takes every fire and mark away at once: the ground they were on is gone (a new map). */
+  clearGround(): void { this.fireN = 0; this.scorchN = 0; this.scorchMesh.count = 0; }
+
+  private updateCrashes(dt: number): void {
+    const f = this.fires, v = this.v, every = 0.17 / Math.min(1.3, Math.max(0.5, this.budget));
+    for (let k = 0; k < this.fireN; k++) {
+      const i = k * 6, size = f[i + 5];
+      if ((f[i + 3] -= dt) <= 0) { this.fireN--; f.copyWithin(i, this.fireN * 6, (this.fireN + 1) * 6); k--; continue; }
+      if ((f[i + 4] -= dt) > 0) continue;
+      f[i + 4] = every;
+      v.set(f[i] + rand(2.5 * size), f[i + 1] + 1, f[i + 2] + rand(2.5 * size));
+      // Big, slow puffs that climb into a column: easy to see from a distance without many particles.
+      this.smoke.spawn(v, rand(2.5), 18 + Math.random() * 8, rand(2.5), 3.2 + Math.random() * 1.4, 4 * size, 14 * size, SMOKE_DARK, SMOKE_MID);
+      // The flames die down before the smoke does.
+      if (f[i + 3] > 3.5) this.glow.spawn(v, rand(2), 3 + Math.random() * 4, rand(2), 0.35 + Math.random() * 0.25, 2.6 * size, 0.5, FIRE_A, FIRE_B);
+      if (Math.random() < 0.3) this.glow.spawn(v, rand(9), 8 + Math.random() * 12, rand(9), 0.5 + Math.random() * 0.4, 0.5, 0.1, SPARK, FIRE_B);
+    }
+    const s = this.scorch, m = this.scorchMesh;
+    for (let k = 0; k < this.scorchN; k++) {
+      const i = k * 8;
+      if ((s[i + 4] -= dt) <= 0) { this.scorchN--; s.copyWithin(i, this.scorchN * 8, (this.scorchN + 1) * 8); k--; continue; }
+      // A mark shrinks away over its last few seconds instead of vanishing.
+      const r = s[i + 3] * Math.min(1, s[i + 4] / 6);
+      this.q4.setFromUnitVectors(UP, v.set(s[i + 5], s[i + 6], s[i + 7]));
+      m.setMatrixAt(k, this.m4.compose(v.set(s[i], s[i + 1], s[i + 2]), this.q4, this.s3.set(r, 1, r)));
+    }
+    if (m.count !== this.scorchN || this.scorchN > 0) { m.count = this.scorchN; m.instanceMatrix.needsUpdate = true; }
   }
 
   /** Fragments in flight (for tests and the performance read-out). */
@@ -366,6 +441,7 @@ export class Effects {
   update(dt: number): void {
     this.updateBombs(dt);
     this.updateWrecks(dt);
+    this.updateCrashes(dt);
     this.updateFlares(dt);
     this.glow.update(dt);
     this.smoke.update(dt);
@@ -402,7 +478,7 @@ export class Effects {
   }
 
   dispose(): void {
-    for (const mesh of [this.glow.mesh, this.smoke.mesh, this.tracers, this.bombMesh]) {
+    for (const mesh of [this.glow.mesh, this.smoke.mesh, this.tracers, this.bombMesh, this.scorchMesh]) {
       mesh.geometry.dispose();
       (mesh.material as MeshBasicMaterial).dispose();
       mesh.dispose();

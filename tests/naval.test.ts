@@ -213,7 +213,7 @@ test('deployment: a ship is launched from her own side\'s naval base; each side 
 });
 
 test('the helm and the weapons are separate: the wire carries the aim, the server clamps it, and guns fire where they point', () => {
-  assert.equal(PROTOCOL_VERSION, 11);
+  assert.equal(PROTOCOL_VERSION, 12);
   const back = decodeInput(new DataView(encodeInput({ seq: 1, viewTime: 5, pitch: 0, yaw: 0.5, roll: 0, throttle: 1, buttons: BTN_BRAKE, target: NO_TARGET, aimYaw: -2.5, aimPitch: 0.7 })))!;
   assert.ok(Math.abs(back.aimYaw! + 2.5) < 1e-3 && Math.abs(back.aimPitch! - 0.7) < 1e-3);
 

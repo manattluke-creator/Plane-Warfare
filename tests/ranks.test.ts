@@ -184,8 +184,8 @@ test('ranks: rank rewards give no combat advantage', () => {
 });
 
 test('ranks: the Update Log announces the overhaul', () => {
-  const u = UPDATES[0], text = JSON.stringify(u).toLowerCase();
+  const u = UPDATES.find((x) => x.title === 'Rank Rewards')!, text = JSON.stringify(u).toLowerCase();
   assert.equal(u.title, 'Rank Rewards');
-  assert.ok(Number(u.version) > Number(UPDATES[1].version));
+  assert.ok(Number(u.version) > Number(UPDATES[UPDATES.indexOf(u) + 1].version));
   for (const w of ['any rank', 'coins', 'title', 'trail', 'banner', 'paint', 'progress', 'promotion']) assert.ok(text.includes(w), w);
 });

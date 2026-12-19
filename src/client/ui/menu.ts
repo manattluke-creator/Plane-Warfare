@@ -2,10 +2,11 @@
 import { AIRCRAFT, CLASSES, SHIP_UPGRADE_INFO, UPGRADE_CATS, UPGRADE_INFO, upgradeFits, classInfo, cleanLevels, flaresOf, gunLockRange, ownsAircraft, upgradeCost, upgradeMax, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { RankBar, RankPanel, announcePromotion } from './rank.ts';
-import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
+import { MODE_NAME, PROTOCOL_VERSION, type GameMode, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
+import { POPULARITY_MS, rankModes, type Popularity } from '../../shared/popularity.ts';
 import { BATTLE_MAPS, MAP_INFO, battleMap, hasSea, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
-import { LocalLink, WsLink, onPromoted, onSocial, probeServer, serverUrl } from '../net.ts';
+import { LocalLink, WsLink, modeCounts, onPromoted, onSocial, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
 import { onSession as onAccountSession, session as accountSession, sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
@@ -257,6 +258,12 @@ export class Menu {
     addEventListener('offline', () => { if (!this.link?.open) this.setConn('offline'); });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.stayOnline(); });
     setInterval(() => { if (!this.root.hidden && !this.game.session && document.visibilityState === 'visible') this.stayOnline(); }, 30_000);
+    // Live popularity: asked for as the game loads, then every 15 seconds while the main menu is on screen.
+    $('nav-dev').addEventListener('click', () => void this.act('dev'));
+    $('live-list').addEventListener('click', (e) => { const m = (e.target as HTMLElement).closest('button')?.dataset.mode; if (m) void this.joinMode(m as GameMode); });
+    document.addEventListener('visibilitychange', () => void this.refreshLive());
+    setInterval(() => void this.refreshLive(), POPULARITY_MS);
+    void this.refreshLive();
     this.stayOnline();
     this.game.onSessionEnd = (reason) => this.showMain(reason);
     this.game.onPause = () => this.showPause();
@@ -417,6 +424,10 @@ export class Menu {
       case 'practice':
         this.practice(this.s.aircraft);
         break;
+      case 'dev':
+        // Shown to one account only, and answered by the server for that account only.
+        (await import('./dev.ts')).openDevPanel();
+        break;
       case 'resume':
         this.hide();
         this.game.resume();
@@ -441,6 +452,42 @@ export class Menu {
         break;
       }
     }
+  }
+
+  // ---- live popularity ----------------------------------------------------------------------
+
+  private liveAt = 0;
+
+  /** Asks the server how many people are flying each mode. Nothing is asked while the menu is not being looked at. */
+  private async refreshLive(): Promise<void> {
+    const url = serverUrl();
+    if (!url || this.root.hidden || this.game.session || document.visibilityState !== 'visible') return;
+    const p = await modeCounts(url);
+    if (p) { this.liveAt = Date.now(); this.showLive(p); }
+    // Counts are only shown while they are current: a server that stops answering takes the card away.
+    else if (Date.now() - this.liveAt > 3 * POPULARITY_MS) $('live').hidden = true;
+  }
+
+  private showLive(p: Popularity): void {
+    const { list, top } = rankModes(p.modes), rows: HTMLElement[] = [];
+    for (const x of list) {
+      const row = document.createElement('div'), name = document.createElement('b'), info = document.createElement('small'), go = document.createElement('button');
+      row.className = x.m === top ? 'live-row top' : 'live-row';
+      name.textContent = MODE_NAME[x.m];
+      if (x.m === top) { const tag = document.createElement('em'); tag.textContent = 'Most Popular'; name.append(tag); }
+      info.textContent = `${x.players} player${x.players === 1 ? '' : 's'} · ${x.matches} public match${x.matches === 1 ? '' : 'es'}`;
+      go.textContent = 'Join'; go.dataset.mode = x.m; go.title = `Join ${MODE_NAME[x.m]}`;
+      row.append(name, info, go);
+      rows.push(row);
+    }
+    $('live-list').replaceChildren(...rows);
+    $('live-online').textContent = `${p.online} online`;
+    $('live').hidden = false;
+  }
+
+  /** Straight into a public match of the chosen mode. */
+  private joinMode(mode: GameMode): Promise<void> {
+    return mode === 'xmas' ? this.enter('Finding an escort…', { t: 'event' }) : this.enter('Finding a match…', { t: 'quick', mode });
   }
 
   // ---- connection ---------------------------------------------------------------------------
@@ -865,6 +912,7 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
   private showProfile(fromServer = false): void {
     const coins = profile()?.coins, xp = profile()?.stats?.xp;
     $('menu-rank').hidden = xp === undefined;
+    $('nav-dev').hidden = !profile()?.dev;
     if (xp !== undefined) this.rankBar.set(xp);
     if (!$('panel-ranks').hidden) this.ranks.show();
     $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);

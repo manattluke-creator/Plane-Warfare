@@ -6,12 +6,14 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 
 - Fifteen low-poly aircraft in five classes (fighters, interceptors, bombers, attack aircraft and multirole fighters), each class with its own ability; five are free, the rest unlock with coins (at any rank)
 - Online Team Deathmatch, Free-for-All and **Ground War** for up to 12 pilots per room: Quick Play, a server browser, and private rooms with a 5-letter code or invite link
-- Four battle maps: the original Archipelago, Desert Frontier, Frozen Highlands and Pacific Archipelago. Private rooms pick one; public rooms rotate and vote
+- Four battle maps: the original Archipelago, Desert Frontier, Frozen Highlands and Pacific Archipelago. Private rooms start on the host's choice, then every room votes on the next mode and map
+- **Live Now** on the main menu: how many people are flying each mode and how many public matches are running, refreshed every 15 seconds, with the busiest mode marked Most Popular and a Join button for each
 - Optional squadrons, friends and parties of up to six for registered pilots (no text or voice chat)
 - Practice Mode against clearly labelled training drones, which works without the multiplayer server
 - Keyboard-only flying by default (no mouse or trackpad needed), with rebindable keys; mouse flight is optional
 - Machine guns, homing missiles you can out-turn or decoy with flares, bombs, and destructible ground targets defended by anti-aircraft guns
 - Repairs and resupply at friendly airfields, bonuses for destroying several ground targets in one bombing run
+- Crashes explode where the aircraft hit, with fire, smoke and splash damage to nearby enemy structures, tanks and ships (never a source of score or coins)
 - Flight School: nine short optional lessons that work offline
 - Spectate other pilots while waiting to respawn
 - Coins for kills, assists, ground targets and finished matches; five-level upgrades for each aircraft in the Hangar
@@ -154,7 +156,7 @@ All four battle maps are the same size and use the same physics. Each has 18 to 
 - **Frozen Highlands**: a snowbound mountain range with two passes and frozen lakes.
 - **Pacific Archipelago**: tropical islands, harbours and warships at sea.
 
-A private room stays on the map its host picks. Public rooms move to another map after every match: on the results screen everyone can vote (click, or keys 1 to 3) for one of the other three maps; with no votes or a tie the next map in turn is used, and the same map is never played twice running. Practice Mode has its own map choice on the main menu.
+A private room starts on the map its host picks. After every online match (public or private) the lobby has 20 seconds to vote: for 10 seconds on the next game mode, then for 10 seconds on a map for that mode (click a card, or press its number). Only people vote, and votes can be changed until time runs out; the most votes wins, a tie or a round with no votes is settled at random, and the seasonal mode is offered only while its event runs. Everyone moves to the winner together, with sides dealt again where needed. Practice Mode has its own map choice on the main menu.
 
 ## Squadrons, friends and parties (optional, registered pilots)
 

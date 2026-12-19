@@ -128,6 +128,38 @@ const STEPS: string[][] = [
       prefs jsonb NOT NULL
     )`,
   ],
+  // The developer's activity log. Only new tables: nothing that already exists is touched.
+  [
+    `CREATE TABLE IF NOT EXISTS act_sessions (
+      id text PRIMARY KEY,
+      account text,
+      name text NOT NULL,
+      guest boolean NOT NULL,
+      started bigint NOT NULL,
+      ended bigint,
+      how text,
+      reconnects int NOT NULL DEFAULT 0,
+      played text NOT NULL DEFAULT ''
+    )`,
+    'CREATE INDEX IF NOT EXISTS act_sessions_started ON act_sessions (started)',
+    `CREATE TABLE IF NOT EXISTS act_events (
+      id bigint PRIMARY KEY,
+      session text NOT NULL,
+      at bigint NOT NULL,
+      kind text NOT NULL,
+      mode text,
+      map smallint,
+      how text
+    )`,
+    'CREATE INDEX IF NOT EXISTS act_events_at ON act_events (at)',
+    'CREATE INDEX IF NOT EXISTS act_events_session ON act_events (session)',
+    'CREATE TABLE IF NOT EXISTS act_peaks (hour int PRIMARY KEY, peak int NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS server_settings (k text PRIMARY KEY, v text NOT NULL)',
+    // Who may read that log is settled here, once, as an account id: the one account that held the name when this step
+    // ran. Because the step never runs again, nobody who takes the name later (on any database) is ever let in by it.
+    `INSERT INTO server_settings (k, v) VALUES ('dev_account', COALESCE((SELECT id FROM accounts WHERE uname = 'dev' AND created = 1797461959738), ''))
+     ON CONFLICT (k) DO NOTHING`,
+  ],
 ];
 
 export async function migrate(sql: Sql): Promise<void> {

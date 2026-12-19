@@ -58,6 +58,9 @@ async function call<T>(path: string, body?: Record<string, unknown>, auth = true
   }
 }
 
+/** One request for the developer's dashboard. The server answers it for one account only. */
+export const devGet = <T>(path: string): Promise<T> => call<T>(`dev/${path}`);
+
 /** One request to the squadron, friends and party API, as the signed-in pilot. */
 export const api = <T>(path: string, body?: Record<string, unknown>): Promise<T> => call<T>(path, body);
 

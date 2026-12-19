@@ -6,7 +6,7 @@ import {
   AIRFIELDS, BATTLE_MAPS, GROUND_TARGETS, ISLANDS, MAP, MAP_COUNT, MAP_HALF, MAP_INFO, battleMap, SITES, SITE_VALUE, keepEveryMap, mapsLoaded, spawnPoints, terrainHeight, useMap, validMap,
 } from '../src/shared/map.ts';
 import { NO_TARGET, encodeInput, type GameEvent, type GameMode, type MatchInfo } from '../src/shared/protocol.ts';
-import { DT, GameRoom, RESULTS_MS, type Player } from '../src/shared/room.ts';
+import { DT, GameRoom, type Player } from '../src/shared/room.ts';
 import { fieldOpen } from '../src/shared/supply.ts';
 import { terrainColour } from '../src/client/ui/minimap.ts';
 
@@ -100,10 +100,10 @@ test('a browser keeps only the map in play; a server keeps every map it has used
   useMap(0);
 });
 
-function room(mode: GameMode, map: number, opts: { rotate?: boolean; bots?: boolean; code?: string } = {}) {
+function room(mode: GameMode, map: number, opts: { bots?: boolean; code?: string } = {}) {
   const events: GameEvent[] = [], order: string[] = [];
   let match: MatchInfo | null = null, targets: number[] = [];
-  const r = new GameRoom({ code: opts.code ?? `MAP${map}`, name: 'Maps', mode, isPublic: true, map, rotate: opts.rotate, bots: opts.bots }, (pid, msg) => {
+  const r = new GameRoom({ code: opts.code ?? `MAP${map}`, name: 'Maps', mode, isPublic: true, map, bots: opts.bots }, (pid, msg) => {
     if (typeof msg !== 'string' || pid !== first) return;
     const m = JSON.parse(msg);
     if (m.t === 'ev') events.push(...m.e);
@@ -138,59 +138,6 @@ test('rooms on different maps run side by side, each on its own ground', () => {
   assert.notEqual(n0, n2);
   assert.equal(sea.targets().length, n0); assert.equal(ice.targets().length, n2);
   assert.equal(sea.r.info().map, 0); assert.equal(ice.r.info().map, 2);
-  useMap(0);
-});
-
-test('public rooms move to another map after every match: by vote, else in turn, and never the same map twice', () => {
-  const w = room('ffa', 1, { rotate: true });
-  const p = [w.join('V1'), w.join('V2'), w.join('V3')];
-  w.run(2, p);
-  assert.equal(w.r.phase, 'playing');
-  assert.equal(w.match()!.vote, undefined, 'no voting during a match');
-  w.r.vote(p[0].id, 3);
-  const priv = w.r as unknown as { endMatch(): void };
-  priv.endMatch();
-  w.run(0.2, p);
-  assert.deepEqual(w.match()!.vote, [0, 0, 0, 0], 'a vote cast during the match did not count');
-  w.r.vote(p[0].id, 1); // the map just played
-  w.r.vote(p[0].id, 9); w.r.vote(p[0].id, 'x'); w.r.vote(77, 2);
-  w.run(0.2, p);
-  assert.deepEqual(w.match()!.vote, [0, 0, 0, 0], 'votes for the same map, for no map and from nobody are ignored');
-  w.r.vote(p[0].id, 3); w.r.vote(p[1].id, 3); w.r.vote(p[2].id, 0);
-  w.r.vote(p[2].id, 2); // a changed mind replaces the earlier vote
-  w.run(0.2, p);
-  assert.deepEqual(w.match()!.vote, [0, 0, 1, 2]);
-  w.order.length = 0;
-  w.run(RESULTS_MS / 1000 + 1, p);
-  assert.equal(w.r.map, 3, 'the map with the most votes');
-  assert.equal(w.r.phase, 'playing');
-  assert.equal(w.match()!.map, 3);
-  useMap(3);
-  assert.equal(w.targets().length, GROUND_TARGETS.length, 'clients are sent the new map\'s targets');
-  assert.ok(w.order.indexOf('match3') >= 0 && w.order.indexOf('match3') < w.order.indexOf(`targets${GROUND_TARGETS.length}`), 'the map is announced before its targets');
-  w.run(3, p);
-  assert.ok(p.every((q) => q.alive), 'everyone respawns on the new map');
-  // No votes: the next map in the rotation, wrapping round.
-  priv.endMatch();
-  w.run(RESULTS_MS / 1000 + 1, p);
-  assert.equal(w.r.map, 0);
-  // A tie goes to whichever comes first in the rotation.
-  priv.endMatch();
-  w.run(0.2, p);
-  w.r.vote(p[0].id, 3); w.r.vote(p[1].id, 2);
-  w.run(RESULTS_MS / 1000 + 1, p);
-  assert.equal(w.r.map, 2);
-
-  // A private room stays on the map its host chose, and takes no votes.
-  const fixed = room('ffa', 2);
-  const q = [fixed.join('F1'), fixed.join('F2')];
-  fixed.run(2, q);
-  (fixed.r as unknown as { endMatch(): void }).endMatch();
-  fixed.run(0.2, q);
-  fixed.r.vote(q[0].id, 1);
-  assert.equal(fixed.match()!.vote, undefined);
-  fixed.run(RESULTS_MS / 1000 + 1, q);
-  assert.equal(fixed.r.map, 2);
   useMap(0);
 });
 

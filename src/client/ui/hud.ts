@@ -113,9 +113,9 @@ export class Hud {
   private score: HTMLElement; private timer: HTMLElement; private note: HTMLElement;
   private gwEl: HTMLElement; private gwFill: HTMLElement[] = []; private gwText: HTMLElement[] = []; private gwKey = '';
   private xmEl: HTMLElement; private xmFill: HTMLElement[] = []; private xmText: HTMLElement[] = []; private xmKey = '';
-  private voteEl: HTMLElement; private voteKey = '';
+  private voteEl: HTMLElement; private voteKey = ''; private voteShape = '';
   /** Called with a map index when the pilot votes on the results screen. */
-  onVote: ((map: number) => void) | null = null;
+  onVote: ((choice: string | number) => void) | null = null;
   private feedEl: HTMLElement; private centerEl: HTMLElement; private centerSub: HTMLElement; private warn: HTMLElement;
   private spd: HTMLElement; private alt: HTMLElement; private thr: HTMLElement; private thrBar: HTMLElement;
   private hp: HTMLElement; private hpBar: HTMLElement; private ammo: HTMLElement; private msl: HTMLElement;
@@ -498,23 +498,36 @@ export class Hud {
   }
 
   /**
-   * The vote for the next map, on the results screen: one button per map with its votes so far. The
-   * number keys vote too, so no pointer is needed. Pass null to take it away.
+   * The vote on the results screen: a card per option with its picture, a line about it and its votes so
+   * far. The number keys vote too, so no pointer is needed. Pass null to take it away.
    */
-  votePanel(maps: { id: number; name: string; votes: number }[] | null, mine: number, secs = 0): void {
-    const key = maps ? `${maps.map((m) => `${m.id}:${m.votes}`)}|${mine}|${secs}` : '';
+  votePanel(v: { title: string; opts: { id: string | number; cls: string; name: string; desc: string; votes: number }[]; mine: string | number; secs: number } | null): void {
+    const key = v ? `${v.title}|${v.opts.map((o) => `${o.id}:${o.votes}`)}|${v.mine}|${v.secs}` : '';
     if (key === this.voteKey) return;
     this.voteKey = key;
-    this.voteEl.hidden = !maps;
-    this.voteEl.replaceChildren();
-    if (!maps) return;
-    el('div', 'hud-vote-title', this.voteEl, `VOTE FOR THE NEXT MAP · ${secs}s`);
-    maps.forEach((m, i) => {
-      const b = el('button', `hud-vote-map m${m.id}${m.id === mine ? ' on' : ''}`, this.voteEl) as HTMLButtonElement;
-      el('i', '', b);
-      el('span', '', b, `[${i + 1}] ${m.name}`);
-      el('b', '', b, m.votes === 1 ? '1 vote' : `${m.votes} votes`);
-      b.addEventListener('click', () => this.onVote?.(m.id));
+    this.voteEl.hidden = !v;
+    if (!v) { this.voteEl.replaceChildren(); this.voteShape = ''; return; }
+    // The cards are rebuilt only when what is on offer changes; a tick of the clock or a new vote just rewrites text.
+    const shape = `${v.title}|${v.opts.map((o) => o.id)}`;
+    if (shape !== this.voteShape) {
+      this.voteShape = shape;
+      this.voteEl.replaceChildren();
+      el('div', 'hud-vote-title', this.voteEl);
+      v.opts.forEach((o, i) => {
+        const b = el('button', `hud-vote-map ${o.cls}`, this.voteEl) as HTMLButtonElement;
+        el('i', '', b);
+        el('span', '', b, `[${i + 1}] ${o.name}`);
+        el('small', '', b, o.desc);
+        el('b', '', b);
+        b.addEventListener('click', () => this.onVote?.(o.id));
+      });
+    }
+    const kids = this.voteEl.children;
+    this.text(kids[0] as HTMLElement, `${v.title} · ${v.secs}s`);
+    v.opts.forEach((o, i) => {
+      const b = kids[i + 1] as HTMLElement;
+      b.classList.toggle('on', o.id === v.mine);
+      this.text(b.lastElementChild as HTMLElement, o.votes === 1 ? '1 vote' : `${o.votes} votes`);
     });
   }
 

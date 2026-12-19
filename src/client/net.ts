@@ -2,6 +2,7 @@
  * Transport between the game client and a room. WsLink talks to the real multiplayer server;
  * LocalLink runs the very same room simulation inside the page for offline Practice Mode.
  */
+import { readPopularity, type Popularity } from '../shared/popularity.ts';
 import type { ServerMessage } from '../shared/protocol.ts';
 import { GameRoom, TICK_MS } from '../shared/room.ts';
 import { cleanWorn, packWorn, rankIndex } from '../shared/ranks.ts';
@@ -51,6 +52,19 @@ export async function probeServer(url: string, timeoutMs = 8000): Promise<Server
   try {
     const r = await fetch(`${url.replace(/^ws/, 'http')}/health`, { cache: 'no-store', signal: ctl.signal });
     return r.ok ? ((await r.json()) as ServerHealth) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The live count of people in each game mode, for the main menu. One small request; null when the server cannot be asked. */
+export async function modeCounts(url: string, timeoutMs = 8000): Promise<Popularity | null> {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${url.replace(/^ws/, 'http')}/modes`, { cache: 'no-store', signal: ctl.signal });
+    return r.ok ? readPopularity(await r.json()) : null;
   } catch {
     return null;
   } finally {

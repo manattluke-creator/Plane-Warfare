@@ -32,6 +32,32 @@ export const ASSIST_MS = 15000;
 export const ASSIST_MIN_DMG = 15;
 /** A crash within this long of being hit is credited to the attacker. */
 export const CRASH_CREDIT_MS = 10000;
+
+/**
+ * A crashing aircraft is a bomb of sorts: the heaviest of its class at full speed does `dmg` to an enemy
+ * structure, tank or ship at the point of impact, falling away to nothing at `radius` metres.
+ */
+export const CRASH_SPLASH: Record<string, { dmg: number; radius: number }> = {
+  fighter: { dmg: 100, radius: 40 }, interceptor: { dmg: 100, radius: 40 }, multirole: { dmg: 150, radius: 50 },
+  attack: { dmg: 200, radius: 60 }, bomber: { dmg: 300, radius: 80 }, event: { dmg: 150, radius: 50 },
+};
+/** Impact speed (m/s) at and above which a crash does its full damage; a slow one does at least CRASH_MIN_SCALE of it. */
+export const CRASH_FULL_SPEED = 180;
+export const CRASH_MIN_SCALE = 0.4;
+/** How far a structure's footprint counts as solid to an aircraft, as a share of its radius. */
+export const CRASH_FOOTPRINT = 0.6;
+/**
+ * The blast of one crash. `weight` is the airframe's hull against the heaviest of its class (0 to 1): a light
+ * aircraft does up to a fifth less. Speed scales it between CRASH_MIN_SCALE and 1. Classes with no entry do none.
+ */
+export function crashSplash(cls: string, weight: number, speed: number): { dmg: number; radius: number } {
+  const c = CRASH_SPLASH[cls];
+  if (!c) return { dmg: 0, radius: 0 };
+  const fast = Math.min(1, Math.max(CRASH_MIN_SCALE, speed / CRASH_FULL_SPEED)), heavy = 0.8 + 0.2 * Math.min(1, Math.max(0, weight));
+  return { dmg: c.dmg * fast * heavy, radius: c.radius };
+}
+/** Damage `d` metres from the centre of a blast of `dmg` and `radius`: it falls steadily to nothing at the edge. */
+export const crashDamage = (dmg: number, radius: number, d: number): number => (d >= radius ? 0 : dmg * (1 - Math.max(0, d) / radius));
 /** Practice drones deal reduced damage. */
 export const DRONE_DAMAGE = 0.35;
 

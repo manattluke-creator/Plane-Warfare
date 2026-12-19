@@ -6,7 +6,7 @@ import { Euler, Quaternion, Vector3 } from 'three';
 import { AIRCRAFT, PLANES, SHIPS, GUN_LOCK_CONE, GUN_LOCK_TIME, GUN_LOCK_TRACK, GUN_LOCK_TRACK_CONE, aircraftDef, boostedDef, flaresOf, gunLockRange, upgradedDef, type AircraftDef } from './aircraft.ts';
 import { GEAR_HEIGHT, createFlightState, runwayRoll, steerToward, stepFlight, type FlightInput } from './flight.ts';
 import {
-  AIRFIELDS, BATTLE_MAPS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, battleMap, spawnPoints, terrainHeight, useMap, validMap,
+  AIRFIELDS, BATTLE_MAPS, GROUND_TARGETS, HARD_LIMIT, MAP, MAP_CEILING, MAP_HALF, OOB_LIMIT, SITES, SITE_VALUE, TARGET_KINDS, battleMap, spawnPoints, terrainHeight, useMap,
   type GroundTarget, type SpawnPoint,
 } from './map.ts';
 import { clamp, hashString, mulberry32, segSphere } from './math.ts';
@@ -14,7 +14,7 @@ import {
   BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_BRAKE, PF_FIRING, PF_PROTECTED, RF_DRONE, RF_OFFLINE, RF_VIP,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, SUPPLY_NONE,
   decodeInput, encodeBody, encodeSnapshot,
-  type GameEvent, type GameMode, type InputPacket, type MatchInfo, type MissileSnap, type Phase, type PlaneSnap,
+  type GameEvent, type GameMode, type InputPacket, type MatchInfo, type VoteStage, type MissileSnap, type Phase, type PlaneSnap,
   type RewardReason, type RoomInfo, type RosterRow, type Weapon,
 } from './protocol.ts';
 import * as W from './weapons.ts';
@@ -22,7 +22,7 @@ import * as S from './supply.ts';
 import * as N from './ship.ts';
 import { PARTY_TILT } from './social.ts';
 import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_ESCORT, ROLE_HUNT, ROLE_RAID, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
-import { WAVE_AT, XMAS, pathAt, raidDelay, raiderSlots, santaHp, santaPath, santaSeconds, waveFor, type SantaPath } from './xmas.ts';
+import { WAVE_AT, XMAS, xmasOpen, pathAt, raidDelay, raiderSlots, santaHp, santaPath, santaSeconds, waveFor, type SantaPath } from './xmas.ts';
 import { SHOP_SKINS, equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
@@ -32,7 +32,13 @@ export const TICK_MS = 1000 / TICK_RATE;
 export const SNAP_EVERY = 2;
 export const MAX_PLAYERS = 12;
 export const MATCH_MS = 8 * 60_000;
-export const RESULTS_MS = 12_000;
+/** The results screen is a vote in two halves: first the next game mode, then a map that suits it. */
+export const VOTE_STAGE_MS = 10_000;
+export const RESULTS_MS = 2 * VOTE_STAGE_MS;
+/** Every mode a round can be voted into, in the order offered. Seasonal ones are offered only while their event runs. */
+export const VOTE_MODES: readonly GameMode[] = ['tdm', 'ffa', 'gw', 'xmas'];
+/** The maps a mode can be played on. */
+export const modeMaps = (mode: GameMode): number[] => (mode === 'xmas' ? [XMAS.map] : Array.from({ length: BATTLE_MAPS }, (_, i) => i));
 export const SCORE_LIMIT: Record<GameMode, number> = { ffa: 15, tdm: 30, gw: 0, practice: 0, xmas: 0 };
 /** A dropped player keeps their slot and score this long so they can reconnect. */
 export const RECONNECT_MS = 30_000;
@@ -60,6 +66,14 @@ const segShip = (x0: number, y0: number, z0: number, x1: number, y1: number, z1:
   N.segShip(x0, y0, z0, x1, y1, z1, t.state.pos.x, t.state.pos.z, N.headingOf(t.state.quat), t.def.ship as NonNullable<AircraftDef['ship']>, pad);
 const shipDist = (x: number, y: number, z: number, t: Player): number =>
   N.shipDist(x, y, z, t.state.pos.x, t.state.pos.z, N.headingOf(t.state.quat), t.def.ship as NonNullable<AircraftDef['ship']>);
+/** Below this height over the ground an aircraft is checked against what stands there. */
+const CRASH_CHECK_ALT = 60;
+/** How tall a ground target stands, for an aircraft that flies into it. */
+const TALL = new Set(['tower', 'radar']), LOW = new Set(['tank', 'truck', 'tent', 'aa']);
+const targetHeight = (type: string): number => (TALL.has(type) ? 16 : LOW.has(type) ? 4 : type === 'ship' ? 12 : 9);
+/** The hull of the heaviest aircraft of each class: what a crash's weight is measured against. */
+const CLASS_HULL = new Map<string, number>();
+for (const a of PLANES) CLASS_HULL.set(a.cls, Math.max(CLASS_HULL.get(a.cls) ?? 0, a.hp));
 /** What the AI wingmen of the Christmas event fly (indices into AIRCRAFT). */
 /** The aircraft given for the secret above. */
 export const SECRET_AIRCRAFT = 'grinch';
@@ -73,8 +87,10 @@ export interface RoomOptions {
   bots?: boolean;
   /** Which battle map (index into MAP_INFO); the original map when omitted. */
   map?: number;
-  /** Move to another map after every match, by the players' vote (public rooms). */
-  rotate?: boolean;
+  /** Whether seasonal modes may be voted for right now (the event's own calendar when omitted). */
+  seasonal?: () => boolean;
+  /** Called as each round begins, with the mode and map it is played on. */
+  onRound?: (mode: GameMode, map: number) => void;
   /** Called when a player earns coins or a career statistic. Never called in Practice Mode. */
   /** `n` is 1 for a full kill on a real pilot, and the run length for a streak. */
   onReward?: (playerId: number, coins: number, why: RewardReason, n?: number) => void;
@@ -152,7 +168,9 @@ export class Player {
 }
 
 export class GameRoom {
-  readonly code: string; readonly name: string; readonly mode: GameMode; readonly isPublic: boolean;
+  readonly code: string; readonly name: string; readonly isPublic: boolean;
+  /** The mode being played; the vote on the results screen may change it for the next round. */
+  mode: GameMode;
   readonly players = new Map<number, Player>();
   /** Room clock in ms; advances exactly one tick at a time. */
   time = 0; tickN = 0;
@@ -172,9 +190,13 @@ export class GameRoom {
   private sites: { alive: number; cd: number; contrib: Map<number, number> }[] = [];
   /** The battle map this room is on; a rotating room moves on after each match. */
   map: number;
-  readonly rotate: boolean;
-  /** Results-screen votes for the next map, by player id. */
-  private votes = new Map<number, number>();
+  /** Results-screen votes of the current stage, by player id: a mode, then a map. */
+  private votes = new Map<number, GameMode | number>();
+  private voteStage: VoteStage = 'mode';
+  private voteModes: GameMode[] = []; private voteMaps: number[] = [];
+  private voteMode: GameMode | null = null; private stageEnds = 0;
+  private seasonal: () => boolean;
+  private onRound: RoomOptions['onRound'];
   /** Ground War: the site each side must keep standing, and the value of everything each side holds. */
   private hq: [number, number] = [-1, -1];
   private worth: [number, number] = [1, 1];
@@ -182,8 +204,9 @@ export class GameRoom {
   private startedAt = 0;
   private onReward: RoomOptions['onReward'];
   private rng: () => number;
-  /** Whether AI pilots fill this room, and the view of the room they fly by. */
-  readonly bots: boolean;
+  /** Whether AI pilots fill this room (the event brings its own), and the view of the room they fly by. */
+  private wantBots: boolean;
+  get bots(): boolean { return this.wantBots && !this.event; }
   private botWorld: BotWorld | null = null;
   private botSeq = 0;
   private calm: boolean;
@@ -201,10 +224,11 @@ export class GameRoom {
     this.onReward = opts.onReward; this.onUnlock = opts.onUnlock;
     const event = opts.mode === 'xmas';
     this.map = event ? XMAS.map : battleMap(opts.map);
-    this.rotate = opts.rotate === true && opts.mode !== 'practice' && !event;
+    this.seasonal = opts.seasonal ?? (() => xmasOpen());
+    this.onRound = opts.onRound;
     this.loadMap();
     if (event) this.path = santaPath(terrainHeight);
-    this.bots = opts.bots === true && opts.mode !== 'practice' && !event;
+    this.wantBots = opts.bots === true && opts.mode !== 'practice';
     this.rng = mulberry32(hashString(opts.code) || 1);
     this.calm = opts.calm === true && opts.mode === 'practice';
     if (opts.mode === 'practice') {
@@ -252,26 +276,99 @@ export class GameRoom {
   /** A headquarters cannot be touched until the rest of its side has been worn down. */
   hqOpen(side: number): boolean { return this.strength(side) <= W.GW_HQ_OPEN_AT; }
 
-  /** One vote for the next map, on the results screen of a rotating room. Voting for the map just played is not possible. */
-  vote(id: number, map: unknown): void {
+  /**
+   * One vote on the results screen: for a mode in the first half, for a map in the second. Only people
+   * vote, only for what is on offer in the stage they name, and a later vote replaces an earlier one.
+   */
+  vote(id: number, stage: unknown, choice: unknown): void {
     const p = this.players.get(id);
-    if (!p || p.drone || !this.rotate || this.phase !== 'ended' || !Number.isInteger(map) || validMap(map) !== map || (map as number) >= BATTLE_MAPS || map === this.map) return;
-    this.votes.set(id, map as number);
+    if (!p || p.drone || !p.connected || this.phase !== 'ended' || stage !== this.voteStage) return;
+    const opts: readonly (GameMode | number)[] = this.voteStage === 'mode' ? this.voteModes : this.voteMaps;
+    if (!opts.includes(choice as GameMode | number)) return;
+    this.votes.set(id, choice as GameMode | number);
     this.matchDirty = true;
   }
 
+  /** Votes so far for each option of the current stage, in the order offered. */
   private tally(): number[] {
-    const n = Array.from({ length: BATTLE_MAPS }, () => 0);
-    for (const [pid, m] of this.votes) if (this.players.get(pid)?.connected) n[m]++;
+    const opts: readonly (GameMode | number)[] = this.voteStage === 'mode' ? this.voteModes : this.voteMaps;
+    const n = opts.map(() => 0);
+    for (const [pid, v] of this.votes) { const i = opts.indexOf(v); if (i >= 0 && this.players.get(pid)?.connected) n[i]++; }
     return n;
   }
 
-  /** The map with the most votes; ties and no votes go to whichever comes next in the rotation. Never the same map twice running. */
-  private nextMap(): number {
-    const n = this.tally();
-    let best = (this.map + 1) % BATTLE_MAPS;
-    for (let k = 1; k < BATTLE_MAPS; k++) { const m = (this.map + k) % BATTLE_MAPS; if (n[m] > n[best]) best = m; }
-    return best;
+  /** The option with the most votes; a tie for first place, or no votes at all, is settled by chance among those tied. */
+  private pick<T>(opts: readonly T[], n: number[]): T {
+    const most = Math.max(...n), tied = opts.filter((_, i) => n[i] === most);
+    return tied[Math.floor(this.rng() * tied.length) % tied.length];
+  }
+
+  /** A seasonal mode is on offer only while its event runs, and only to a lobby it has room for. */
+  private offered(mode: GameMode): boolean {
+    return mode !== 'xmas' || (this.seasonal() && this.humanCount(true) <= XMAS.maxPlayers);
+  }
+
+  /** The results screen opens the vote: ten seconds for the mode, then ten for one of its maps. */
+  private openVote(): void {
+    this.votes.clear();
+    this.voteStage = 'mode'; this.voteMode = null; this.voteMaps = [];
+    this.voteModes = VOTE_MODES.filter((m) => this.offered(m));
+    this.stageEnds = this.time + VOTE_STAGE_MS;
+  }
+
+  /** Runs the vote, and at its end takes the whole lobby into the winning mode on the winning map. */
+  private updateVote(): void {
+    if (this.voteStage === 'mode' && this.time >= this.stageEnds) {
+      // A lobby that has grown past what the seasonal mode holds since the vote opened cannot be taken there.
+      const still = this.voteModes.map((m) => this.offered(m)), n = this.tally().map((v, i) => (still[i] ? v : -1));
+      this.voteMode = this.pick(this.voteModes, n);
+      this.voteStage = 'map'; this.voteMaps = modeMaps(this.voteMode);
+      this.votes.clear();
+      this.stageEnds = this.endsAt;
+      this.matchDirty = true;
+    }
+    if (this.time < this.endsAt) return;
+    const mode = this.voteMode ?? this.mode;
+    this.setup(mode, this.pick(this.voteMaps.length ? this.voteMaps : modeMaps(mode), this.tally()));
+    this.votes.clear();
+    const people = this.humanCount();
+    if (this.event) { if (people > 0) this.startMatch(); else this.stopEvent(); return; }
+    this.syncBots(); this.syncFleet();
+    if (people > 0 && people + this.botCount() >= 2) this.startMatch();
+    else { this.phase = 'warmup'; this.matchDirty = true; }
+  }
+
+  /**
+   * Makes the room over for another mode and map without anybody leaving it: the AI of the old mode
+   * goes (the new one brings its own), the map is loaded, and everybody is put on a side that the
+   * new mode has. Scores are reset by the match that follows; what was earned is already in profiles.
+   */
+  private setup(mode: GameMode, map: number): void {
+    const was = this.mode, moved = map !== this.map;
+    if (mode !== was) {
+      for (const p of [...this.players.values()]) if (p.drone) this.players.delete(p.id);
+      this.santa = null; this.raidQueue.length = 0; this.raidLeft = 0; this.santaDist = 0; this.wave = 0;
+      this.mode = mode;
+    }
+    if (moved || mode !== was) {
+      this.map = map;
+      this.loadMap();
+      this.path = this.event ? santaPath(terrainHeight) : null;
+      this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0; this.flares.length = 0;
+      for (const p of this.players.values()) {
+        p.alive = false; p.respawnAt = this.time + 1500; p.needTargets = true;
+        if (p.bot) { p.bot = newBot(this.rng); this.assignRole(p); }
+      }
+    }
+    if (mode !== was) {
+      // Sides: two team modes keep them (the match start evens them out); otherwise everybody is dealt in afresh, parties together.
+      const people = [...this.players.values()];
+      if (!(this.teams && (was === 'tdm' || was === 'gw'))) {
+        for (const p of people) p.team = -1;
+        for (const p of people) p.team = this.teams ? this.partyTeam(p.group) : this.event ? 0 : -1;
+      }
+    }
+    this.rosterDirty = this.matchDirty = true;
   }
 
   /**
@@ -319,19 +416,6 @@ export class GameRoom {
     p.bot.bomber = false;
   }
 
-  private changeMap(map: number): void {
-    this.votes.clear();
-    if (map === this.map) return;
-    this.map = map;
-    this.loadMap();
-    this.bullets.length = 0; this.missiles.length = 0; this.bombs.length = 0; this.flares.length = 0;
-    for (const p of this.players.values()) {
-      p.alive = false; p.respawnAt = this.time + 1500; p.needTargets = true;
-      if (p.bot) { p.bot = newBot(this.rng); this.assignRole(p); }
-    }
-    this.rosterDirty = this.matchDirty = true;
-  }
-
   // ---- membership -------------------------------------------------------------------------
 
   humanCount(includeOffline = false): number {
@@ -367,6 +451,8 @@ export class GameRoom {
     if (!p) return;
     p.connected = false; p.leftAt = this.time; p.queue.length = 0; p.alive = false;
     this.rosterDirty = true;
+    // On the results screen their vote goes with them, and the counts everybody sees must say so.
+    if (this.phase === 'ended') this.matchDirty = true;
   }
 
   reconnect(id: number): Player | null {
@@ -590,7 +676,7 @@ export class GameRoom {
     return {
       code: this.code, name: this.name, isPublic: this.isPublic, mode: this.mode, phase: this.phase, endsAt: this.endsAt,
       scoreLimit: SCORE_LIMIT[this.mode], teamScores: this.teamScores, winner: this.winner, map: this.map,
-      vote: this.rotate && this.phase === 'ended' ? this.tally() : undefined,
+      vote: this.phase === 'ended' && this.mode !== 'practice' ? { stage: this.voteStage, ends: this.stageEnds, modes: this.voteModes, mode: this.voteMode ?? undefined, maps: this.voteStage === 'map' ? this.voteMaps : undefined, n: this.tally() } : undefined,
       gw: this.mode === 'gw' ? { s: [this.strength(0), this.strength(1)], open: [this.hqOpen(0), this.hqOpen(1)] } : undefined,
     };
   }
@@ -976,7 +1062,9 @@ export class GameRoom {
       const s = p.state.pos;
       // A ship cannot crash or leave the map: its own step keeps it afloat and inside.
       if (!def.ship) {
-        if (s.y < Math.max(0, terrainHeight(s.x, s.z)) + 2.5) { this.kill(p, -1, 'crash'); continue; }
+        const ground = terrainHeight(s.x, s.z);
+        if (s.y < Math.max(0, ground) + 2.5) { this.crash(p, ground < 0); continue; }
+        if (!p.santa && s.y < Math.max(0, ground) + CRASH_CHECK_ALT && this.struck(p)) { this.crash(p, false); continue; }
         const outside = Math.abs(s.x) > MAP_HALF || Math.abs(s.z) > MAP_HALF || s.y > MAP_CEILING + 300;
         p.oob = outside ? p.oob + DT : 0;
         if (p.oob > OOB_LIMIT || Math.abs(s.x) > HARD_LIMIT || Math.abs(s.z) > HARD_LIMIT) { this.kill(p, -1, 'boundary'); continue; }
@@ -1351,6 +1439,47 @@ export class GameRoom {
     }
   }
 
+  // ---- crashes ------------------------------------------------------------------------------
+
+  /** True when an aircraft has flown into a standing structure, a vehicle or a ship's hull. */
+  private struck(p: Player): boolean {
+    const s = p.state.pos;
+    for (let k = 0; k < GROUND_TARGETS.length; k++) {
+      if (!this.targets[k].alive) continue;
+      const g = GROUND_TARGETS[k], r = TARGET_KINDS[g.type].radius * W.CRASH_FOOTPRINT;
+      if (Math.abs(g.x - s.x) < r && Math.abs(g.z - s.z) < r && s.y < g.y + targetHeight(g.type) && Math.hypot(g.x - s.x, g.z - s.z) < r) return true;
+    }
+    for (const o of this.players.values()) if (o.alive && o.def.ship && o !== p && shipDist(s.x, s.y, s.z, o) < 1) return true;
+    return false;
+  }
+
+  /**
+   * An aircraft has flown into the ground, the sea or something standing on them. Whoever shot it down
+   * keeps the kill, as ever. The wreck then does blast damage to enemy structures, vehicles and ships
+   * around the point of impact, by its class, weight and speed. That damage belongs to nobody: it
+   * scores nothing, pays nothing and counts toward no bombing bonus, so there is nothing to farm by
+   * crashing; and an aircraft still under spawn protection (which nothing could have stopped) does none.
+   */
+  private crash(p: Player, water: boolean): void {
+    const s = p.state.pos, x = s.x, z = s.z, y = Math.max(0, terrainHeight(x, z), water ? 0 : s.y - 2.5);
+    const armed = this.time >= p.protectUntil && this.phase !== 'ended', team = p.team;
+    const c = W.crashSplash(p.def.cls, p.def.hp / (CLASS_HULL.get(p.def.cls) ?? p.def.hp), p.state.vel.length());
+    this.kill(p, -1, 'crash');
+    this.events.push({ k: 'crash', x: Math.round(x), y: Math.round(y), z: Math.round(z), r: c.radius, w: water ? 1 : 0 });
+    if (!armed || c.dmg <= 0) return;
+    for (let k = 0; k < GROUND_TARGETS.length; k++) {
+      const g = GROUND_TARGETS[k];
+      if (!this.targets[k].alive || !this.canHitTarget(team, g)) continue;
+      const dmg = W.crashDamage(c.dmg, c.radius, Math.hypot(g.x - x, g.z - z) - TARGET_KINDS[g.type].radius * 0.5);
+      if (dmg > 0) this.damageTarget(k, dmg, -1, 'ram');
+    }
+    for (const o of this.players.values()) {
+      if (!o.alive || !o.def.ship || o === p || !this.isEnemy(p, o)) continue;
+      const dmg = W.crashDamage(c.dmg, c.radius, shipDist(x, y, z, o));
+      if (dmg > 0) this.damage(o, dmg, -1, 'ram', x, y, z);
+    }
+  }
+
   // ---- bombs and ground targets -------------------------------------------------------------
 
   /** In Team Deathmatch a team cannot attack its own base. */
@@ -1633,6 +1762,7 @@ export class GameRoom {
 
   private updateMatch(): void {
     if (this.mode === 'practice') return;
+    if (this.phase === 'ended') { if (this.event && this.tickN % 15 === 0) this.syncEscort(); this.updateVote(); return; }
     if (this.event) { this.updateEvent(); return; }
     if (this.tickN % 15 === 0) { this.syncBots(); this.syncFleet(); }
     // A match needs two participants, at least one of them a person: AI pilots count as opponents.
@@ -1642,10 +1772,6 @@ export class GameRoom {
     } else if (this.phase === 'playing') {
       if (humans < 2) { this.phase = 'warmup'; this.matchDirty = true; }
       else if (this.time >= this.endsAt) this.endMatch();
-    } else if (this.time >= this.endsAt) {
-      if (this.rotate) this.changeMap(this.nextMap());
-      if (humans >= 2) this.startMatch();
-      else { this.phase = 'warmup'; this.matchDirty = true; }
     }
   }
 
@@ -1678,13 +1804,14 @@ export class GameRoom {
     }
     this.events.push({ k: 'start' });
     this.rosterDirty = this.matchDirty = true;
+    this.onRound?.(this.mode, this.map);
   }
 
   /** `won` names the winning side outright (a headquarters destroyed); otherwise the result is worked out from the scores. */
   private endMatch(won = -1): void {
     for (const p of this.players.values()) p.streak = 0;
     this.endsAt = this.time + RESULTS_MS;
-    this.votes.clear();
+    this.openVote();
     if (this.mode === 'gw') {
       // Time has run out: the side with more of its forces left wins, then the side that scored more.
       const a = this.strength(0), b = this.strength(1), [x, y] = this.teamScores;
@@ -1774,12 +1901,6 @@ export class GameRoom {
     if (this.tickN % 15 === 0) this.syncEscort();
     const people = this.humanCount();
     if (this.phase === 'warmup') { if (people > 0) this.startMatch(); return; }
-    if (this.phase === 'ended') {
-      if (this.time < this.endsAt) return;
-      if (people > 0) this.startMatch();
-      else { this.stopEvent(); }
-      return;
-    }
     if (people === 0) { this.stopEvent(); return; }
     const path = this.path!;
     if (this.santaDist >= path.length || this.time >= this.endsAt + 3000) { this.endMatch(this.santa?.alive ? 0 : 1); return; }

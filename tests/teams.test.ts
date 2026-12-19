@@ -10,16 +10,16 @@ import { GameRoom, type Player } from '../src/shared/room.ts';
 import { fieldOpen } from '../src/shared/supply.ts';
 
 type Mode = 'tdm' | 'gw' | 'ffa';
-interface Watched { room: GameRoom; mode: Mode; alive: Map<number, boolean>; team: Map<number, number>; humans: Player[] }
+interface Watched { room: GameRoom; round: string; alive: Map<number, boolean>; team: Map<number, number>; humans: Player[] }
 const players = (r: GameRoom): Player[] => [...(r as unknown as { players: Map<number, Player> }).players.values()];
 
 test('every pilot, person or AI, always spawns at its own side\'s spawn points: both sides, all four maps, Team Deathmatch and Ground War', () => {
   const rooms: Watched[] = [];
   for (const mode of ['tdm', 'gw', 'ffa'] as const) for (let m = 0; m < BATTLE_MAPS; m++) {
     if (mode === 'ffa' && m > 0) continue;
-    const room = new GameRoom({ code: `${mode}${m}`, name: 'T', mode, isPublic: true, bots: true, map: m, rotate: true }, () => { /* nobody listening */ });
+    const room = new GameRoom({ code: `${mode}${m}`, name: 'T', mode, isPublic: true, bots: true, map: m, seasonal: () => false }, () => { /* nobody listening */ });
     // A pilot alone and a party of two, joined while another room's map is the current one.
-    rooms.push({ room, mode, alive: new Map(), team: new Map(), humans: [room.addPlayer('A', 0)!, room.addPlayer('B', 1, false, 7)!, room.addPlayer('C', 2, false, 7)!] });
+    rooms.push({ room, round: '', alive: new Map(), team: new Map(), humans: [room.addPlayer('A', 0)!, room.addPlayer('B', 1, false, 7)!, room.addPlayer('C', 2, false, 7)!] });
   }
   let seed = 7, spawns = 0;
   const rnd = (): number => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
@@ -34,9 +34,12 @@ test('every pilot, person or AI, always spawns at its own side\'s spawn points: 
       if (rnd() < 0.002) (r as unknown as { endsAt: number; time: number }).endsAt = (r as unknown as { time: number }).time;
       r.tick();
       useMap(r.map);
+      // The vote after each match takes the lobby to any mode on any map: everybody is dealt in afresh there.
+      const mode = r.mode as Mode, round = `${mode}${r.map}`;
+      if (round !== x.round) { x.round = round; x.alive.clear(); x.team.clear(); }
       for (const p of players(r)) {
         const was = x.alive.get(p.id) ?? false, before = x.team.get(p.id);
-        if (x.mode === 'ffa') assert.equal(p.team, -1, 'Free-for-All has no sides');
+        if (mode === 'ffa') assert.equal(p.team, -1, 'Free-for-All has no sides');
         else assert.ok(p.team === 0 || p.team === 1, `${p.name} is on one of the two sides`);
         assert.ok(!(was && p.alive && before !== undefined && before !== p.team), `${p.name} changed sides in mid-air`);
         x.team.set(p.id, p.team);
@@ -44,13 +47,13 @@ test('every pilot, person or AI, always spawns at its own side\'s spawn points: 
           spawns++;
           const at = p.state.pos, near = (list: { x: number; z: number }[]): number => Math.min(...list.map((s) => Math.hypot(s.x - at.x, s.z - at.z)));
           // A warship is launched from its own side's naval base instead.
-          if (p.def.ship) assert.ok(near(MAP.naval.filter((b) => b.team === p.team)) < 250, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) launched away from its naval base`);
-          else assert.ok(near(spawnPoints(x.mode, p.team)) < 30, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) spawned away from its spawn points`);
-          if (x.mode !== 'ffa') {
-            assert.ok(near(spawnPoints(x.mode, 1 - p.team)) > 3000, `${x.mode} map ${r.map}: ${p.name} (side ${p.team}) spawned at the other side's base`);
+          if (p.def.ship) assert.ok(near(MAP.naval.filter((b) => b.team === p.team)) < 250, `${mode} map ${r.map}: ${p.name} (side ${p.team}) launched away from its naval base`);
+          else assert.ok(near(spawnPoints(mode, p.team)) < 30, `${mode} map ${r.map}: ${p.name} (side ${p.team}) spawned away from its spawn points`);
+          if (mode !== 'ffa') {
+            assert.ok(near(spawnPoints(mode, 1 - p.team)) > 3000, `${mode} map ${r.map}: ${p.name} (side ${p.team}) spawned at the other side's base`);
             assert.equal(at.x < 0, p.team === 0, 'side 0 holds the west, side 1 the east');
-            perSide.set(`${x.mode}${r.map}${p.team}${p.drone ? 'ai' : 'p'}`, 1);
-            mapsSeen.add(`${x.mode}${r.map}`);
+            perSide.set(`${mode}${r.map}${p.team}${p.drone ? 'ai' : 'p'}`, 1);
+            mapsSeen.add(`${mode}${r.map}`);
           }
         }
         x.alive.set(p.id, p.alive);

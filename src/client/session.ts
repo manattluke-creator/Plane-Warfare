@@ -10,12 +10,12 @@ import { XMAS, santaPath } from '../shared/xmas.ts';
 import { hideEventResult, showAchievement, showEventResult } from './ui/eventUi.ts';
 import { GEAR_HEIGHT, copyFlightState, createFlightState, runwayAt, runwayRoll, steerToward, stepFlight, type FlightInput } from '../shared/flight.ts';
 import { nextZoom, validZoom } from './ui/minimap.ts';
-import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, terrainHeight, type GroundTarget, type NavalBase, type Site } from '../shared/map.ts';
+import { AIRFIELDS, GROUND_TARGETS, MAP, MAP_CEILING, MAP_HALF, MAP_INFO, OOB_LIMIT, SITES, SITE_LABEL, TARGET_KINDS, hasSea, terrainHeight, type GroundTarget, type NavalBase, type Site } from '../shared/map.ts';
 import { clamp } from '../shared/math.ts';
 import { RANKS } from '../shared/ranks.ts';
 import { tagged } from '../shared/social.ts';
 import {
-  MODE_NAME, isTeamMode, BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_FIRING, PF_PROTECTED, RF_DRONE,
+  MODE_BLURB, MODE_NAME, isTeamMode, BTN_ASSIST, BTN_BOMB, BTN_BOOST, BTN_BRAKE, BTN_FIRE, BTN_FLARE, BTN_MISSILE, BTN_RELOAD, NO_TARGET, PF_BOOST, PF_FIRING, PF_PROTECTED, RF_DRONE,
   SUPPLY_ACTIVE, SUPPLY_COMBAT, SUPPLY_FAST, SUPPLY_FULL, SUPPLY_HIGH, decodeSnapshot, encodeInput, quantizeInput,
   type GameEvent, type InputPacket, type MatchInfo, type OwnSnap, type RewardReason, type RosterRow, type ServerMessage, type Snapshot,
 } from '../shared/protocol.ts';
@@ -139,8 +139,9 @@ export class Session {
   // Resupply: last state seen (for the completion notice) and the nearest field that will serve this pilot.
   private supplyWas = 0; private supplyNear = -1; private supplyDist = 0;
   private adopt = false;
-  /** The map this pilot voted for on the results screen, or -1. */
-  private voted = -1;
+  /** What this pilot voted for in the current stage of the results-screen vote (a mode, then a map), or -1. */
+  private voted: string | number = -1;
+  private voteStage = '';
   // Spectating while waiting to respawn: who is being watched, who shot us down, and the smoothed camera.
   private specId = -1; private killerId = -1; private specCam = new Vector3(); private specQ = new Quaternion(); private specFresh = true;
 
@@ -154,7 +155,7 @@ export class Session {
     this.def = aircraftDef(this.myAircraft);
     game.targets.reset();
     game.targets.setSides(welcome.mode === 'gw');
-    game.hud.onVote = (map) => { this.voted = map; this.link.sendJson({ t: 'vote', m: map }); };
+    game.hud.onVote = (choice) => this.castVote(choice);
     link.onMessage = (m) => this.onMessage(m);
     link.onStatus = (s, why) => {
       if (s === 'reconnecting') game.hud.center('CONNECTION LOST', 'Reconnecting…', 0);
@@ -218,7 +219,7 @@ export class Session {
     for (const v of this.planes.values()) this.game.scene.remove(v.model.root);
     for (const m of this.missiles.values()) this.game.scene.remove(m.mesh);
     for (const w of this.wrecks) this.game.scene.remove(w.mesh);
-    this.game.hud.votePanel(null, -1);
+    this.game.hud.votePanel(null);
     this.game.hud.onVote = null;
     this.game.hud.show(false);
     this.game.sfx.setEngine(false, 0, 0);
@@ -248,6 +249,8 @@ export class Session {
         break;
       case 'match': {
         const was = this.match?.phase;
+        // The lobby has voted itself out of the Christmas event: its own screens and state go with it.
+        if (this.match?.mode === 'xmas' && m.mode !== 'xmas') { hideEventResult(); this.xm = null; this.unlocked = ''; }
         if (m.phase !== 'playing') this.streak = 0;
         if (m.phase !== 'ended') this.voted = -1;
         this.match = m;
@@ -320,6 +323,7 @@ export class Session {
   private changeMap(map: number): void {
     const g = this.game;
     g.setMap(map);
+    g.fx.clearGround();
     this.showSides();
     this.targetHp = GROUND_TARGETS.map(() => 100);
     this.siteAlive = SITES.map((s) => s.targets.length);
@@ -530,6 +534,13 @@ export class Session {
           this.targetHp[e.id] = 100;
           g.targets.set(e.id, true);
           break;
+        case 'crash': {
+          // The fireball itself comes with the kill; this is what a crash adds: debris, a burning wreck and a scorch mark, or a column of spray.
+          const d = va.set(e.x, e.y, e.z).distanceTo(ear);
+          if (d < 6000) g.fx.crash(va, e.r, e.w === 1);
+          if (d < 500) this.shake = Math.min(2, this.shake + (1 - d / 500) * (e.r / 60));
+          break;
+        }
         case 'tdead': {
           this.targetHp[e.id] = 0;
           g.targets.set(e.id, false);
@@ -554,13 +565,13 @@ export class Session {
           if (e.killer >= 0) {
             const verb = hull ? 'sank' : e.w === 'missile' ? 'missiled' : e.w === 'gun' ? 'shot down' : e.w === 'bomb' ? 'bombed' : 'forced down';
             hud.feed(this.name(e.killer), this.isFriend(e.killer), verb, victim, vf, e.assists.length ? `(+${e.assists.length} assist)` : '');
-          } else hud.feed('', false, e.w === 'boundary' ? 'Out of bounds:' : e.w === 'aa' ? 'Shot down by flak:' : 'Crashed:', victim, vf);
+          } else hud.feed('', false, e.w === 'boundary' ? 'Out of bounds:' : e.w === 'aa' ? 'Shot down by flak:' : e.w === 'ram' ? 'Sunk by a crashing aircraft:' : 'Crashed:', victim, vf);
           if (e.killer === this.myId) hud.center(hull ? 'WARSHIP SUNK' : 'ENEMY DOWN', `${victim}  +100`, 2200);
           else if (e.assists.includes(this.myId)) hud.center('ASSIST', `${victim}  +50`, 1800);
           if (e.victim === this.myId) {
             this.streak = 0;
             this.killerId = e.killer;
-            hud.center(e.killer >= 0 ? `${hull ? 'SUNK' : 'SHOT DOWN'} BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : 'YOU CRASHED', '', 3000);
+            hud.center(e.killer >= 0 ? `${hull ? 'SUNK' : 'SHOT DOWN'} BY ${this.name(e.killer).toUpperCase()}` : e.w === 'boundary' ? 'LEFT THE COMBAT AREA' : e.w === 'aa' ? 'SHOT DOWN BY FLAK' : e.w === 'ram' ? 'SUNK BY A CRASHING AIRCRAFT' : 'YOU CRASHED', '', 3000);
           }
           break;
         }
@@ -1368,14 +1379,29 @@ export class Session {
   }
 
   /** The results-screen vote for the next map: three other maps, by click or by number key. */
+  /** The results-screen vote: the next mode for ten seconds, then one of that mode's maps for ten more. */
   private updateVote(serverNow: number): void {
-    const m = this.match, hud = this.game.hud, inp = this.game.input;
-    if (!m || m.phase !== 'ended' || !m.vote) { hud.votePanel(null, -1); return; }
-    const here = m.map ?? 0, maps = MAP_INFO.filter((i) => i.id !== here).map((i) => ({ id: i.id, name: i.name, votes: m.vote![i.id] ?? 0 }));
-    maps.forEach((mp, i) => {
-      if (inp.hit(`Digit${i + 1}`) || inp.hit(`Numpad${i + 1}`)) { this.voted = mp.id; this.link.sendJson({ t: 'vote', m: mp.id }); }
+    const m = this.match, hud = this.game.hud, inp = this.game.input, v = m?.phase === 'ended' ? m.vote : undefined;
+    if (!m || !v) { hud.votePanel(null); return; }
+    if (v.stage !== this.voteStage) { this.voteStage = v.stage; this.voted = -1; }
+    const opts = v.stage === 'mode'
+      ? v.modes.map((id, i) => ({ id: id as string | number, cls: `vm-${id}`, name: MODE_NAME[id], desc: MODE_BLURB[id], votes: v.n[i] ?? 0 }))
+      : (v.maps ?? []).map((id, i) => ({
+        id: id as string | number, cls: `m${id}`, name: MAP_INFO[id]?.name ?? 'Map', votes: v.n[i] ?? 0,
+        desc: v.mode === 'xmas' ? 'The sleigh\'s route to Yulestad' : hasSea(id) && N.shipMode(v.mode ?? m.mode) ? '\u2693 Sea map \u00b7 naval combat' : hasSea(id) ? 'Sea map \u00b7 no naval combat' : 'Land map \u00b7 no naval combat',
+      }));
+    opts.forEach((o, i) => { if (!this.game.chat.isTyping && (inp.hit(`Digit${i + 1}`) || inp.hit(`Numpad${i + 1}`))) this.castVote(o.id); });
+    hud.votePanel({
+      title: v.stage === 'mode' ? 'VOTE: NEXT GAME MODE' : `VOTE: MAP FOR ${MODE_NAME[v.mode ?? m.mode].toUpperCase()}`,
+      opts, mine: this.voted, secs: Math.max(0, Math.ceil((v.ends - serverNow) / 1000)),
     });
-    hud.votePanel(maps, this.voted, Math.max(0, Math.ceil((m.endsAt - serverNow) / 1000)));
+  }
+
+  private castVote(choice: string | number): void {
+    const v = this.match?.vote;
+    if (!v) return;
+    this.voted = choice;
+    this.link.sendJson({ t: 'vote', s: v.stage, v: choice });
   }
 
   private resultTitle(): string {

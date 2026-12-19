@@ -4,6 +4,13 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Votes, live modes, crash explosions (protocol v12: deploy the server first)
+
+- **Vote** (`src/shared/room.ts`): `RESULTS_MS` = 20 s, two `VOTE_STAGE_MS` stages (mode, then map for that mode). `vote(id, stage, choice)` accepts people only; ties and no votes are settled by `room.rng`. `setup(mode, map)` changes mode and map in place, removes AI pilots on a mode change and re-deals sides except between TDM and Ground War. `MatchInfo.vote` is `{ stage, ends, modes, mode?, maps?, n }`. The seasonal mode is offered while `seasonal()` (default `xmasOpen`) and the lobby fits it.
+- **Crashes**: ground, sea, standing targets (`struck`, footprint `CRASH_FOOTPRINT`) and ships end a flight. `W.crashSplash(cls, weight, speed)` and `W.crashDamage` give the class-scaled, distance-faded splash; it is credited to nobody (`from = -1`, weapon `ram`), skips friendly targets and anything while the pilot is spawn-protected or the match has ended. Event `{ k: 'crash', r, w }` drives `Effects.crash` (pooled: 6 fires, 8 scorch marks).
+- **Live modes**: `GET /modes` on the game server returns `countModes(...)` (people connected to rooms of each mode, public rooms with people, everybody connected). The menu polls it every 15 s while visible.
+- **Activity log** (`server/activity.ts`, migration step 3): batched writes every 30 s, 90-day retention, reconnects within 2 minutes continue a session. Read through `/api/dev/*`, answered only for the account id stored once in `server_settings.dev_account` (404 for everybody else). The profile message carries `dev: true` for that account only.
+
 ### Rank rewards (protocol still v11, old pages keep working)
 
 - **No rank gates.** `AircraftDef.rank` is gone and the server's `unlock` asks only for coins. Prices are unchanged; event aircraft are still refused (`earned in its event`). Upgrades and coin paint never had a rank gate.

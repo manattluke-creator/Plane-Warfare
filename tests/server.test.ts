@@ -281,7 +281,7 @@ test('quick play fills a room to 12, overflows into a second, balances teams; se
   for (const b of [...crowd, viewer]) b.close();
 });
 
-test('Ground War and map choice over the network: private rooms keep the host\'s map, public rooms list theirs, AI fill the sides, votes are safe', { timeout: 30_000 }, async () => {
+test('Ground War and map choice over the network: private rooms start on the host\'s map, public rooms list theirs, AI fill the sides, votes are safe', { timeout: 30_000 }, async () => {
   const host = await new Bot('Host').connect();
   const w = await host.enter({ t: 'create', name: 'Ice war', mode: 'gw', map: 2, pub: false, bots: true });
   assert.deepEqual([w.mode, w.map, w.isPublic], ['gw', 2, false]);
@@ -297,7 +297,7 @@ test('Ground War and map choice over the network: private rooms keep the host\'s
   assert.deepEqual([0, 1].map((t) => host.roster.filter((r) => r[2] === t).length), [4, 4]);
   assert.deepEqual([host.me()![2], guest.me()![2]].sort(), [0, 1], 'the two people are on opposite sides');
   // A vote outside the results screen, or for nonsense, changes nothing and upsets nothing.
-  for (const m of [1, 99, 'x', null]) host.send({ t: 'vote', m });
+  for (const v of [1, 99, 'x', null, 'tdm']) { host.send({ t: 'vote', m: v }); host.send({ t: 'vote', s: 'mode', v }); host.send({ t: 'vote', s: 'map', v }); host.send({ t: 'vote', s: v, v }); }
   await sleep(300);
   assert.equal(host.match!.vote, undefined);
   assert.ok(!host.closed);
