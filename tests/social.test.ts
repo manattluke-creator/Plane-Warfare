@@ -50,7 +50,7 @@ const names = (ws: Who[]): string[] => ws.map((w) => w.name).sort();
 test('the database gains the squadron and friend tables without touching what was there', async () => {
   const tables = (await sql.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1`)).rows.map((r) => String(r.table_name));
   for (const t of ['accounts', 'sessions', 'migrations', 'squadrons', 'squad_members', 'squad_asks', 'friends', 'blocks', 'social_prefs']) assert.ok(tables.includes(t), t);
-  assert.deepEqual((await sql.query('SELECT v FROM schema_version ORDER BY v')).rows.map((r) => Number(r.v)), [1, 2, 3]);
+  assert.deepEqual((await sql.query('SELECT v FROM schema_version ORDER BY v')).rows.map((r) => Number(r.v)), [1, 2, 3, 4]);
   const a = await pilot('Keeper', { xp: 4321, kills: 12 });
   assert.equal(((await accounts.load(a.id))!.profile.s as { xp: number }).xp, 4321, 'account progress reads back as it was stored');
 });

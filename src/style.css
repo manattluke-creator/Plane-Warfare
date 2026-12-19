@@ -15,7 +15,8 @@ button, input { font: inherit; color: inherit; }
   background: linear-gradient(90deg, rgb(8 16 24 / 0.78) 0, rgb(8 16 24 / 0.45) 26rem, rgb(8 16 24 / 0) 44rem); overflow-y: auto; }
 #menu.paused { background: rgb(8 16 24 / 0.66); }
 .menu-col { position: relative; width: 21rem; flex: none; display: flex; flex-direction: column; gap: 0.7rem; padding-bottom: 2.1rem; }
-.dev-btn { position: absolute; top: 0.15rem; right: 0; font: inherit; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #cfdbe4; cursor: pointer; padding: 0.25rem 0.55rem; background: rgb(10 20 30 / 0.8); border: 1px solid rgb(255 255 255 / 0.3); }
+/* Above the logo, whose drop-shadow filter gives it a layer of its own that otherwise takes the button's clicks. */
+.dev-btn { position: absolute; z-index: 3; top: 0.15rem; right: 0; font: inherit; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #cfdbe4; cursor: pointer; padding: 0.25rem 0.55rem; background: rgb(10 20 30 / 0.8); border: 1px solid rgb(255 255 255 / 0.3); }
 .dev-btn:hover { color: #fff; border-color: #4da3ff; } #menu.paused .dev-btn { display: none; }
 .logo { font-size: 3.1rem; line-height: 0.92; font-weight: 900; font-style: italic; letter-spacing: 0.03em; display: flex; flex-direction: column;
   background: linear-gradient(100deg, #fff 0 40%, #ffd27a 50%, #fff 60% 100%); background-size: 250% 100%;

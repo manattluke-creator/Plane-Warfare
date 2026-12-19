@@ -23,6 +23,7 @@ import { COSMETIC_KINDS, RANKS, canWear, packWorn, promoCoins, rankIndex, type C
 import { countModes } from '../src/shared/popularity.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
 import { Activity, type EndHow } from './activity.ts';
+import { CODE_MIN, DevGate, IDLE_MS } from './devaccess.ts';
 import { migrate, openDb, type Sql } from './db.ts';
 import { Parties } from './party.ts';
 import { Social, type Who } from './social.ts';
@@ -162,7 +163,6 @@ function sendProfile(c: Client): void {
     t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: p.acct ? '' : signProfile(p), persist: PERSIST,
     missions: missionsView(p.m, Date.now()), skins: p.k, air: p.o, pa: p.pa, cos: p.cos, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
     call: !p.acct && accounts?.taken(c.asked) ? guestCall(c.asked) : undefined,
-    dev: isDev(p.acct?.id) || undefined,
   });
 }
 
@@ -314,9 +314,8 @@ const DB_URL = process.env.DATABASE_URL ?? '';
 let db: Sql | null = null;
 let accounts: Accounts | null = null;
 let social: Social | null = null;
-/** The one account that may read the activity log, by its id (never by its name); empty when there is none. */
-let devId = '';
-const isDev = (id: string | undefined): boolean => !!id && !!devId && id === devId;
+/** The Developer Panel's lock: opened only by the code in DEV_ACCESS_CODE, never by an account. */
+let gate: DevGate | null = null;
 const activity = new Activity();
 const parties = new Parties();
 /** Usernames of accounts seen lately, so a party can be shown without asking the database. */
@@ -344,7 +343,8 @@ async function startAccounts(): Promise<void> {
     await so.init();
     so.onTags = retag;
     social = so;
-    devId = String((await db.query(`SELECT v FROM server_settings WHERE k = 'dev_account'`)).rows[0]?.v ?? '');
+    gate = new DevGate(db, SECRET, process.env.DEV_ACCESS_CODE);
+    if (!gate.ready) console.log(process.env.DEV_ACCESS_CODE ? `DEV_ACCESS_CODE is shorter than ${CODE_MIN} characters: the Developer Panel stays locked.` : 'No DEV_ACCESS_CODE is set: the Developer Panel stays locked.');
     await activity.use(db);
     accounts = a;
     console.log('Accounts and leaderboards are on.');
@@ -596,6 +596,7 @@ async function api(req: IncomingMessage, path: string, query: URLSearchParams): 
   const ip = ipOf(req);
   if (!a.allow(ip)) throw new ApiError(429, 'Too many requests. Please slow down.');
   const bearer = /^Bearer ([\w-]{20,64})$/.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';
+  if (path.startsWith('dev/')) return devApi(req, path);
 
   if (req.method === 'GET') {
     if (path === 'board') {
@@ -607,16 +608,6 @@ async function api(req: IncomingMessage, path: string, query: URLSearchParams): 
       const now = Date.now(), resets = span === 'all' ? 0 : span === 'day' ? msToReset(now) : (weekOf(today()) * 7 - 3 + 7) * DAY_MS - now;
       const out: BoardPage = { board, span, page, pages, total: rows.length, rows: rows.slice((page - 1) * BOARD_PAGE, page * BOARD_PAGE), me: s ? await standing(a, s, rows, board, span) : null, resets };
       return { ...out };
-    }
-    if (path.startsWith('dev/')) {
-      // Only the pinned account, proved by its session: everybody else is told there is nothing here.
-      const s = bearer ? await a.resolve(bearer) : null;
-      if (!s || !isDev(s.id)) throw new ApiError(404, 'Not found.');
-      const q = (k: string): string => query.get(k) ?? '', n = (k: string): number => Number(query.get(k)) || 0;
-      if (path === 'dev/overview') return { ...await activity.overview(n('tz')), matches: matches() };
-      if (path === 'dev/log') return { ...await activity.log({ q: q('q'), from: n('from'), to: n('to'), mode: q('mode'), kind: q('kind'), session: q('s'), before: n('before') }) };
-      if (path === 'dev/sessions') return { ...await activity.sessions({ q: q('q'), who: q('who'), from: n('from'), to: n('to'), mode: q('mode'), before: n('before') }) };
-      throw new ApiError(404, 'Not found.');
     }
     if (path === 'pilot') {
       const card = await a.pilot(query.get('u'));
@@ -715,6 +706,32 @@ async function api(req: IncomingMessage, path: string, query: URLSearchParams): 
       return { coins: p.coins };
     }
   }
+  throw new ApiError(404, 'Not found.');
+}
+
+/**
+ * The address used to count wrong Developer Panel codes per network. The first X-Forwarded-For entry can be
+ * written by the browser itself, so the edge proxy's own headers are used, else the connection.
+ */
+const netOf = (req: IncomingMessage): string => String(req.headers['cf-connecting-ip'] ?? req.headers['true-client-ip'] ?? '').trim() || req.socket.remoteAddress || '?';
+
+/** The Developer Panel's requests: all POST, all answered only through the gate. Accounts play no part. */
+async function devApi(req: IncomingMessage, path: string): Promise<Record<string, unknown>> {
+  const g = gate;
+  if (!g || req.method !== 'POST') throw new ApiError(404, 'Not found.');
+  const b = await readJson(req);
+  if (path === 'dev/status') return { ready: g.ready, ...await g.status(b.device, netOf(req)) };
+  if (path === 'dev/unlock') {
+    if (!g.ready) throw new ApiError(503, 'The Developer Panel is not set up on this server.');
+    const r = await g.unlock(b.device, netOf(req), b.code);
+    return { ...r, idle: IDLE_MS };
+  }
+  if (path === 'dev/lock') { g.lock(b.token); return {}; }
+  if (!g.check(b.token, b.device, b.act === true)) throw new ApiError(401, 'The Developer Panel is locked.');
+  const q = (k: string): string => (typeof b[k] === 'string' ? String(b[k]).slice(0, 64) : ''), n = (k: string): number => Number(b[k]) || 0;
+  if (path === 'dev/overview') return { ...await activity.overview(n('tz')), matches: matches() };
+  if (path === 'dev/log') return { ...await activity.log({ q: q('q'), from: n('from'), to: n('to'), mode: q('mode'), kind: q('kind'), session: q('s'), before: n('before') }) };
+  if (path === 'dev/sessions') return { ...await activity.sessions({ q: q('q'), who: q('who'), from: n('from'), to: n('to'), mode: q('mode'), before: n('before') }) };
   throw new ApiError(404, 'Not found.');
 }
 

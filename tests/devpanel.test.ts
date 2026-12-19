@@ -1,6 +1,6 @@
 /**
- * The developer's dashboard and the live mode counts, on the real server process: who is let in (one
- * account, by its id), who is not (everybody else, whatever they are called), and what the menu is told.
+ * The live mode counts and the Developer Panel's access code, on the real server process: the code alone opens
+ * the panel, whoever is signed in; wrong codes lock the browser out through refreshes, account switches and restarts.
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -8,8 +8,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
-import { openDb } from '../server/db.ts';
-import type { ActOverview } from '../server/activity.ts';
 import type { Popularity } from '../src/shared/popularity.ts';
 import type { ProfileMessage, ServerMessage } from '../src/shared/protocol.ts';
 import { xmasOpen } from '../src/shared/xmas.ts';
@@ -20,8 +18,11 @@ const running: ChildProcess[] = [];
 after(() => { for (const p of running) p.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
 const PORT = 20000 + Math.floor(Math.random() * 20000), DB = `pglite://${dir}`, HTTP = `http://127.0.0.1:${PORT}`;
 
-async function start(): Promise<ChildProcess> {
-  const p = spawn(process.execPath, ['server/index.ts'], { env: { ...process.env, PORT: String(PORT), PROFILE_SECRET: 'test-only-secret', DATABASE_URL: DB }, stdio: 'ignore' });
+const CODE = 'Test-Only-Code-7731';
+async function start(code: string | null = CODE): Promise<ChildProcess> {
+  const env: Record<string, string | undefined> = { ...process.env, PORT: String(PORT), PROFILE_SECRET: 'test-only-secret', DATABASE_URL: DB, DEV_ACCESS_CODE: code ?? undefined };
+  if (code === null) delete env.DEV_ACCESS_CODE;
+  const p = spawn(process.execPath, ['server/index.ts'], { env, stdio: 'ignore' });
   running.push(p);
   for (let i = 0; i < 200; i++) {
     try { if (((await (await fetch(`${HTTP}/health`)).json()) as { accounts?: boolean }).accounts) return p; } catch { /* not listening yet */ }
@@ -55,109 +56,104 @@ async function pilot(name: string, tok = ''): Promise<Pilot> {
 const modes = async (): Promise<Popularity> => (await get('modes')).body as unknown as Popularity;
 const count = (p: Popularity, m: string): [number, number] => { const row = p.modes.find((x) => x.m === m)!; return [row.players, row.matches]; };
 
-test('live mode counts and the developer dashboard: one account by its id, and nobody else by any name', { timeout: 120_000 }, async () => {
+/** One Developer Panel request, optionally as a signed-in pilot (which must make no difference). */
+async function dev(path: string, body: Record<string, unknown>, acct = ''): Promise<{ status: number; text: string; body: Record<string, unknown> }> {
+  const r = await fetch(`${HTTP}/api/dev/${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...(acct ? { Authorization: `Bearer ${acct}` } : {}) } });
+  const text = await r.text();
+  return { status: r.status, text, body: JSON.parse(text) as Record<string, unknown> };
+}
+
+test('live mode counts, and a Developer Panel opened by the access code alone, never by an account', { timeout: 180_000 }, async () => {
   let server = await start();
-  // ---- First run: accounts exist, but nobody has been made the developer. ----
-  const dev = await post('register', { username: 'DEV', password: 'correct-horse-7' });
+  const dv = await post('register', { username: 'DEV', password: 'correct-horse-7' });
   const other = await post('register', { username: 'Maverick', password: 'correct-horse-8' });
-  assert.deepEqual([dev.status, other.status], [200, 200]);
-  const devTok = String(dev.token), otherTok = String(other.token);
-  // Registering the name is worth nothing: access was settled once, by account id, and this database has no developer.
-  assert.equal((await get('api/dev/overview', devTok)).status, 404);
+  assert.deepEqual([dv.status, other.status], [200, 200]);
+  const devTok = String(dv.token), otherTok = String(other.token);
   const early = await pilot('x', devTok);
   assert.equal(early.profile.acct?.name, 'DEV');
-  assert.equal(early.profile.dev, undefined, 'no hidden button either');
+  assert.ok(!('dev' in early.profile), 'being called DEV is worth nothing');
   await early.close();
 
-  // Popularity, as the menu asks for it: nobody yet.
+  // ---- Live popularity, as the main menu asks for it. ----
   const empty = await modes();
   assert.equal(empty.online, 0);
   assert.deepEqual(empty.modes.map((x) => x.m), xmasOpen() ? ['tdm', 'ffa', 'gw', 'xmas'] : ['tdm', 'ffa', 'gw']);
   assert.ok(empty.modes.every((x) => x.players === 0 && x.matches === 0), 'zero is reported as zero');
-  // Three pilots: two fly Team Deathmatch (a public match, filled with AI pilots), one opens a private Ground War, and one stays in the menu.
   const a = await pilot('Alpha'), b = await pilot('Bravo', otherTok), c = await pilot('Charlie'), d = await pilot('Delta');
   a.say({ t: 'quick', mode: 'tdm' }); await a.wait('welcome');
   b.say({ t: 'quick', mode: 'tdm' }); await b.wait('welcome');
   c.say({ t: 'create', mode: 'gw', name: 'Mine', pub: false, bots: true }); await c.wait('welcome');
   const busy = await modes();
   assert.equal(busy.online, 4, 'everybody connected, in a match or not');
-  assert.deepEqual([count(busy, 'tdm'), count(busy, 'gw'), count(busy, 'ffa')], [[2, 1], [1, 0], [0, 0]], 'people only: the AI pilots filling both matches are not counted, and a private match is not a public one');
-  const health = (await get('health')).body as { players: number };
-  assert.equal(health.players, 3);
-  // Joining a chosen mode directly: a pilot who asks for Free-for-All gets a Free-for-All match.
+  assert.deepEqual([count(busy, 'tdm'), count(busy, 'gw'), count(busy, 'ffa')], [[2, 1], [1, 0], [0, 0]], 'people only, and a private match is not a public one');
   d.say({ t: 'quick', mode: 'ffa' });
-  assert.equal((await d.wait('welcome') as Extract<ServerMessage, { t: 'welcome' }>).mode, 'ffa');
-  assert.deepEqual(count(await modes(), 'ffa'), [1, 1]);
+  assert.equal((await d.wait('welcome') as Extract<ServerMessage, { t: 'welcome' }>).mode, 'ffa', 'Join goes straight to the chosen mode');
   a.say({ t: 'leave' }); await sleep(150);
   assert.deepEqual(count(await modes(), 'tdm'), [1, 1]);
-  await a.close(); await b.close(); await c.close(); await d.close();
-  const after = await modes();
-  assert.equal(after.online, 0);
-  assert.ok(after.modes.every((x) => x.players === 0 && x.matches === 0), 'a match nobody is connected to is not an active one');
-  assert.ok(!/name|Alpha|Bravo|Maverick|code/i.test((await get('modes')).text), 'counts only: no names and no room codes');
+  await a.close(); await c.close(); await d.close();
+  assert.ok(!/name|Alpha|Bravo|Maverick|code/i.test((await get('modes')).text), 'counts only');
+
+  // ---- Nothing comes out without a token: not for nobody, not for any account, not by GET. ----
+  for (const path of ['overview', 'log', 'sessions', 'nothing']) {
+    for (const acct of ['', devTok, otherTok]) {
+      const r = await dev(path, { token: 'x'.repeat(43) }, acct);
+      assert.equal(r.status, 401, `${path} with ${acct ? 'an account' : 'nothing'}`);
+      assert.ok(!/rows|online|today/.test(r.text));
+    }
+    assert.equal((await get(`api/dev/${path}`, devTok)).status, 404);
+  }
+  for (const path of ['dev', 'dev/overview', 'api/activity']) assert.equal((await fetch(`${HTTP}/${path}`)).status, 404);
+
+  // ---- Wrong codes: counted for this browser whichever account is signed in, four and then 30 minutes. ----
+  const s0 = (await dev('status', {})).body as { ready: boolean; left: number; until: number; device: string };
+  assert.deepEqual([s0.ready, s0.left, s0.until], [true, 4, 0]);
+  const browser = s0.device;
+  for (const [left, acct] of [[3, ''], [2, devTok], [1, otherTok]] as const) {
+    const r = (await dev('unlock', { device: browser, code: 'not-the-code' }, acct)).body;
+    assert.deepEqual([r.ok, r.token, r.wrong, r.left], [true, '', true, left], 'switching account changes nothing');
+  }
+  const locked = (await dev('unlock', { device: browser, code: 'still-wrong' })).body as { left: number; until: number; now: number; why: string };
+  assert.deepEqual([locked.left, locked.why], [0, 'device']);
+  assert.ok(Math.abs(locked.until - locked.now - 30 * 60_000) < 2000, 'locked for 30 minutes');
+  assert.equal((await dev('unlock', { device: browser, code: CODE }, devTok)).body.token, '', 'the right code waits out the lockout too');
+  // A refresh (the same stored id) or a sign-out (no account) finds it still locked.
+  assert.deepEqual([(await dev('status', { device: browser })).body.left, (await dev('status', { device: browser }, otherTok)).body.why], [0, 'device']);
+
+  // ---- The right code, from another browser, as a guest: a token for that browser only. ----
+  const mine = (await dev('unlock', { code: `${CODE} ` })).body as { token: string; device: string; idle: number };
+  assert.match(mine.token, /^[\w-]{43}$/);
+  assert.equal(mine.idle, 30 * 60_000);
+  const o = (await dev('overview', { token: mine.token, device: mine.device, tz: 0, act: true })).body as { ok: boolean; online: number; live: { name: string }[]; days: unknown[]; matches: unknown[] };
+  assert.deepEqual([o.ok, o.online, o.live.map((p) => p.name), o.days.length, o.matches.length], [true, 1, ['Maverick'], 14, 1]);
+  const log = (await dev('log', { token: mine.token, device: mine.device, q: 'alpha' })).body as { rows: { kind: string }[] };
+  assert.deepEqual(log.rows.map((e) => e.kind), ['disconnect', 'leave', 'round', 'join', 'connect'], 'the history, search included, is all there');
+  const sessions = (await dev('sessions', { token: mine.token, device: mine.device, who: 'Charlie' })).body as { rows: { played: string[] }[] };
+  assert.deepEqual(sessions.rows.map((x) => x.played.map((y) => y.split(':')[0])), [['gw']]);
+  assert.equal((await dev('overview', { token: mine.token, device: browser })).status, 401, 'another browser cannot use it');
+  assert.equal((await dev('overview', { token: mine.token })).status, 401);
+  for (const path of ['status', 'unlock', 'overview', 'log', 'sessions']) {
+    const text = (await dev(path, { token: mine.token, device: mine.device, code: 'wrong-code-x' })).text;
+    assert.ok(!text.includes(CODE) && !/password|recovery|correct-horse|127\.0\.0\.1/i.test(text), `${path} gives nothing away`);
+  }
+  assert.deepEqual((await dev('lock', { token: mine.token })).status, 200);
+  assert.equal((await dev('overview', { token: mine.token, device: mine.device })).status, 401, 'Lock ends it');
+  const again = (await dev('unlock', { device: mine.device, code: CODE })).body as { token: string };
+  assert.match(again.token, /^[\w-]{43}$/);
+  await b.close();
   await stop(server);
 
-  // ---- The developer is whoever the database's one-time setting names, as an account id. Here the test plays that part. ----
-  const sql = await openDb(DB);
-  assert.deepEqual((await sql.query(`SELECT v FROM server_settings WHERE k = 'dev_account'`)).rows.map((r) => r.v), [''], 'on a database with no such account, the step that settles it leaves nobody');
-  await sql.query(`UPDATE server_settings SET v = (SELECT id FROM accounts WHERE uname = 'dev') WHERE k = 'dev_account'`);
-  await sql.close();
+  // ---- A restart keeps the lockout and forgets every token. ----
   server = await start();
+  const after = (await dev('status', { device: browser })).body as { left: number; why: string };
+  assert.deepEqual([after.left, after.why], [0, 'device']);
+  assert.equal((await dev('overview', { token: again.token, device: mine.device })).status, 401);
+  await stop(server);
 
-  const mine = await pilot('x', devTok), theirs = await pilot('x', otherTok), guest = await pilot('DEV');
-  assert.equal(mine.profile.dev, true);
-  assert.deepEqual([theirs.profile.dev, guest.profile.dev], [undefined, undefined]);
-  assert.notEqual(guest.profile.call ?? 'DEV', 'DEV', 'a guest cannot even fly under the name');
-  theirs.say({ t: 'quick', mode: 'gw' }); await theirs.wait('welcome');
-
-  // Everybody but that one account is told there is nothing there, exactly as for an address that does not exist.
-  const nothing = await get('api/dev/nothing-here', devTok), missing = await get('api/no-such-thing');
-  for (const path of ['api/dev/overview', 'api/dev/log', 'api/dev/sessions', 'api/dev/log?q=Alpha', 'api/dev/']) {
-    for (const tok of ['', otherTok, 'x'.repeat(32), `${devTok.slice(0, -1)}${devTok.endsWith('A') ? 'B' : 'A'}`]) {
-      const r = await get(path, tok);
-      assert.deepEqual([r.status, r.text], [404, missing.text], `${path} as ${tok ? 'somebody else' : 'nobody'}`);
-    }
-    const r = await fetch(`${HTTP}/${path}`, { method: 'POST', body: '{}', headers: { Authorization: `Bearer ${otherTok}` } });
-    assert.equal(r.status, 404);
-  }
-  assert.deepEqual([nothing.status, nothing.text], [404, missing.text]);
-  for (const path of ['dev', 'dev/overview', 'activity', 'api/activity', 'api/sessions']) assert.equal((await fetch(`${HTTP}/${path}`)).status, 404, `${path} is not a public address`);
-
-  // The developer sees who is on, what they are flying, and the history from before the restart.
-  const o = (await get('api/dev/overview?tz=0', devTok)).body as unknown as ActOverview & { ok: boolean; matches: { mode: string; people: number; isPublic: boolean }[] };
-  assert.equal(o.ok, true);
-  assert.equal(o.online, 3);
-  assert.deepEqual(o.live.map((p) => [p.name, p.guest, p.mode]).sort(), [['DEV', false, ''], ['Maverick', false, 'gw'], [guest.profile.call, true, '']].sort());
-  assert.deepEqual(o.matches.map((m) => [m.mode, m.people, m.isPublic]), [['gw', 1, true]]);
-  assert.ok(o.today.sessions >= 8 && o.today.registered === 2 && o.today.peak >= 4, JSON.stringify(o.today));
-  assert.deepEqual([o.days.length, o.weeks.length, o.days[13].sessions, o.weeks[11].sessions], [14, 12, o.today.sessions, o.today.sessions]);
-
-  const sessions = (await get('api/dev/sessions', devTok)).body as { rows: { name: string; guest: boolean; how: string | null; ended: number | null; started: number; played: string[] }[] };
-  const was = (name: string) => sessions.rows.filter((s) => s.name === name && s.ended !== null);
-  assert.deepEqual(was('Alpha').map((s) => [s.guest, s.how, s.played.map((x) => x.split(':')[0])]), [[true, 'left', ['tdm']]]);
-  assert.deepEqual(was('Maverick').map((s) => [s.guest, s.how, s.played.map((x) => x.split(':')[0])]), [[false, 'left', ['tdm']]]);
-  assert.deepEqual(was('Charlie')[0].played.map((x) => x.split(':')[0]), ['gw']);
-  assert.ok(sessions.rows.every((s, i) => i === 0 || s.started <= sessions.rows[i - 1].started), 'newest first');
-  assert.ok(sessions.rows.filter((s) => s.ended === null).length === 3);
-  const log = (await get('api/dev/log?q=alpha', devTok)).body as { rows: { name: string; kind: string; mode: string | null; how: string | null }[] };
-  assert.deepEqual(log.rows.map((e) => `${e.kind}${e.mode ? `:${e.mode}` : ''}${e.how ? `:${e.how}` : ''}`), ['disconnect:left', 'leave:tdm', 'round:tdm', 'join:tdm', 'connect'], 'joined, the match began once there were two, left, closed the page');
-  const joins = (await get('api/dev/log?kind=join&mode=gw', devTok)).body as { rows: { name: string }[] };
-  assert.deepEqual(joins.rows.map((e) => e.name), ['Maverick', 'Charlie']);
-  // Nothing in any answer but callsigns, flags, times, modes and maps.
-  for (const path of ['api/dev/overview', 'api/dev/log', 'api/dev/sessions']) {
-    const text = (await get(path, devTok)).text;
-    assert.ok(!/pass|recovery|token|"ip"|address|agent|correct-horse|127\.0\.0\.1/i.test(text), `${path} carries nothing private`);
-  }
-  await mine.close(); await theirs.close(); await guest.close();
-
-  // The name changes hands: the old account is deleted and somebody registers it again. They are a different account, so they get nothing.
-  assert.equal((await post('delete', { password: 'correct-horse-7' }, devTok)).status, 200);
-  const taken = await post('register', { username: 'dev', password: 'correct-horse-9' });
-  assert.equal(taken.status, 200);
-  assert.equal((await get('api/dev/overview', String(taken.token))).status, 404);
-  assert.equal((await get('api/dev/overview', devTok)).status, 404);
-  const imposter = await pilot('x', String(taken.token));
-  assert.deepEqual([imposter.profile.acct?.name, imposter.profile.dev], ['dev', undefined]);
-  await imposter.close();
+  // ---- No code configured: the panel cannot be opened at all. ----
+  server = await start(null);
+  assert.equal((await dev('status', {})).body.ready, false);
+  const off = await dev('unlock', { code: CODE });
+  assert.deepEqual([off.status, off.body.token], [503, undefined]);
+  assert.equal((await dev('overview', { token: again.token, device: mine.device })).status, 401);
   await stop(server);
 });

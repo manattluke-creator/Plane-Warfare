@@ -912,7 +912,6 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
   private showProfile(fromServer = false): void {
     const coins = profile()?.coins, xp = profile()?.stats?.xp;
     $('menu-rank').hidden = xp === undefined;
-    $('nav-dev').hidden = !profile()?.dev;
     if (xp !== undefined) this.rankBar.set(xp);
     if (!$('panel-ranks').hidden) this.ranks.show();
     $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);

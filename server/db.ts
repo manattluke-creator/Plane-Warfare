@@ -160,6 +160,16 @@ const STEPS: string[][] = [
     `INSERT INTO server_settings (k, v) VALUES ('dev_account', COALESCE((SELECT id FROM accounts WHERE uname = 'dev' AND created = 1797461959738), ''))
      ON CONFLICT (k) DO NOTHING`,
   ],
+  // Wrong Developer Panel codes, per browser, network and server. Only a new table: nothing that exists is touched.
+  [
+    `CREATE TABLE IF NOT EXISTS dev_guard (
+      k text PRIMARY KEY,
+      fails int NOT NULL DEFAULT 0,
+      since bigint NOT NULL,
+      until bigint NOT NULL DEFAULT 0,
+      trusted boolean NOT NULL DEFAULT false
+    )`,
+  ],
 ];
 
 export async function migrate(sql: Sql): Promise<void> {

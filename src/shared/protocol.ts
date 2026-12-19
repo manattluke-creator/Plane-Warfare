@@ -154,8 +154,6 @@ export interface ProfileMessage {
   cos?: number[];
   /** For a guest whose callsign is a registered pilot's username: the name they fly under online instead. */
   call?: string;
-  /** Present only for the game's developer: shows the tools that the server will open for that account alone. */
-  dev?: boolean;
 }
 
 export type ServerMessage =

@@ -1,8 +1,9 @@
 /**
- * The developer's activity dashboard. Loaded only when its button is pressed, and the button is only shown to the
- * developer's account; the data behind it is refused by the server to everybody else, so this file holds no secrets.
+ * The Developer Panel: an access-code window, then the activity dashboard. Loaded only when its button is pressed.
+ * The code is checked by the server alone and this file holds no secrets: what it gets back is a token that the
+ * server honours for this browser until 30 minutes pass without activity.
  */
-import { devGet } from '../account.ts';
+import { serverUrl } from '../net.ts';
 import { MAP_INFO } from '../../shared/map.ts';
 import { MODE_NAME, type GameMode } from '../../shared/protocol.ts';
 
@@ -16,7 +17,9 @@ interface Ev { id: number; at: number; kind: string; mode: string | null; map: n
 interface Sess { id: string; name: string; guest: boolean; started: number; ended: number | null; how: string | null; reconnects: number; played: string[] }
 type Metric = 'sessions' | 'players' | 'peak';
 
-const DAY = 86_400_000, REFRESH_MS = 15_000;
+const DAY = 86_400_000, REFRESH_MS = 15_000, IDLE_MS = 30 * 60_000;
+/** The browser's id for counting wrong codes: kept across refreshes, sign-ins and sign-outs (accounts never touch it). */
+const DEVICE_KEY = 'planeWarfare.devDevice';
 const KIND: Record<string, string> = { connect: 'Connected', reconnect: 'Reconnected', disconnect: 'Disconnected', join: 'Joined match', rejoin: 'Rejoined match', leave: 'Left match', round: 'New round' };
 const HOW: Record<string, string> = { left: 'Normal', timeout: 'Timed out', lost: 'Lost connection', restart: 'Server restarted', switch: 'Signed in or out' };
 const METRIC: Record<Metric, string> = { sessions: 'Sessions', players: 'Unique players', peak: 'Peak online at once' };
@@ -49,6 +52,12 @@ const CSS = `
 #dev .dv-tag { font-size: 0.7rem; padding: 0.05rem 0.35rem; border-radius: 3px; border: 1px solid #3a4d60; color: #9db0c2; } #dev .dv-tag.reg { color: #e8eef4; border-color: #338ced; }
 #dev .dv-chip { background: #1b2d3d; border: 1px solid #338ced; border-radius: 999px; padding: 0.15rem 0.6rem; font-size: 0.8rem; }
 #dev .dv-empty { color: #9db0c2; padding: 0.8rem 0.5rem; } #dev .dv-scroll { overflow-x: auto; }
+#dev-gate { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgb(6 12 18 / 0.72); font: 14px/1.35 system-ui, sans-serif; color: #e8eef4; }
+#dev-gate .dg-card { width: min(22rem, calc(100% - 2rem)); display: flex; flex-direction: column; gap: 0.6rem; padding: 1.1rem 1.2rem; background: #0c1620; border: 1px solid #2b3d4f; border-top: 4px solid #338ced; border-radius: 6px; }
+#dev-gate h2 { font-size: 1.1rem; } #dev-gate .dg-lead { color: #9db0c2; font-size: 0.85rem; } #dev-gate .dg-msg { min-height: 1.2em; font-size: 0.85rem; color: #ffd27a; }
+#dev-gate input { font: inherit; color: inherit; background: #14222f; border: 1px solid #2b3d4f; padding: 0.45rem 0.6rem; border-radius: 4px; letter-spacing: 0.12em; }
+#dev-gate input:disabled { opacity: 0.5; } #dev-gate .dg-row { display: flex; gap: 0.5rem; justify-content: flex-end; }
+#dev-gate button { font: inherit; color: inherit; background: #14222f; border: 1px solid #2b3d4f; padding: 0.35rem 0.9rem; border-radius: 4px; cursor: pointer; } #dev-gate .dg-go { background: #338ced; border-color: #338ced; color: #fff; } #dev-gate button:disabled { opacity: 0.5; cursor: default; }
 `;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
@@ -59,10 +68,106 @@ const mapName = (m: number | null): string => (m === null || m < 0 ? '' : MAP_IN
 const dayLabel = (d: number): string => new Date(d * DAY).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 let root: HTMLElement | null = null;
+/** The unlocked panel's token, in memory only: closing the tab or reloading the page locks the panel again. */
+let token = '', lastInput = 0, lastSent = 0;
+
+class Locked extends Error {}
+const deviceId = (): string => { try { return localStorage.getItem(DEVICE_KEY) ?? ''; } catch { return ''; } };
+
+async function post<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const url = serverUrl();
+  if (!url) throw new Error('Online play has not been set up yet.');
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20_000);
+  try {
+    const r = await fetch(`${url.replace(/^ws/, 'http')}/api/dev/${path}`, { method: 'POST', cache: 'no-store', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: deviceId(), ...body }) });
+    const d = (await r.json()) as { ok?: boolean; error?: string; device?: string } & T;
+    if (typeof d.device === 'string' && d.device) { try { localStorage.setItem(DEVICE_KEY, d.device); } catch { /* storage unavailable: the server still counts by network */ } }
+    if (r.status === 401) throw new Locked(d.error || 'The Developer Panel is locked.');
+    if (!r.ok || !d.ok) throw new Error(d.error || 'The server could not do that. Please try again.');
+    return d;
+  } catch (e) {
+    if (e instanceof TypeError || (e as Error).name === 'AbortError') throw new Error('Could not reach the server. Check the connection and try again.');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+/** A dashboard request. `act`: a person asked for it (or did something since the last one), which keeps the panel open. */
+function devGet<T>(path: string, params: Record<string, unknown>, act = false): Promise<T> {
+  const active = act || lastInput > lastSent;
+  if (active) lastSent = Date.now();
+  return post<T>(path, { token, act: active, ...params });
+}
+
+function addCss(): void { if (!document.getElementById('dev-css')) { const st = el('style'); st.id = 'dev-css'; st.textContent = CSS; document.head.append(st); } }
 
 export function openDevPanel(): void {
   if (root) return;
-  if (!document.getElementById('dev-css')) { const st = el('style'); st.id = 'dev-css'; st.textContent = CSS; document.head.append(st); }
+  if (token && Date.now() - lastInput < IDLE_MS) showPanel();
+  else { token = ''; showGate(''); }
+}
+
+interface Gate { ready?: boolean; left: number; until: number; why: string; now: number; token?: string; wrong?: boolean }
+
+/** The access-code window: four tries, then a 30-minute lockout counted by the server. */
+function showGate(note: string): void {
+  addCss();
+  const box = root = el('div'); box.id = 'dev-gate';
+  box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-labelledby', 'dg-title');
+  const form = el('form', 'dg-card'), title = el('h2', '', 'Developer Panel'), input = el('input'), msg = el('p', 'dg-msg', note), row = el('div', 'dg-row');
+  const go = el('button', 'dg-go', 'Unlock'), cancel = el('button', '', 'Cancel');
+  title.id = 'dg-title';
+  input.type = 'password'; input.autocomplete = 'off'; input.maxLength = 128; input.placeholder = 'Access code'; input.setAttribute('aria-label', 'Access code'); input.spellcheck = false;
+  msg.setAttribute('aria-live', 'polite');
+  go.type = 'submit'; cancel.type = 'button';
+  row.append(go, cancel);
+  form.append(title, el('p', 'dg-lead', 'Enter the access code to continue.'), input, msg, row);
+  box.append(form);
+  document.body.append(box);
+  let busy = false, tick = 0;
+  const close = (): void => { clearInterval(tick); box.remove(); if (root === box) root = null; };
+  const plural = (n: number): string => `${n} attempt${n === 1 ? '' : 's'} left`;
+  const show = (g: Gate, text: string): void => {
+    clearInterval(tick);
+    const locked = g.until > g.now;
+    input.disabled = go.disabled = locked || g.ready === false;
+    if (!locked) { msg.textContent = text; if (!input.disabled) input.focus(); return; }
+    // Counted against the server's clock, so a wrong clock on this computer changes nothing.
+    const end = Date.now() + (g.until - g.now), why = g.why === 'network' ? 'Too many wrong codes from this network.' : g.why === 'server' ? 'Too many wrong codes have been tried.' : 'Locked after 4 wrong codes.';
+    const draw = (): void => {
+      const s = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      msg.textContent = `${why} Try again in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}.`;
+      if (s === 0) { clearInterval(tick); void check(); }
+    };
+    draw();
+    tick = window.setInterval(draw, 1000);
+  };
+  const check = async (): Promise<void> => {
+    try {
+      const g = await post<Gate>('status', {});
+      if (g.ready === false) { show(g, 'The Developer Panel is not set up on this server.'); return; }
+      show(g, note || (g.left < 4 ? plural(g.left) : ''));
+    } catch (e) { msg.textContent = (e as Error).message; }
+  };
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = input.value;
+    if (busy || !code.trim() || input.disabled) return;
+    busy = true; go.disabled = true; msg.textContent = 'Checking…';
+    void post<Gate>('unlock', { code }).then((g) => {
+      input.value = '';
+      if (g.token) { token = g.token; lastInput = lastSent = Date.now(); close(); showPanel(); return; }
+      show(g, g.wrong ? `Incorrect code. ${plural(g.left)}.` : '');
+    }, (err: unknown) => { msg.textContent = (err as Error).message; }).finally(() => { busy = false; if (root === box && !input.disabled) go.disabled = false; });
+  });
+  cancel.addEventListener('click', close);
+  // Keys typed here are for this window only, never the game's.
+  box.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.code === 'Escape') close(); });
+  input.focus();
+  void check();
+}
+
+function showPanel(): void {
+  addCss();
   const box = root = el('div'); box.id = 'dev';
   box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Developer Panel');
   const tip = el('div', 'dv-tip'); tip.hidden = true;
@@ -70,8 +175,8 @@ export function openDevPanel(): void {
   let over: Overview | null = null, logRows: Ev[] = [], sessRows: Sess[] = [], more = false, busy = false, dead = false;
 
   // ---- frame ----
-  const head = el('div', 'dv-head'), stamp = el('span', '', 'Loading…'), shut = el('button', '', 'Close');
-  head.append(el('h2', '', 'Developer Panel · Player activity'), stamp, shut);
+  const head = el('div', 'dv-head'), stamp = el('span', '', 'Loading…'), lockBtn = el('button', '', 'Lock'), shut = el('button', '', 'Close');
+  head.append(el('h2', '', 'Developer Panel · Player activity'), stamp, lockBtn, shut);
   const tiles = el('div', 'dv-tiles'), charts = el('div', 'dv-grid'), liveCard = el('div', 'dv-card'), listCard = el('div', 'dv-card');
   box.append(head, tiles, charts, liveCard, el('div', '', ''), listCard, tip);
   liveCard.style.marginBottom = '0.6rem';
@@ -80,6 +185,10 @@ export function openDevPanel(): void {
   const onKey = (e: KeyboardEvent): void => { if (e.code === 'Escape') { e.stopPropagation(); close(); } };
   shut.addEventListener('click', close);
   addEventListener('keydown', onKey, true);
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const) box.addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true });
+  /** Locks the panel: the token is forgotten here and, when asked, at the server too. */
+  const relock = (text: string, tell = false): void => { if (tell) void post('lock', { token }).catch(() => undefined); token = ''; dead = true; close(); showGate(text); };
+  lockBtn.addEventListener('click', () => relock('Locked.', true));
 
   // ---- overview ----
   function tile(value: string, label: string): HTMLElement { const t = el('div', 'dv-tile'); t.append(el('b', '', value), el('small', '', label)); return t; }
@@ -154,26 +263,23 @@ export function openDevPanel(): void {
   function kindOf(guest: boolean): HTMLElement { const td = el('td'); td.append(el('span', guest ? 'dv-tag' : 'dv-tag reg', guest ? 'Guest' : 'Registered')); return td; }
 
   // ---- history ----
-  function query(before: number): string {
-    const p = new URLSearchParams();
-    if (state.q) p.set('q', state.q);
-    if (state.from) p.set('from', String(new Date(`${state.from}T00:00`).getTime()));
-    if (state.to) p.set('to', String(new Date(`${state.to}T00:00`).getTime() + DAY));
-    if (state.mode) p.set('mode', state.mode);
-    if (before) p.set('before', String(before));
-    if (state.tab === 'log') { if (state.kind) p.set('kind', state.kind); if (state.session) p.set('s', state.session); } else if (state.who) p.set('who', state.who);
-    return p.toString();
+  function query(before: number): Record<string, unknown> {
+    const p: Record<string, unknown> = { q: state.q, mode: state.mode, before };
+    if (state.from) p.from = new Date(`${state.from}T00:00`).getTime();
+    if (state.to) p.to = new Date(`${state.to}T00:00`).getTime() + DAY;
+    if (state.tab === 'log') { p.kind = state.kind; p.s = state.session; } else p.who = state.who;
+    return p;
   }
-  async function loadList(reset: boolean): Promise<void> {
+  async function loadList(reset: boolean, auto = false): Promise<void> {
     if (dead) return;
     try {
       if (state.tab === 'log') {
         const last = reset || !logRows.length ? 0 : logRows[logRows.length - 1].id;
-        const r = await devGet<{ rows: Ev[]; more: boolean }>(`log?${query(last)}`);
+        const r = await devGet<{ rows: Ev[]; more: boolean }>('log', query(last), !auto);
         logRows = reset ? r.rows : logRows.concat(r.rows); more = r.more;
       } else {
         const last = reset || !sessRows.length ? 0 : sessRows[sessRows.length - 1].started;
-        const r = await devGet<{ rows: Sess[]; more: boolean }>(`sessions?${query(last)}`);
+        const r = await devGet<{ rows: Sess[]; more: boolean }>('sessions', query(last), !auto);
         sessRows = reset ? r.rows : sessRows.concat(r.rows); more = r.more;
       }
       state.pages = reset ? 1 : state.pages + 1;
@@ -223,19 +329,21 @@ export function openDevPanel(): void {
   }
 
   function fail(e: unknown): void {
-    const text = (e as Error).message || 'Could not load.';
-    if (/not found/i.test(text)) { dead = true; clearInterval(timer); box.replaceChildren(head, el('div', 'dv-empty', 'This panel is not available for this account.')); stamp.textContent = ''; return; }
-    stamp.textContent = `${text} Retrying…`;
+    if (e instanceof Locked) { relock('The panel has locked. Enter the code again.'); return; }
+    stamp.textContent = `${(e as Error).message || 'Could not load.'} Retrying…`;
   }
   async function refresh(): Promise<void> {
-    if (busy || dead || document.visibilityState !== 'visible') return;
+    if (busy || dead) return;
+    // 30 minutes without anybody touching the panel locks it, whether or not the page is on screen.
+    if (Date.now() - lastInput > IDLE_MS) { relock('Locked after 30 minutes without activity.', true); return; }
+    if (document.visibilityState !== 'visible') return;
     busy = true;
     try {
-      over = await devGet<Overview>(`overview?tz=${-new Date().getTimezoneOffset()}`);
+      over = await devGet<Overview>('overview', { tz: -new Date().getTimezoneOffset() });
       drawOverview();
       stamp.textContent = `Live · updated ${new Date().toLocaleTimeString()} · refreshes every 15 s`;
       // The history refreshes too, unless more pages have been loaded or a filter is being typed.
-      if (state.pages <= 1 && !(document.activeElement instanceof HTMLInputElement && listCard.contains(document.activeElement))) await loadList(true);
+      if (state.pages <= 1 && !(document.activeElement instanceof HTMLInputElement && listCard.contains(document.activeElement))) await loadList(true, true);
     } catch (e) { fail(e); } finally { busy = false; }
   }
   const timer = window.setInterval(() => void refresh(), REFRESH_MS);
