@@ -22,6 +22,19 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '3.4', date: '2026-12-19', title: 'Chat Fixes',
+    summary: 'Match chat now works the same on every keyboard, Chromebooks included.',
+    improvements: [
+      'A Chat button on the chat window opens the message box, and a Send button sends, so chat works with the mouse, trackpad or touchscreen too.',
+    ],
+    fixes: [
+      'Pressing Enter could open the chat and close it again straight away on some keyboards, most often on Chromebooks: holding Enter a moment too long counted as a second press. One press now only opens the box; the next Enter sends what you typed, and Escape closes it without sending.',
+      'The message box no longer closes by itself when the computer briefly takes the keyboard away (a system pop-up, or the mouse being released). Clicking or tapping elsewhere still closes it.',
+      'Typing with an input method or text suggestions turned on: Enter finishes the word instead of sending half a message.',
+      'Flight controls stay off while you type, as before.',
+    ],
+  },
+  {
     version: '3.3', date: '2026-12-18', title: 'Votes, Live Modes & Crash Explosions',
     summary: 'The lobby now votes on what to play next, the main menu shows what everyone is flying, and a crash is an explosion.',
     features: [

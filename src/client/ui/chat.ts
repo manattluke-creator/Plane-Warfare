@@ -40,6 +40,13 @@ export class Chat {
   private tabs: HTMLButtonElement[] = []; private wideBtn: HTMLButtonElement;
   private host: ChatHost | null = null;
   private typing = false; private wide = false; private idle = false; private relock = false;
+  /**
+   * The Enter press that opened the box, until its key comes up: neither it nor the repeats of a held key may also
+   * send or close (keyboards repeat after different delays, short on some Chromebooks). `openedAt` also covers a key
+   * that bounces. `outsideAt`: when the pilot last clicked or tapped outside the chat.
+   */
+  private enterDown = false; private openedAt = 0; private outsideAt = 0;
+  private openBtn: HTMLButtonElement;
   private ch = CH_ALL;
   private lines: { el: HTMLElement; id: number }[] = [];
   private muted = new Set<number>();
@@ -59,6 +66,9 @@ export class Chat {
       this.tabs.push(b);
     }
     this.hint = el('span', 'chat-hint', head, 'Enter: chat');
+    this.openBtn = el('button', 'chat-open', head, 'Chat');
+    this.openBtn.title = 'Write a message (Enter)';
+    this.openBtn.addEventListener('click', () => { if (this.typing) this.box.focus(); else this.open(); });
     this.wideBtn = el('button', 'chat-wide', head, '▾');
     this.wideBtn.title = 'Show recent messages';
     this.wideBtn.addEventListener('click', () => this.expand(!this.wide));
@@ -71,24 +81,49 @@ export class Chat {
     this.box = el('input', '', this.row);
     this.box.type = 'text'; this.box.maxLength = CHAT_MAX; this.box.autocomplete = 'off'; this.box.spellcheck = false;
     this.box.setAttribute('aria-label', 'Chat message');
+    const send = el('button', 'chat-send', this.row, 'Send');
+    send.title = 'Send (Enter)';
+    send.addEventListener('click', () => this.submit());
     // A click on the window must not take the text box's focus away (that would close it before the click lands).
     root.addEventListener('mousedown', (e) => { if (e.target !== this.box) e.preventDefault(); });
     this.box.addEventListener('keydown', (e) => {
       // Nothing typed here is a flight control or a menu key.
       e.stopPropagation();
-      if (e.key === 'Enter') { e.preventDefault(); this.submit(); }
+      // An input method still composing a word uses Enter and Escape itself: to commit or drop the word, not to send.
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'Enter') this.enterDown = false;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const since = performance.now() - this.openedAt;
+        if (e.repeat || (this.enterDown && since < 1500) || (since < 250 && !this.box.value.trim())) return;
+        this.submit();
+      }
       else if (e.key === 'Escape') { e.preventDefault(); this.close(); }
       else if (e.key === 'Tab') { e.preventDefault(); this.channel(this.ch === CH_ALL ? CH_TEAM : CH_ALL); }
       else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); this.log.scrollTop += (e.key === 'PageUp' ? -1 : 1) * this.log.clientHeight * 0.8; }
     });
-    this.box.addEventListener('blur', () => { if (this.typing) this.close(); });
+    // Only a deliberate move elsewhere closes the box: a click or tap outside the chat, or another control taking the keyboard.
+    // Focus lost any other way (a system popup taking the window, the pointer lock being let go) is given back.
+    this.box.addEventListener('blur', () => {
+      if (!this.typing) return;
+      setTimeout(() => {
+        if (!this.typing || document.activeElement === this.box) return;
+        const a = document.activeElement, other = !!a && a !== document.body && !this.root.contains(a);
+        if (other || performance.now() - this.outsideAt < 600) this.close();
+        else if (document.hasFocus()) this.box.focus();
+      }, 0);
+    });
+    addEventListener('pointerdown', (e) => { if (this.typing && !this.root.contains(e.target as Node)) this.outsideAt = performance.now(); }, true);
+    addEventListener('focus', () => { if (this.typing && document.activeElement !== this.box) this.box.focus(); });
+    addEventListener('keyup', (e) => { if (e.key === 'Enter') this.enterDown = false; }, true);
     addEventListener('keydown', (e) => {
-      if ((e.key !== 'Enter') || e.repeat || e.ctrlKey || e.metaKey || e.altKey || this.typing || !this.usable()) return;
+      if ((e.key !== 'Enter') || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || this.typing || !this.usable()) return;
       const a = document.activeElement;
       // Enter belongs to whatever on the page already has the keyboard: a text box, or a button in view.
       if (a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || a instanceof HTMLSelectElement || (a instanceof HTMLButtonElement && a.offsetParent !== null)) return;
       e.preventDefault();
       this.open();
+      this.enterDown = this.typing;
     });
     this.apply();
   }
@@ -128,6 +163,7 @@ export class Chat {
   open(): void {
     if (this.typing || !this.usable()) return;
     this.typing = true;
+    this.openedAt = performance.now(); this.enterDown = false;
     // Whatever was held is let go, and nothing more reaches the aircraft until the box closes.
     this.input.clear();
     this.input.muted = true;

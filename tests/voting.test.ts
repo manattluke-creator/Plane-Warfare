@@ -229,9 +229,8 @@ test('voting: a seasonal mode is on offer only while its event runs, and the lob
 
 test('the Update Log announces the vote, the live counts and crash explosions, and says nothing of the developer\'s tools', async () => {
   const { UPDATES } = await import('../src/client/updates.ts');
-  const u = UPDATES[0], text = JSON.stringify(u).toLowerCase();
-  assert.equal(u.title, 'Votes, Live Modes & Crash Explosions');
-  assert.ok(Number(u.version) > Number(UPDATES[1].version));
+  const u = UPDATES.find((x) => x.title === 'Votes, Live Modes & Crash Explosions')!, text = JSON.stringify(u).toLowerCase();
+  assert.ok(Number(u.version) > Number(UPDATES[UPDATES.indexOf(u) + 1].version));
   for (const w of ['vote', '20 seconds', 'map', 'tie', 'most popular', '15 seconds', 'join', 'crash', 'splash', 'smoke', 'spawn-protected']) assert.ok(text.includes(w), w);
   for (const w of ['developer', 'dashboard', 'activity log', 'dev panel', 'admin']) assert.ok(!JSON.stringify(UPDATES).toLowerCase().includes(w), `the log is public and must not mention: ${w}`);
 });

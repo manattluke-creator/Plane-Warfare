@@ -118,3 +118,10 @@ test('chat: every note has words for the player, and the Update Log announces ch
   assert.ok(Number(u.version) > Number(UPDATES[i + 1].version));
   for (const w of ['enter', 'team', 'mute', 'block', 'report', '250', 'guests']) assert.ok(text.includes(w), w);
 });
+
+test('chat: the Update Log announces the Enter, focus and button fixes', () => {
+  const i = UPDATES.findIndex((x) => x.title === 'Chat Fixes'), u = UPDATES[i], text = JSON.stringify(u).toLowerCase();
+  assert.equal(i, 0);
+  assert.ok(Number(u.version) > Number(UPDATES[i + 1].version));
+  for (const w of ['enter', 'chromebook', 'send button', 'escape', 'chat button']) assert.ok(text.includes(w), w);
+});

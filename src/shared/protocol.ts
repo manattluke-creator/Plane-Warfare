@@ -5,7 +5,7 @@
 import type { Quaternion, Vector3 } from 'three';
 import { clamp } from './math.ts';
 
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 export type GameMode = 'ffa' | 'tdm' | 'gw' | 'practice' | 'xmas';
 export type VoteStage = 'mode' | 'map';
