@@ -225,7 +225,6 @@ td { padding: 0.4rem 0.5rem; border-top: 1px solid rgb(255 255 255 / 0.09); }
 
 /* ---- accounts and leaderboards ---- */
 .nav.pair { flex-direction: row; gap: 0.45rem; } .nav.pair > button { flex: 1; min-width: 0; padding-left: 0.6rem; padding-right: 0.35rem; letter-spacing: 0.03em; white-space: nowrap; }
-.rank-line { float: right; font-weight: 600; color: #ffd27a; font-size: 0.85rem; letter-spacing: 0.02em; }
 .field input:disabled { opacity: 0.75; border-style: dashed; }
 .name-note { font-size: 0.68rem; font-weight: 400; letter-spacing: 0; text-transform: none; color: #ffd27a; line-height: 1.25; }
 .stack { display: flex; flex-direction: column; gap: 0.7rem; }
@@ -400,3 +399,31 @@ body.xmas .nav > button.primary { border-left-color: #3ed06a; }
 .chat-row span { padding: 3px 6px; background: rgb(255 255 255 / 0.16); font-size: 0.8em; font-weight: 700; letter-spacing: 0.05em; text-shadow: none; }
 .chat-row span.team { background: #ffd27a; color: #10202c; }
 .chat-row input { flex: 1; min-width: 0; padding: 3px 6px; border: 0; outline: 0; background: transparent; color: #fff; }
+
+/* ---- rank: progress bar, Ranks & Rewards panel, banners ---- */
+.rk { display: block; text-align: left; } .rk > span { display: block; }
+.rk-head { display: flex !important; align-items: baseline; gap: 0.4rem; font-size: 0.9rem; }
+.rk-badge { color: #ffd27a; letter-spacing: 0.05em; white-space: nowrap; } .rk-name { font-weight: 800; white-space: nowrap; }
+.rk-gain { color: #8dff96; font-weight: 700; font-size: 0.8rem; } .rk-pct { margin-left: auto; color: #ffd27a; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rk .xp-bar { margin: 0.25rem 0 0.2rem; } .rk.gaining .xp-bar i { background: #8dff96; }
+.rk-line, .rk-next { font-size: 0.72rem; font-weight: 400; letter-spacing: 0; text-transform: none; color: #cfdbe4; line-height: 1.35; } .rk-next { color: #a9b8c4; }
+.rk.up .rk-head { animation: rank-up 1.6s ease-out; }
+@keyframes rank-up { 0%, 35% { color: #8dff96; text-shadow: 0 0 12px #8dff96; } 100% { text-shadow: none; } }
+.rk.mini .rk-head { font-size: 0.72rem; gap: 0.3rem; } .rk.mini .xp-bar { height: 3px; margin: 2px 0 0; }
+.rank-card { width: 100%; padding: 0.45rem 0.7rem 0.5rem; color: #fff; background: rgb(10 20 30 / 0.82); border: 1px solid rgb(255 210 122 / 0.45); cursor: pointer; } .rank-card:hover { border-color: #ffd27a; background: rgb(22 38 52 / 0.92); }
+.rank-card[hidden] { display: none; }
+.rank-box { border: 1px solid rgb(255 210 122 / 0.4); background: rgb(8 16 24 / 0.6); padding: 0.5rem 0.7rem; }
+.plate { display: flex; align-items: baseline; gap: 0.5rem; padding: 0.55rem 0.8rem; background: rgb(255 255 255 / 0.07); border: 1px solid rgb(255 255 255 / 0.18); font-size: 1.05rem; text-shadow: 0 1px 3px rgb(0 0 0 / 0.85); }
+.plate small { font-size: 0.78rem; font-weight: 600; font-style: italic; color: #fff; opacity: 0.92; } .plate-mark { color: #ffd27a; letter-spacing: 0.05em; white-space: nowrap; }
+.ranks-wear { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; } .ranks-wear select { width: 100%; }
+.ranks-wear select { font: inherit; font-size: 0.85rem; font-weight: 400; text-transform: none; letter-spacing: 0; color: #fff; background: rgb(8 16 24 / 0.9); border: 1px solid rgb(255 255 255 / 0.25); padding: 0.4rem; min-width: 0; }
+.ranks-list { display: flex; flex-direction: column; gap: 3px; }
+.rank-row { display: grid; grid-template-columns: 4.2rem 1fr auto; gap: 0.6rem; align-items: center; padding: 0.35rem 0.6rem; background: rgb(255 255 255 / 0.05); border-left: 3px solid transparent; font-size: 0.85rem; }
+.rank-row > div { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.5rem; } .rank-gets { flex-basis: 100%; font-size: 0.74rem; color: #ffd27a; }
+.rank-mark { color: #ffd27a; letter-spacing: 0.05em; white-space: nowrap; } .rank-state { font-size: 0.74rem; color: #a9b8c4; white-space: nowrap; }
+.rank-row.done { opacity: 0.8; } .rank-row.done .rank-state { color: #5fd38a; font-weight: 700; }
+.rank-row.now { border-left-color: #ffd27a; background: rgb(255 210 122 / 0.14); } .rank-row.now .rank-state { color: #ffd27a; font-weight: 800; }
+.hud-rank { position: absolute; left: -1px; right: -1px; bottom: calc(100% + 5px); padding: 3px 8px 5px; background: rgb(4 14 22 / 0.5); border: 1px solid rgb(168 255 184 / 0.3); color: #fff; } .hud-rank[hidden] { display: none; }
+.hud-badge { color: #ffd27a; margin-right: 0.4rem; letter-spacing: 0.04em; white-space: nowrap; } .hud-title { margin-left: 0.45rem; font-size: 0.72rem; font-weight: 400; font-style: italic; color: #a9b8c4; }
+.hud-board-xp { margin-top: 0.6rem; }
+@media (max-width: 760px) { .ranks-wear { grid-template-columns: 1fr; } .hud-rank { display: none; } }

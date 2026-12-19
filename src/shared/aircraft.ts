@@ -63,9 +63,8 @@ export interface AircraftDef {
   cls: AircraftClass;
   role: string;
   blurb: string;
-  /** Coins to unlock (0 = every pilot has it) and the lowest rank (index into RANKS) that may buy it. */
+  /** Coins to unlock (0 = every pilot has it). Rank never limits what may be bought. */
   price: number;
-  rank: number;
   /** An event reward: never free and never sold; owned only once the server has granted it. The text is shown in the Hangar. */
   event?: string;
   /** Not listed in the Hangar until it is owned, and nothing says how it is earned. */
@@ -135,7 +134,7 @@ const BOOST = { speed: 1.2, accel: 2.2, secs: 4, cd: 16 };
  */
 export const AIRCRAFT: AircraftDef[] = [
   {
-    id: 0, key: 'skylance', name: 'Skylance', cls: 'multirole', role: 'Multirole fighter', price: 0, rank: 0, supplyRate: 1.4,
+    id: 0, key: 'skylance', name: 'Skylance', cls: 'multirole', role: 'Multirole fighter', price: 0, supplyRate: 1.4,
     blurb: 'Balanced all-rounder with good speed, a solid turn rate and two missiles.',
     maxSpeed: 235, minSpeed: 55, accel: 30, pitchRate: 1.45, rollRate: 3.3, yawRate: 0.45, response: 3.4, gLimit: 30,
     hp: 120, hitRadius: 6, lockTimeMul: 1,
@@ -145,7 +144,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 7, agility: 7, armor: 6, firepower: 6 },
   },
   {
-    id: 1, key: 'razorwing', name: 'Razorwing', cls: 'interceptor', role: 'Interceptor', price: 0, rank: 0, boost: BOOST,
+    id: 1, key: 'razorwing', name: 'Razorwing', cls: 'interceptor', role: 'Interceptor', price: 0, boost: BOOST,
     blurb: 'Delta-wing interceptor with canards. Fastest acceleration and roll, but fragile.',
     maxSpeed: 250, minSpeed: 60, accel: 36, pitchRate: 1.5, rollRate: 4.3, yawRate: 0.5, response: 4.2, gLimit: 32,
     hp: 90, hitRadius: 5.5, lockTimeMul: 1,
@@ -155,7 +154,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 9, agility: 9, armor: 3, firepower: 5 },
   },
   {
-    id: 2, key: 'ironhide', name: 'Ironhide', cls: 'attack', role: 'Heavy gunship', price: 0, rank: 0, aaTaken: 0.6, groundGun: 1.6,
+    id: 2, key: 'ironhide', name: 'Ironhide', cls: 'attack', role: 'Heavy gunship', price: 0, aaTaken: 0.6, groundGun: 1.6,
     blurb: 'Twin-engine brawler. Thick armour, four cannons and four missiles, but slow to turn.',
     maxSpeed: 205, minSpeed: 52, accel: 24, pitchRate: 1.1, rollRate: 2.3, yawRate: 0.4, response: 2.6, gLimit: 26,
     hp: 190, hitRadius: 7.5, lockTimeMul: 1,
@@ -168,7 +167,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 5, agility: 4, armor: 10, firepower: 9 },
   },
   {
-    id: 3, key: 'nightshade', name: 'Nightshade', cls: 'fighter', role: 'Stealth fighter', price: 0, rank: 0, lockRate: 1.25,
+    id: 3, key: 'nightshade', name: 'Nightshade', cls: 'fighter', role: 'Stealth fighter', price: 0, lockRate: 1.25,
     blurb: 'The fastest airframe. Its faceted hull makes enemy missiles take far longer to lock on.',
     maxSpeed: 262, minSpeed: 58, accel: 31, pitchRate: 1.3, rollRate: 3.1, yawRate: 0.45, response: 3.2, gLimit: 29,
     hp: 105, hitRadius: 6, lockTimeMul: 1.7,
@@ -178,7 +177,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 10, agility: 6, armor: 5, firepower: 5 },
   },
   {
-    id: 4, key: 'stormcrow', name: 'Stormcrow', cls: 'fighter', role: 'Turboprop dogfighter', price: 0, rank: 0, lockRate: 1.25,
+    id: 4, key: 'stormcrow', name: 'Stormcrow', cls: 'fighter', role: 'Turboprop dogfighter', price: 0, lockRate: 1.25,
     blurb: 'Propeller fighter with four wing cannons. The slowest plane, but it out-turns everything.',
     maxSpeed: 190, minSpeed: 40, accel: 26, pitchRate: 1.8, rollRate: 3.7, yawRate: 0.65, response: 4.0, gLimit: 36,
     hp: 130, hitRadius: 6.2, lockTimeMul: 1.1,
@@ -191,7 +190,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 4, agility: 10, armor: 7, firepower: 7 },
   },
   {
-    id: 5, key: 'sabretooth', name: 'Sabretooth', cls: 'fighter', role: 'Air-superiority fighter', price: 1400, rank: 3, lockRate: 1.25,
+    id: 5, key: 'sabretooth', name: 'Sabretooth', cls: 'fighter', role: 'Air-superiority fighter', price: 1400, lockRate: 1.25,
     blurb: 'Twin-tailed dogfighter that points its nose anywhere, but bleeds speed in long turns and carries one bomb.',
     maxSpeed: 245, minSpeed: 56, accel: 33, pitchRate: 1.58, rollRate: 3.6, yawRate: 0.5, response: 3.7, gLimit: 32,
     hp: 112, hitRadius: 6.2, lockTimeMul: 1,
@@ -201,7 +200,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 8, agility: 8, armor: 5, firepower: 6 },
   },
   {
-    id: 6, key: 'arrowhead', name: 'Arrowhead', cls: 'interceptor', role: 'High-speed interceptor', price: 1800, rank: 4, boost: BOOST,
+    id: 6, key: 'arrowhead', name: 'Arrowhead', cls: 'interceptor', role: 'High-speed interceptor', price: 1800, boost: BOOST,
     blurb: 'Nothing catches it in a straight line. It turns like a train and breaks if anything touches it.',
     maxSpeed: 285, minSpeed: 72, accel: 40, pitchRate: 1.12, rollRate: 3.4, yawRate: 0.36, response: 3.0, gLimit: 25,
     hp: 82, hitRadius: 5.6, lockTimeMul: 1,
@@ -211,7 +210,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 10, agility: 4, armor: 2, firepower: 5 },
   },
   {
-    id: 7, key: 'galecutter', name: 'Galecutter', cls: 'interceptor', role: 'Missile interceptor', price: 2600, rank: 7, boost: BOOST,
+    id: 7, key: 'galecutter', name: 'Galecutter', cls: 'interceptor', role: 'Missile interceptor', price: 2600, boost: BOOST,
     blurb: 'Fast, with six missiles on four rails and a quick-firing gun. Thin skinned, and almost useless against the ground.',
     maxSpeed: 268, minSpeed: 62, accel: 38, pitchRate: 1.36, rollRate: 3.8, yawRate: 0.45, response: 3.6, gLimit: 30,
     hp: 98, hitRadius: 5.8, lockTimeMul: 1,
@@ -221,7 +220,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 9, agility: 7, armor: 4, firepower: 6 },
   },
   {
-    id: 8, key: 'anvil', name: 'Anvil', cls: 'bomber', role: 'Medium bomber', price: 900, rank: 2, blast: 1.35, flares: 6,
+    id: 8, key: 'anvil', name: 'Anvil', cls: 'bomber', role: 'Medium bomber', price: 900, blast: 1.35, flares: 6,
     blurb: 'Twin-propeller bomber with ten bombs and a hull that shrugs off punishment. Slow, and an easy missile lock.',
     maxSpeed: 185, minSpeed: 46, accel: 20, pitchRate: 1.05, rollRate: 2.0, yawRate: 0.42, response: 2.4, gLimit: 24,
     hp: 230, hitRadius: 8.5, lockTimeMul: 0.9,
@@ -231,7 +230,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 3, agility: 3, armor: 10, firepower: 8 },
   },
   {
-    id: 9, key: 'leviathan', name: 'Leviathan', cls: 'bomber', role: 'Heavy bomber', price: 3000, rank: 8, blast: 1.35, flares: 6,
+    id: 9, key: 'leviathan', name: 'Leviathan', cls: 'bomber', role: 'Heavy bomber', price: 3000, blast: 1.35, flares: 6,
     blurb: 'Four engines and fourteen bombs: one pass can level a base. Needs an escort; it cannot dodge anything.',
     maxSpeed: 215, minSpeed: 60, accel: 22, pitchRate: 0.9, rollRate: 1.7, yawRate: 0.35, response: 2.1, gLimit: 22,
     hp: 280, hitRadius: 9.5, lockTimeMul: 0.85,
@@ -241,7 +240,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 5, agility: 2, armor: 10, firepower: 9 },
   },
   {
-    id: 10, key: 'mantaray', name: 'Mantaray', cls: 'bomber', role: 'Stealth bomber', price: 2200, rank: 6, blast: 1.35, flares: 6,
+    id: 10, key: 'mantaray', name: 'Mantaray', cls: 'bomber', role: 'Stealth bomber', price: 2200, blast: 1.35, flares: 6,
     blurb: 'A flying wing that is hard to lock and quicker than the other bombers, with eight bombs and a weak gun.',
     maxSpeed: 228, minSpeed: 58, accel: 25, pitchRate: 1.1, rollRate: 2.2, yawRate: 0.3, response: 2.6, gLimit: 25,
     hp: 170, hitRadius: 8, lockTimeMul: 1.6,
@@ -251,7 +250,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 6, agility: 4, armor: 7, firepower: 7 },
   },
   {
-    id: 11, key: 'bulldog', name: 'Bulldog', cls: 'attack', role: 'Close air support', price: 1200, rank: 3, aaTaken: 0.6, groundGun: 1.6,
+    id: 11, key: 'bulldog', name: 'Bulldog', cls: 'attack', role: 'Close air support', price: 1200, aaTaken: 0.6, groundGun: 1.6,
     blurb: 'Straight wings, a huge nose cannon and armour everywhere. Made for strafing bases, not for chasing fighters.',
     maxSpeed: 198, minSpeed: 45, accel: 23, pitchRate: 1.25, rollRate: 2.6, yawRate: 0.5, response: 2.9, gLimit: 28,
     hp: 200, hitRadius: 7.2, lockTimeMul: 1,
@@ -261,7 +260,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 4, agility: 5, armor: 9, firepower: 9 },
   },
   {
-    id: 12, key: 'marauder', name: 'Marauder', cls: 'attack', role: 'Light attack turboprop', price: 700, rank: 1, aaTaken: 0.6, groundGun: 1.6,
+    id: 12, key: 'marauder', name: 'Marauder', cls: 'attack', role: 'Light attack turboprop', price: 700, aaTaken: 0.6, groundGun: 1.6,
     blurb: 'Nimble propeller attacker with four guns and seven bombs. The slowest aircraft in the sky.',
     maxSpeed: 178, minSpeed: 38, accel: 24, pitchRate: 1.6, rollRate: 3.2, yawRate: 0.6, response: 3.6, gLimit: 33,
     hp: 150, hitRadius: 6.4, lockTimeMul: 1.05,
@@ -271,7 +270,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 3, agility: 8, armor: 7, firepower: 8 },
   },
   {
-    id: 13, key: 'cyclone', name: 'Cyclone', cls: 'multirole', role: 'Delta multirole', price: 1600, rank: 4, supplyRate: 1.4,
+    id: 13, key: 'cyclone', name: 'Cyclone', cls: 'multirole', role: 'Delta multirole', price: 1600, supplyRate: 1.4,
     blurb: 'Cranked delta with twin fins and a chin intake: quick in every direction, four missiles and four bombs, but lightly built.',
     maxSpeed: 242, minSpeed: 57, accel: 32, pitchRate: 1.5, rollRate: 3.5, yawRate: 0.45, response: 3.5, gLimit: 31,
     hp: 108, hitRadius: 6, lockTimeMul: 1,
@@ -281,7 +280,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 8, agility: 8, armor: 5, firepower: 7 },
   },
   {
-    id: 14, key: 'vanguard', name: 'Vanguard', cls: 'multirole', role: 'Strike fighter', price: 2400, rank: 6, supplyRate: 1.4,
+    id: 14, key: 'vanguard', name: 'Vanguard', cls: 'multirole', role: 'Strike fighter', price: 2400, supplyRate: 1.4,
     blurb: 'Twin-engine strike fighter with six missiles and six bombs. Carries everything, but it is heavy on the controls.',
     maxSpeed: 225, minSpeed: 55, accel: 28, pitchRate: 1.3, rollRate: 2.9, yawRate: 0.42, response: 3.0, gLimit: 28,
     hp: 150, hitRadius: 6.8, lockTimeMul: 1,
@@ -292,7 +291,7 @@ export const AIRCRAFT: AircraftDef[] = [
   },
   {
     // The reward for winning Operation: Save Santa. A multirole in all but looks: its numbers sit between the Skylance and the Cyclone.
-    id: 15, key: 'sleigh', name: 'Santa Sleigh', cls: 'event', role: 'Christmas 2026 exclusive', price: 0, rank: 0, event: 'Christmas 2026', supplyRate: 1.4,
+    id: 15, key: 'sleigh', name: 'Santa Sleigh', cls: 'event', role: 'Christmas 2026 exclusive', price: 0, event: 'Christmas 2026', supplyRate: 1.4,
     fx: 1, spirit: { heal: 0.2, self: 0.1, radius: 500, cd: 60 },
     perk: 'Christmas Spirit: restores 20% hull to friendly aircraft within 500 m and 10% to itself. 60 s cooldown; not in Free-for-All.',
     blurb: 'A red-and-gold sleigh drawn by flying reindeer. It throws snowballs, drops presents and keeps its side flying, but hits a little softer than a fighter. Earned by bringing Santa home in Operation: Save Santa.',
@@ -305,7 +304,7 @@ export const AIRCRAFT: AircraftDef[] = [
   },
   {
     // A secret: see GameRoom.kill. Built for ground attack: more bombs and hull than Santa's, less of a dogfighter.
-    id: 16, key: 'grinch', name: 'Grinch Sleigh', cls: 'event', role: 'Secret aircraft', price: 0, rank: 0, event: 'Secret', secret: true, supplyRate: 1.4,
+    id: 16, key: 'grinch', name: 'Grinch Sleigh', cls: 'event', role: 'Secret aircraft', price: 0, event: 'Secret', secret: true, supplyRate: 1.4,
     fx: 2, bombCoins: 1.5,
     perk: 'Christmas Thief (passive): 50% more coins for ground targets destroyed with bombs.',
     blurb: 'A crooked green sleigh piled high with stolen presents. It throws icy snowballs and drops what it stole. Slow in a turn, so keep it over the target and out of dogfights.',
@@ -318,7 +317,7 @@ export const AIRCRAFT: AircraftDef[] = [
   },
   // Warships. Speeds are in the same metres a second as the aircraft, so even the fastest is a fifth as quick as a fighter.
   {
-    id: 17, key: 'patrolboat', name: 'Patrol Boat', cls: 'naval', role: 'Fast attack craft', price: 0, rank: 0,
+    id: 17, key: 'patrolboat', name: 'Patrol Boat', cls: 'naval', role: 'Fast attack craft', price: 0,
     perk: 'Quick and handy: the easiest ship to keep out of trouble, with the thinnest armour.',
     blurb: 'A small, fast gunboat. One twin anti-aircraft mount, two missile launchers and a light deck gun. Free for every captain.',
     ship: { len: 36, beam: 9, top: 9, armor: 0.85, turn: 0.55, gunLife: 1.35, spread: 2.2, shell: { damage: 45, blast: 20, cd: 1.4 }, salvo: 1.2, lockRange: 1700, bounty: 60 },
@@ -330,7 +329,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 3, agility: 4, armor: 8, firepower: 7 },
   },
   {
-    id: 18, key: 'destroyer', name: 'Destroyer', cls: 'naval', role: 'Air-defence destroyer', price: 2800, rank: 5,
+    id: 18, key: 'destroyer', name: 'Destroyer', cls: 'naval', role: 'Air-defence destroyer', price: 2800,
     perk: 'Air defence: three anti-aircraft mounts and three launchers. The ship aircraft least want to meet.',
     blurb: 'A fleet escort built to sweep the sky. Strong armour, a deep missile magazine and twin deck guns, at a steady pace.',
     ship: { len: 82, beam: 13, top: 16, armor: 0.45, turn: 0.34, gunLife: 1.35, spread: 2.2, shell: { damage: 110, blast: 32, cd: 1.8 }, salvo: 1.1, lockRange: 1900, bounty: 110 },
@@ -342,7 +341,7 @@ export const AIRCRAFT: AircraftDef[] = [
     rating: { speed: 2, agility: 3, armor: 9, firepower: 9 },
   },
   {
-    id: 19, key: 'battleship', name: 'Battleship', cls: 'naval', role: 'Capital ship', price: 5000, rank: 9,
+    id: 19, key: 'battleship', name: 'Battleship', cls: 'naval', role: 'Capital ship', price: 5000,
     perk: 'Capital ship: the heaviest armour and the biggest guns afloat. Slow to move and slower to turn.',
     blurb: 'A floating fortress. Main batteries that wreck ships and shore targets, four launchers and a wall of anti-aircraft fire. It cannot run and cannot hide.',
     ship: { len: 134, beam: 20, top: 22, armor: 0.3, turn: 0.2, gunLife: 1.35, spread: 2.2, shell: { damage: 240, blast: 45, cd: 2.4 }, salvo: 1, lockRange: 2100, bounty: 180 },

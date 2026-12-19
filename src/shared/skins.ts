@@ -1,12 +1,13 @@
 /**
- * Aircraft paint schemes. Purely cosmetic: a skin only changes the colour of the two painted areas of
+ * Aircraft and warship paint schemes. Purely cosmetic: a skin only changes the colour of the two painted areas of
  * an airframe (never its shape, team markings, stats or hit box). The same list is offered for every
  * aircraft; ownership and the equipped choice are kept per aircraft in the server-owned profile.
  */
 import { noise2 } from './map.ts';
 
 export type SkinKind = 'standard' | 'solid' | 'camo' | 'stripes' | 'split' | 'metal';
-export interface Skin { id: number; key: string; name: string; price: number; kind: SkinKind; colors: number[]; note: string }
+/** `rank`: a rank reward, never sold: free to wear from that rank (an index into RANKS) upwards. */
+export interface Skin { id: number; key: string; name: string; price: number; kind: SkinKind; colors: number[]; note: string; rank?: number }
 
 export const SKINS: Skin[] = [
   { id: 0, key: 'standard', name: 'Standard', price: 0, kind: 'standard', colors: [], note: 'Factory finish' },
@@ -20,7 +21,17 @@ export const SKINS: Skin[] = [
   { id: 8, key: 'tiger', name: 'Tiger Stripes', price: 650, kind: 'stripes', colors: [0xe28b1c, 0x191919], note: 'Orange and black' },
   { id: 9, key: 'airshow', name: 'Airshow Red', price: 650, kind: 'stripes', colors: [0xd62a2a, 0xf3f3f3], note: 'Display-team red and white' },
   { id: 10, key: 'sunburst', name: 'Sunburst', price: 750, kind: 'split', colors: [0xf4c41c, 0x2458c8, 0xe0961a], note: 'Yellow over blue' },
+  { id: 11, key: 'cadet', name: 'Cadet Stripes', price: 0, kind: 'stripes', colors: [0x2f6fb5, 0xf1f1f1], note: 'Blue and white training stripes', rank: 2 },
+  { id: 12, key: 'officer', name: 'Officer Blue', price: 0, kind: 'split', colors: [0x1f3f7a, 0xc9d3de, 0xd9b441], note: 'Service blue with gold trim', rank: 5 },
+  { id: 13, key: 'crimson', name: 'Squadron Crimson', price: 0, kind: 'solid', colors: [0x8e1a22, 0x1a1a1c], note: 'Deep red and black', rank: 8 },
+  { id: 14, key: 'commodore', name: 'Commodore Gold', price: 0, kind: 'metal', colors: [0xd4af37, 0xb08d24, 0xf1d778], note: 'Gilded panels', rank: 11 },
+  { id: 15, key: 'marshal', name: 'Marshal Black & Gold', price: 0, kind: 'stripes', colors: [0x141414, 0xd4af37], note: 'Black with gold bands', rank: 14 },
 ];
+
+/** How many of the schemes are sold for coins (ids 1 to this many); the rest are rank rewards. */
+export const SHOP_SKINS = SKINS.filter((s) => s.rank === undefined).length - 1;
+/** True when a scheme is a rank reward this rank has not reached. */
+export const skinLocked = (skin: Skin, rank: number): boolean => skin.rank !== undefined && rank < skin.rank;
 
 /** Per aircraft key: [bitmask of owned skins, equipped skin]. Skin 0 is always owned. */
 export type SkinState = Record<string, [number, number]>;
@@ -62,7 +73,7 @@ export function skinColour(skin: Skin, slot: 0 | 1, x: number, y: number, z: num
     }
     case 'stripes': {
       const t = (((z * 0.5 + Math.abs(x) * 0.42 + y * 0.3) % 2) + 2) % 2;
-      return t < (skin.key === 'tiger' ? 0.62 : 0.9) ? c[1] : c[0];
+      return t < (skin.key === 'tiger' || skin.key === 'marshal' ? 0.62 : 0.9) ? c[1] : c[0];
     }
     case 'split': return ny < -0.25 || y < -0.55 ? c[1] : slot === 1 ? c[2] ?? c[0] : c[0];
     case 'metal': return ny > 0.55 ? c[2] : ((Math.floor(z * 0.75) + Math.floor(Math.abs(x) * 0.75)) & 1) === 1 ? c[1] : c[0];

@@ -4,7 +4,7 @@ A lightweight 3D multiplayer dogfighting game that runs in the browser, built fo
 
 **Play:** https://manattluke-creator.github.io/Plane-Warfare/
 
-- Fifteen low-poly aircraft in five classes (fighters, interceptors, bombers, attack aircraft and multirole fighters), each class with its own ability; five are free, the rest unlock with coins and rank
+- Fifteen low-poly aircraft in five classes (fighters, interceptors, bombers, attack aircraft and multirole fighters), each class with its own ability; five are free, the rest unlock with coins (at any rank)
 - Online Team Deathmatch, Free-for-All and **Ground War** for up to 12 pilots per room: Quick Play, a server browser, and private rooms with a 5-letter code or invite link
 - Four battle maps: the original Archipelago, Desert Frontier, Frozen Highlands and Pacific Archipelago. Private rooms pick one; public rooms rotate and vote
 - Optional squadrons, friends and parties of up to six for registered pilots (no text or voice chat)
@@ -97,7 +97,7 @@ The original map has 18 military sites with 228 separate targets (the newer maps
 | Attack | Guns do extra damage to ground targets, tougher against flak | Ironhide |
 | Multirole | Repairs and re-arms faster at airfields | Skylance |
 
-The ten newer aircraft cost 700 to 3,000 coins and need a rank, but dearer does not mean better: every aircraft trades speed, agility, armour and weapons, and the automated tests check that none beats another on every count. The Hangar filters by class, compares any aircraft with the one you fly, shows your record in each, and lets you test-fly a locked aircraft on the practice range. Everything a pilot already owned stays owned.
+The ten newer aircraft cost 700 to 3,000 coins and can be bought at any rank, but dearer does not mean better: every aircraft trades speed, agility, armour and weapons, and the automated tests check that none beats another on every count. The Hangar filters by class, compares any aircraft with the one you fly, shows your record in each, and lets you test-fly a locked aircraft on the practice range. Everything a pilot already owned stays owned.
 
 ## Warships
 
@@ -106,8 +106,8 @@ The Hangar has a **Naval** tab. A warship is chosen like an aircraft and launche
 | Ship | Hull | Missiles | Speed | Armour | Unlock |
 | --- | --- | --- | --- | --- | --- |
 | Patrol Boat | 500 | 15 | Fast | Light | Free |
-| Destroyer | 1,200 | 30 | Medium | Heavy | 2,800 coins, rank 5 |
-| Battleship | 2,500 | 40 | Slow | Very heavy | 5,000 coins, rank 9 |
+| Destroyer | 1,200 | 30 | Medium | Heavy | 2,800 coins |
+| Battleship | 2,500 | 40 | Slow | Very heavy | 5,000 coins |
 
 - **Weapons.** Turreted anti-aircraft guns with a deep magazine that reloads itself (Space), homing missiles that lock onto enemy aircraft where the weapons point (F, with a pause of about a second between launches, and each launcher reloads on its own), and a naval cannon for ships and shore targets (B). An orange ring shows where a shell will land; raising the guns throws it farther.
 - **Controls.** W/S set the engine order, which stays where you leave it (S past stop is astern, X is all stop), and A/D are the rudder. The weapons are aimed separately: with the arrow keys in WASD mode, with W/A/S/D in arrow-key mode, and with the pointer or mouse in the trackpad and mouse modes (both key sets then steer). C changes the camera (Chase, Bridge, High).
@@ -174,7 +174,8 @@ Open **Friends** on the main menu after logging in. Guests keep playing every mo
 - Each aircraft has nine upgrade categories with five levels (150, 250, 400, 600, 900 coins), and Gun Lock Range with ten (see Controls). A fully upgraded aircraft is roughly 6% faster, 10% more agile and 20% tougher, so skill still decides fights.
 - **Paint schemes:** the Hangar's Paint schemes tab sells ten looks per aircraft (camouflage, arctic, black, polished metal and bright display colours, 300 to 750 coins). They change appearance only. Owned schemes can be swapped freely and other players see them.
 - No account is needed. The server gives each browser a signed save and checks the signature on every visit, so progress cannot be edited. Clearing the browser's site data starts a new guest pilot.
-- **XP and ranks:** every reward in an online match also earns XP, which sets a military rank from Recruit to Air Chief Marshal (shown beside the coin balance). Pilots who played before ranks existed were credited XP for the coins they had already earned.
+- **XP and ranks:** every reward in an online match also earns XP, which sets a military rank from Recruit to Air Chief Marshal. Pilots who played before ranks existed were credited XP for the coins they had already earned.
+- **Rank rewards:** rank never limits what can be bought. Each promotion pays a coin bonus once (100 coins for Airman rising to 3,500 for Air Chief Marshal) and opens cosmetics: five rank-only paint schemes for aircraft and warships, pilot titles, flight trails and profile banners. None of them changes how anything flies or fights. A rank progress bar (badge, XP against the next rank, percentage, XP to go and the next rewards) is on the main menu, the profile, the results screen and, optionally, the flight HUD; clicking it on the menu opens Ranks & Rewards, which lists all 15 ranks and lets you choose what to wear.
 
 ## Accounts and leaderboards (optional)
 

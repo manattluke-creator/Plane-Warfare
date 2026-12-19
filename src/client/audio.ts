@@ -120,11 +120,11 @@ export class Sfx {
     src.stop(t + dur + 0.02);
   }
 
-  private tone(freq: number, dur: number, gain: number): void {
+  private tone(freq: number, dur: number, gain: number, at = 0): void {
     const ctx = this.ctx;
     if (!ctx || !this.fx) return;
     const osc = ctx.createOscillator(), g = ctx.createGain();
-    const t = ctx.currentTime;
+    const t = ctx.currentTime + at;
     osc.type = 'square';
     osc.frequency.value = freq;
     g.gain.setValueAtTime(gain, t);
@@ -151,6 +151,8 @@ export class Sfx {
   }
   lockTick(): void { this.tone(880, 0.05, 0.05); }
   lockOn(): void { this.tone(1320, 0.12, 0.06); }
+  /** A promotion: three rising notes. */
+  promotion(): void { [660, 880, 1320].forEach((f, i) => this.tone(f, i === 2 ? 0.3 : 0.12, 0.05, i * 0.13)); }
   /** Gun lock: a soft, low tick while it is being acquired, and two rising notes when it holds. */
   gunTick(): void { this.tone(620, 0.04, 0.028); }
   gunLock(): void { this.tone(740, 0.07, 0.045); setTimeout(() => this.tone(990, 0.1, 0.045), 80); }

@@ -6,7 +6,7 @@
 import { AIRCRAFT, cleanLevels, cleanOwned } from '../src/shared/aircraft.ts';
 import { addProgress, cleanMissions, freshMissions, missionKinds, type MissionState } from '../src/shared/missions.ts';
 import type { PlayerStats, RewardReason } from '../src/shared/protocol.ts';
-import { legacyXp, xpFor } from '../src/shared/ranks.ts';
+import { RANKS, cleanWorn, legacyXp, promoCoins, rankIndex, xpFor, type Worn } from '../src/shared/ranks.ts';
 import { cleanSkins, type SkinState } from '../src/shared/skins.ts';
 
 export const START_COINS = 200;
@@ -22,6 +22,10 @@ export interface Profile {
   o: string[];
   /** Per-aircraft records by aircraft key: [kills, deaths, ground targets, XP]. */
   pa: Record<string, number[]>;
+  /** The highest rank whose promotion bonus is settled: each rank's coins are paid once, as this passes it. */
+  rp: number;
+  /** Cosmetics worn: [title, trail, banner]. Only ones the pilot's rank has opened. */
+  cos: Worn;
   /** Set for a signed-in account; such a profile is stored in the database rather than the browser. */
   acct?: { id: string; name: string; created: number; /** True once a guest's progress has been moved in (allowed once). */ moved: boolean; /** Squadron tag, looked up when the account is loaded (never stored with the profile). */ tag?: string };
   d?: Period; w?: Period;
@@ -50,7 +54,7 @@ export function freshStats(): PlayerStats {
 }
 
 export function freshProfile(id: string, day: number): Profile {
-  return { id, n: 0, coins: START_COINS, up: {}, stats: freshStats(), m: freshMissions(day), k: {}, o: [], pa: {} };
+  return { id, n: 0, coins: START_COINS, up: {}, stats: freshStats(), m: freshMissions(day), k: {}, o: [], pa: {}, rp: 0, cos: [0, 0, 0] };
 }
 
 /** Builds a profile from the body of a signed save or of a database row. */
@@ -64,12 +68,13 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
   // Saves written before XP and the PvP count existed: every kill then was on a real pilot, and XP is
   // credited from what had been earned, so nobody starts over.
   const old = st.xp === undefined, gw = whole(st.gw, 1e7), obj = whole(st.obj, 1e7);
+  const xp = old ? legacyXp(earned) : whole(st.xp, 1e9), rank = rankIndex(xp);
   return {
     id, n: whole(d.n, 1e9), coins: whole(d.c, MAX_COINS), up,
     stats: {
       kills, deaths: whole(st.deaths, 1e7), assists: whole(st.assists, 1e7), targets: whole(st.targets, 1e7),
       wins: whole(st.wins, 1e7), matches: whole(st.matches, 1e7), earned,
-      pvp: old ? kills : Math.min(kills, whole(st.pvp, 1e7)), best: whole(st.best, 1e4), xp: old ? legacyXp(earned) : whole(st.xp, 1e9),
+      pvp: old ? kills : Math.min(kills, whole(st.pvp, 1e7)), best: whole(st.best, 1e4), xp,
       multi: whole(st.multi, 1e7),
       // Ground War figures appear only once earned, so older saves read back exactly as they were written.
       ...(gw > 0 ? { gw } : {}), ...(obj > 0 ? { obj } : {}),
@@ -77,6 +82,10 @@ export function profileFrom(id: string, d: Record<string, unknown>, day: number)
     m: cleanMissions(d.m) ?? freshMissions(day),
     k: cleanSkins(d.k, AIRCRAFT.map((a) => a.key)),
     o: cleanOwned(d.o), pa,
+    // A save from before promotions paid coins counts every rank it already holds as settled: its pilot
+    // keeps the cosmetics of those ranks (they follow from XP) and is paid from the next promotion on.
+    rp: d.rp === undefined ? rank : Math.min(rank, whole(d.rp, RANKS.length - 1)),
+    cos: cleanWorn(d.cos, rank),
   };
 }
 
@@ -95,6 +104,8 @@ export function profileBody(p: Profile): Record<string, unknown> {
   // Written only once there is something to write, so saves from before these existed stay byte-identical.
   if (p.o.length > 0) body.o = p.o;
   if (Object.keys(p.pa).length > 0) body.pa = p.pa;
+  if (p.rp > 0) body.rp = p.rp;
+  if (p.cos.some((v) => v > 0)) body.cos = p.cos;
   if (p.acct) { body.d = p.d; body.w = p.w; }
   return body;
 }
@@ -134,6 +145,10 @@ export function mergeGuest(a: Profile, g: Profile): Profile {
   s.best = Math.max(s.best, t.best);
   s.multi = Math.min(1e7, (s.multi ?? 0) + (t.multi ?? 0));
   for (const key of ['gw', 'obj'] as const) { const v = Math.min(1e7, (s[key] ?? 0) + (t[key] ?? 0)); if (v > 0) s[key] = v; }
+  // Promotions either profile was already paid for stay paid; any rank the joined XP now reaches is paid once.
+  a.rp = Math.max(a.rp, g.rp);
+  for (let i = 0; i < a.cos.length; i++) if (a.cos[i] === 0) a.cos[i] = g.cos[i];
+  promote(a);
   a.n++;
   return a;
 }
@@ -150,6 +165,19 @@ export function earnCoins(p: Profile, coins: number, day: number): void {
 }
 
 /**
+ * Pays the promotion bonus of every rank the profile's XP has reached and not yet been paid for, and
+ * returns the coins added. A bonus is a gift, not earnings: it adds no XP and stays off the leaderboards.
+ */
+export function promote(p: Profile): number {
+  const rank = rankIndex(p.stats.xp);
+  if (rank <= p.rp) return 0;
+  const coins = promoCoins(p.rp, rank);
+  p.rp = rank;
+  p.coins = Math.min(MAX_COINS, p.coins + coins);
+  return coins;
+}
+
+/**
  * Writes one reward a room paid into a profile: coins, XP, lifetime and period statistics, the record
  * of the aircraft flown, Ground War figures and daily missions. `n` is 1 for a full kill on a real
  * pilot, or the length of a streak. Returns the XP earned.
@@ -159,6 +187,7 @@ export function credit(p: Profile, coins: number, why: RewardReason, n: number, 
   earnCoins(p, coins, day);
   const xp = xpFor(why, coins, why === 'kill' && n === 1), stat = STAT[why];
   p.stats.xp = Math.min(1e9, p.stats.xp + xp);
+  promote(p);
   if (stat) p.stats[stat]++;
   if (why === 'kill' && n === 1) p.stats.pvp++;
   if (why === 'streak' && n > p.stats.best) p.stats.best = Math.min(1e4, n);

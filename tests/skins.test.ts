@@ -10,7 +10,8 @@ test('skins: at least eight purchasable schemes covering the requested styles, p
   assert.ok(SKINS.length - 1 >= 8);
   assert.deepEqual(SKINS.map((s) => s.id), SKINS.map((_, i) => i));
   assert.equal(SKINS[0].price, 0);
-  assert.ok(SKINS.slice(1).every((s) => s.price >= 200 && s.price <= 1000 && s.colors.length >= 2));
+  // Schemes sold for coins; the rank rewards after them are never sold (tests/ranks.test.ts).
+  assert.ok(SKINS.slice(1).every((s) => s.colors.length >= 2 && (s.rank !== undefined ? s.price === 0 : s.price >= 200 && s.price <= 1000)));
   for (const key of ['woodland', 'desert', 'arctic', 'night', 'metal']) assert.ok(SKINS.some((s) => s.key === key), key);
   assert.ok(SKINS.filter((s) => s.kind === 'camo').length >= 3 && SKINS.filter((s) => s.kind === 'stripes' || s.key === 'sunburst').length >= 2, 'camouflage and colourful schemes');
   assert.ok(SKINS.length <= 30, 'ownership fits one bitmask');

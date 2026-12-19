@@ -66,8 +66,8 @@ export interface MatchInfo {
   /** Ground War: each side's remaining military strength in percent, and whether its headquarters can be attacked yet. */
   gw?: { s: [number, number]; open: [boolean, boolean] };
 }
-/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin, rank, squadron tag] */
-export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number, number, string?];
+/** [id, name, team, aircraft, kills, deaths, assists, score, ping, flags, skin, rank, squadron tag, worn title and trail (see packWorn)] */
+export type RosterRow = [number, string, number, number, number, number, number, number, number, number, number, number, string?, number?];
 
 export type GameEvent =
   | { k: 'hit'; a: number; v: number; d: number; x: number; y: number; z: number }
@@ -134,6 +134,8 @@ export interface ProfileMessage {
   air?: string[];
   /** Per-aircraft records by aircraft key: [kills, deaths, ground targets, XP]. */
   pa?: Record<string, number[]>;
+  /** Rank cosmetics worn: [title, trail, banner] (absent from servers older than rank rewards). */
+  cos?: number[];
   /** For a guest whose callsign is a registered pilot's username: the name they fly under online instead. */
   call?: string;
 }
@@ -163,6 +165,8 @@ export type ServerMessage =
   | { t: 'xmas'; id: number; hp: number; max: number; d: number; len: number; w: number; waves: number; left: number }
   /** The server has just added an event aircraft to this pilot's profile. */
   | { t: 'unlocked'; key: string }
+  /** The pilot has just been promoted to `rank`; `coins` is the bonus already added to their profile. */
+  | { t: 'promoted'; rank: number; coins: number }
   | ({ t: 'profile' } & ProfileMessage)
   /** The session presented with `hello` could not be used: it ended, or the account service is not answering. */
   | { t: 'acct'; state: 'expired' | 'unavailable' }

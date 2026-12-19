@@ -12,8 +12,9 @@ let onHide: (() => void) | null = null;
 
 let toast = 0;
 /** A secret found: a card that drops in at the top of the screen for a few seconds, over whatever is going on. */
-export function showAchievement(title: string, sub: string): void {
+export function showAchievement(title: string, sub: string, kicker = '★ SECRET ACHIEVEMENT ★'): void {
   const box = $('achieve');
+  $('achieve-kicker').textContent = kicker;
   $('achieve-title').textContent = title;
   $('achieve-sub').textContent = sub;
   box.hidden = false;

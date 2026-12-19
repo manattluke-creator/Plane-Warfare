@@ -8,7 +8,7 @@ import { Accounts, ApiError, checkPassword, cleanPassword, cleanUsername, hashPa
 import { migrate, openDb, type Sql } from '../server/db.ts';
 import { START_COINS, accountFrom, freshProfile, mergeGuest, profileBody, profileFrom, weekOf } from '../server/profile.ts';
 import { BOARD_SIZE, KD_MIN_MATCHES } from '../src/shared/boards.ts';
-import { RANKS, legacyXp, nextRank, rankIndex, rankOf, xpFor } from '../src/shared/ranks.ts';
+import { RANKS, legacyXp, nextRank, promoCoins, rankIndex, rankOf, xpFor } from '../src/shared/ranks.ts';
 
 let sql: Sql, acc: Accounts;
 const DAY = 20_000, PW = 'correct-horse-7';
@@ -216,19 +216,21 @@ test('transfer: guest progress folds into an existing account once per account a
   const a = await acc.register(ip(), 'HomeFirst', PW, null, null, fresh());
   const mine = accountFrom(a.id, (await acc.load(a.id))!, { n: 4, c: 500, u: { skylance: [1, 4, 0, 0, 0, 0, 0, 0, 0] }, s: { kills: 3, deaths: 1, assists: 0, targets: 2, wins: 1, matches: 2, earned: 300, pvp: 1, best: 2, xp: 600 }, k: { skylance: [1 | 4, 2] } }, DAY);
   const g = profileFrom('guest-school-1', { ...LEGACY, id: 'guest-school-1', k: { skylance: [1 | 8, 3] } }, DAY);
-  const merged = mergeGuest(mine, g);
-  assert.equal(merged.coins, 500 + 1850 - START_COINS, 'the starting grant is not counted twice');
+  // Both hold ranks from before promotions paid coins; the ranks their joined XP newly reaches are paid, once.
+  const settled = Math.max(mine.rp, g.rp), merged = mergeGuest(mine, g), bonus = promoCoins(settled, rankIndex(merged.stats.xp));
+  assert.deepEqual([settled, merged.rp, bonus > 0], [rankIndex(g.stats.xp), rankIndex(merged.stats.xp), true]);
+  assert.equal(merged.coins, 500 + 1850 - START_COINS + bonus, 'the starting grant is not counted twice');
   assert.deepEqual(merged.up.skylance, [3, 4, 0, 1, 0, 0, 0, 0, 0, 0], 'the better level of each upgrade');
   assert.deepEqual(merged.k.skylance, [1 | 4 | 8, 2], 'all paint owned by either; the account keeps what it wears');
   assert.deepEqual([merged.stats.kills, merged.stats.pvp, merged.stats.xp, merged.stats.best, merged.stats.earned], [40, 38, 8400, 2, 4200]);
 
   assert.equal(await acc.transfer(a.id, { id: g.id, save: 's' }, profileBody(merged), merged.n), true);
-  assert.equal((await acc.load(a.id))!.profile.c, 2150);
+  assert.equal((await acc.load(a.id))!.profile.c, 2150 + bonus);
   assert.equal((await acc.load(a.id))!.guest, true);
   const g2 = profileFrom('guest-school-2', { ...LEGACY, id: 'guest-school-2' }, DAY);
   assert.equal(await acc.transfer(a.id, { id: g2.id, save: 's' }, profileBody(mergeGuest(merged, g2)), merged.n), false, 'an account takes in guest progress only once');
   assert.ok(!acc.claimed.has(g2.id), 'the refused guest keeps its progress');
-  assert.equal((await acc.load(a.id))!.profile.c, 2150);
+  assert.equal((await acc.load(a.id))!.profile.c, 2150 + bonus);
 
   const b = await acc.register(ip(), 'Latecomer', PW, null, null, fresh());
   assert.equal(await acc.transfer(b.id, { id: g.id, save: 's' }, fresh(), 5), false, 'a guest identity moves only once');
@@ -293,7 +295,8 @@ test('leaderboards: top 100 in order, exact ranks beyond it, daily and weekly fi
 
   const card = await acc.pilot('PILOT_42');
   assert.deepEqual([card!.name, card!.stats.kills, card!.stats.pvp, card!.stats.xp, card!.joined], ['Pilot_42', 42, 21, 4200, 1_700_000_000_042]);
-  assert.deepEqual(Object.keys(card!).sort(), ['joined', 'name', 'stats'], 'a public profile carries nothing private');
+  assert.deepEqual(Object.keys(card!).sort(), ['cos', 'joined', 'name', 'stats'], 'a public profile carries nothing private');
+  assert.deepEqual(card!.cos, [0, 0, 0]);
   assert.equal(await acc.pilot('nobody'), null);
 
   // Cached: a change is not visible until the cache is refreshed, so repeated views cost no queries.

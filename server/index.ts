@@ -13,13 +13,13 @@ import {
   type GameMode, type RewardReason, type ServerMessage,
 } from '../src/shared/protocol.ts';
 import { DAY_MS, claimMission, dayOf, missionsView, msToReset, rollMissions } from '../src/shared/missions.ts';
-import { SKINS, ownsSkin, validSkin } from '../src/shared/skins.ts';
+import { SKINS, ownsSkin, skinLocked, validSkin } from '../src/shared/skins.ts';
 import { GameRoom, MAX_PLAYERS, TICK_MS } from '../src/shared/room.ts';
 import { BATTLE_MAPS, MAP_INFO, battleMap } from '../src/shared/map.ts';
 import { XMAS, xmasOpen } from '../src/shared/xmas.ts';
 import { DEFAULT_PREFS, isSquadBoard, type FriendRow, type PartyView, type Presence, type SocialState } from '../src/shared/social.ts';
 import { BOARD_PAGE, BOARD_SIZE, KD_MIN_MATCHES, isBoard, isSpan, type BoardPage, type BoardRow } from '../src/shared/boards.ts';
-import { RANKS, rankIndex } from '../src/shared/ranks.ts';
+import { COSMETIC_KINDS, RANKS, canWear, packWorn, promoCoins, rankIndex, type CosmeticKind } from '../src/shared/ranks.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
 import { migrate, openDb, type Sql } from './db.ts';
 import { Parties } from './party.ts';
@@ -156,7 +156,7 @@ function sendProfile(c: Client): void {
   newDay(p);
   send(c, {
     t: 'profile', coins: p.coins, up: p.up, stats: p.stats, save: p.acct ? '' : signProfile(p), persist: PERSIST,
-    missions: missionsView(p.m, Date.now()), skins: p.k, air: p.o, pa: p.pa, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
+    missions: missionsView(p.m, Date.now()), skins: p.k, air: p.o, pa: p.pa, cos: p.cos, accounts: !!accounts, acct: p.acct ? { name: p.acct.name } : undefined,
     call: !p.acct && accounts?.taken(c.asked) ? guestCall(c.asked) : undefined,
   });
 }
@@ -174,8 +174,10 @@ function reward(c: Client | undefined, coins: number, why: RewardReason, n = 0):
   newDay(p);
   // The aircraft the pilot is flying (or was shot down in) takes the credit in the per-aircraft records.
   const def = c.room?.players.get(c.pid)?.def;
-  const xp = credit(p, coins, why, n, today(), { gw: c.room?.mode === 'gw', key: def?.key, cls: def?.cls });
+  const was = p.rp, xp = credit(p, coins, why, n, today(), { gw: c.room?.mode === 'gw', key: def?.key, cls: def?.cls });
   if (xp > 0) c.room?.setRank(c.pid, rankIndex(p.stats.xp));
+  // A promotion: its coins are already in the profile; tell the pilot now rather than with the next batch.
+  if (p.rp > was) { send(c, { t: 'promoted', rank: p.rp, coins: promoCoins(was, p.rp) }); sendProfile(c); }
   c.dirty = true;
   storeSoon(p);
 }
@@ -212,6 +214,8 @@ function paint(c: Client, aircraft: unknown, skin: unknown): void {
   const p = c.profile, def = AIRCRAFT[Number(aircraft)];
   if (!p || !def || !validSkin(skin)) return;
   if (!ownsAircraft(def, p.o)) { send(c, { t: 'error', msg: `Unlock the ${def.name} before painting it.` }); return; }
+  // A rank reward is never sold: it is free to wear from its rank upwards, and refused below it.
+  if (skinLocked(SKINS[skin], rankIndex(p.stats.xp))) { send(c, { t: 'error', msg: `${SKINS[skin].name} is a reward for reaching ${RANKS[SKINS[skin].rank!].name}.` }); return; }
   if (!ownsSkin(p.k, def.key, skin)) {
     const cost = SKINS[skin].price;
     if (p.coins < cost) { send(c, { t: 'error', msg: 'Not enough coins for that paint scheme.' }); return; }
@@ -226,13 +230,28 @@ function paint(c: Client, aircraft: unknown, skin: unknown): void {
   void flushAccounts();
 }
 
-/** Unlocks an aircraft for good: coins, and a rank high enough to be trusted with it. */
+/** Wears a title, flight trail or profile banner the pilot's rank has opened (0 takes it off). Cosmetic only. */
+function wear(c: Client, kind: unknown, id: unknown): void {
+  const p = c.profile, i = COSMETIC_KINDS.indexOf(kind as CosmeticKind);
+  if (!p || i < 0) return;
+  if (!canWear(COSMETIC_KINDS[i], id, rankIndex(p.stats.xp))) { send(c, { t: 'error', msg: 'That reward belongs to a higher rank.' }); return; }
+  if (p.cos[i] !== id) {
+    p.cos[i] = id;
+    p.n++;
+    c.room?.setWorn(c.pid, packWorn(p.cos));
+    storeSoon(p);
+    void flushStore();
+    void flushAccounts();
+  }
+  sendProfile(c);
+}
+
+/** Unlocks an aircraft or warship for good, for coins. Rank is never asked for. */
 function unlock(c: Client, aircraft: unknown): void {
   const p = c.profile, def = AIRCRAFT[Number(aircraft)];
   if (!p || !def) return;
   if (ownsAircraft(def, p.o)) { sendProfile(c); return; }
   if (def.event) { send(c, { t: 'error', msg: `The ${def.name} cannot be bought: it is earned in its event.` }); return; }
-  if (rankIndex(p.stats.xp) < def.rank) { send(c, { t: 'error', msg: `The ${def.name} needs the rank of ${RANKS[def.rank].name}.` }); return; }
   if (p.coins < def.price) { send(c, { t: 'error', msg: `Not enough coins for the ${def.name}.` }); return; }
   p.coins -= def.price;
   p.o.push(def.key);
@@ -728,6 +747,7 @@ function attach(c: Client, room: GameRoom, pid: number, token: string): void {
   room.setUpgrades(pid, c.profile?.up ?? null);
   room.setSkins(pid, c.profile?.k ?? null);
   room.setRank(pid, rankIndex(c.profile?.stats.xp ?? 0));
+  room.setWorn(pid, c.profile ? packWorn(c.profile.cos) : 0);
   room.setTag(pid, c.profile?.acct?.tag ?? '');
   emptySince.delete(room);
   send(c, { t: 'welcome', id: pid, token, code: room.code, name: room.name, mode: room.mode, isPublic: room.isPublic, map: room.map });
@@ -894,6 +914,9 @@ async function handle(c: Client, m: Record<string, unknown>): Promise<void> {
       break;
     case 'skin':
       paint(c, m.a, m.s);
+      break;
+    case 'wear':
+      wear(c, m.k, m.id);
       break;
     case 'leave':
       leaveRoom(c, false);

@@ -1,10 +1,11 @@
 /** Main menu, pause menu and lobby flows (quick play, server browser, private rooms). */
 import { AIRCRAFT, CLASSES, SHIP_UPGRADE_INFO, UPGRADE_CATS, UPGRADE_INFO, upgradeFits, classInfo, cleanLevels, flaresOf, gunLockRange, ownsAircraft, upgradeCost, upgradeMax, upgradedDef, type AircraftDef, type UpgradeCat } from '../../shared/aircraft.ts';
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
+import { RankBar, RankPanel, announcePromotion } from './rank.ts';
 import { MODE_NAME, PROTOCOL_VERSION, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
 import { BATTLE_MAPS, MAP_INFO, battleMap, hasSea, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
-import { LocalLink, WsLink, onSocial, probeServer, serverUrl } from '../net.ts';
+import { LocalLink, WsLink, onPromoted, onSocial, probeServer, serverUrl } from '../net.ts';
 import { LESSONS, lessonsDone, resetLessons } from '../tutorial.ts';
 import { onSession as onAccountSession, session as accountSession, sessionToken } from '../account.ts';
 import { onProfile, profile, savedToken } from '../profile.ts';
@@ -12,7 +13,7 @@ import { AccountPanels } from './account.ts';
 import { markWelcomeSeen, shouldWelcome, welcomeSeen } from '../welcome.ts';
 import { SocialPanel } from './social.ts';
 import { TIER_NAMES, missionText, type MissionsView } from '../../shared/missions.ts';
-import { SKINS, equippedSkin, ownsSkin } from '../../shared/skins.ts';
+import { SKINS, equippedSkin, ownsSkin, skinLocked } from '../../shared/skins.ts';
 import { LIVERY } from '../render/models.ts';
 import { XMAS, xmasOpen } from '../../shared/xmas.ts';
 import { UPDATES, latestUpdate, markUpdatesRead, updateDate, updateUnread } from '../updates.ts';
@@ -91,6 +92,7 @@ export class Menu {
   /** The link currently carrying a match (its `hello` has been said; saying it again would be wrong mid-match). */
   private playing: WsLink | null = null;
   private setCamera: (v: string) => void = () => { /* set in the constructor */ };
+  private rankBar!: RankBar; private ranks!: RankPanel;
   private capture: ((e: KeyboardEvent) => void) | null = null;
   private conn: Conn = 'connecting';
   private skinPick = 0; private skinFor = '';
@@ -158,7 +160,7 @@ export class Menu {
     range('set-sens', 'sensitivity', (v) => `${v.toFixed(2)}×`);
     range('set-fov', 'fov', (v) => `${v}°`);
     range('set-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | 'festive' | 'chat' | 'chatClean' | (typeof OBJ_TOGGLES)[number]): void => {
+    const check = (id: string, key: 'invertY' | 'autoLevel' | 'showFps' | 'aimAssist' | 'engineOn' | 'minimap' | 'gunLock' | 'festive' | 'chat' | 'chatClean' | 'rankBar' | (typeof OBJ_TOGGLES)[number]): void => {
       const input = $<HTMLInputElement>(id);
       input.checked = this.s[key];
       input.addEventListener('change', () => { this.s[key] = input.checked; save(); });
@@ -177,6 +179,7 @@ export class Menu {
     this.setCamera = seg('set-camera', String(this.s.camera), (v) => { this.s.camera = Number(v); saveSettings(this.s); });
     check('set-minimap', 'minimap');
     check('set-fps', 'showFps');
+    check('set-rankbar', 'rankBar');
     check('set-chat', 'chat');
     check('set-chatclean', 'chatClean');
     range('set-chatopacity', 'chatOpacity', (v) => `${Math.round(v * 100)}%`);
@@ -209,10 +212,15 @@ export class Menu {
     $('modal-cancel').addEventListener('click', () => { $('modal').hidden = true; this.settle(false); });
     $('binds-reset').addEventListener('click', () => { Object.assign(activeKeys(this.s), this.s.control === 'arrows' ? defaultArrowKeys() : defaultKeys()); saveSettings(this.s); this.buildBinds(); });
     $('lessons-reset').addEventListener('click', () => { resetLessons(); this.buildLessons(); });
+    this.rankBar = new RankBar($('menu-rank'));
+    $('menu-rank').addEventListener('click', () => this.openPanel('ranks'));
+    this.ranks = new RankPanel({ online: (label, msg, reply) => this.online(label, msg, reply), callsign: () => this.s.name });
+    onPromoted((m) => announcePromotion(m, () => this.game.sfx.promotion()));
     onProfile(() => this.showProfile(true));
     this.accounts = new AccountPanels({
       relink: () => { if (!this.game.session) this.lobby(true).catch(() => { /* reported on the status line */ }); },
       alert: (text) => this.alert(text), ask: (text, yes) => this.ask(text, yes), callsign: () => this.s.name,
+      openRanks: () => this.openPanel('ranks'),
     });
     this.social = new SocialPanel({
       alert: (text) => this.alert(text), ask: (text, yes) => this.ask(text, yes), flying: () => !!this.game.session,
@@ -326,6 +334,7 @@ export class Menu {
     if (name === 'training') this.buildLessons();
     if (name === 'event') this.showEvent();
     if (name === 'updates') this.readUpdates();
+    if (name === 'ranks') this.ranks.show();
     this.accounts?.open(name);
     this.social?.open(name);
     this.previewSkin();
@@ -748,17 +757,16 @@ export class Menu {
     $('aircraft-lock').hidden = own;
     $('hangar-owned').hidden = !own;
     if (!own) {
-      const rank = p ? rankIndex(p.stats.xp) : 0, go = $<HTMLButtonElement>('unlock-go');
+      const go = $<HTMLButtonElement>('unlock-go');
       go.textContent = `Unlock · ${a.price} coins`;
-      go.disabled = !p || rank < a.rank || p.coins < a.price;
+      go.disabled = !p || p.coins < a.price;
       // An event reward is never sold: it is earned in its event, or not at all once that has ended.
       go.hidden = !!a.event;
       $('testfly-go').hidden = !!this.game.session;
       $('unlock-info').textContent = a.event ? (xmasOpen() ? `Not for sale. Win ${XMAS.name} once (Christmas Event on the main menu) and it is yours for good.` : `This was the reward for ${XMAS.name} (${a.event}). The event has ended; it can still be test-flown.`)
         : !p ? 'Go online once to open your pilot profile.'
-        : rank < a.rank ? `Requires the rank of ${RANKS[a.rank].name} (you are ${RANKS[rank].name}).`
           : p.coins < a.price ? `You need ${a.price - p.coins} more coins.`
-            : practising ? 'You are test-flying it on the range; unlock it to fly it online.' : `Yours for good once unlocked. Needs ${RANKS[a.rank].name} or higher.`;
+            : practising ? 'You are test-flying it on the range; unlock it to fly it online.' : 'Yours for good once unlocked, whatever your rank.';
     }
     this.showUpgrades();
     this.showSkins();
@@ -855,7 +863,10 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
   // ---- coins and upgrades -----------------------------------------------------------------
 
   private showProfile(fromServer = false): void {
-    const coins = profile()?.coins;
+    const coins = profile()?.coins, xp = profile()?.stats?.xp;
+    $('menu-rank').hidden = xp === undefined;
+    if (xp !== undefined) this.rankBar.set(xp);
+    if (!$('panel-ranks').hidden) this.ranks.show();
     $('coin-count').textContent = $('hangar-coins').textContent = coins === undefined ? '–' : String(coins);
     // A different pilot signed in on this browser may not own the aircraft that was selected.
     if (!this.owns(AIRCRAFT[this.s.aircraft])) { this.s.aircraft = 0; saveSettings(this.s); }
@@ -923,7 +934,7 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
   private showSkins(): void {
     const box = $('skins'), p = profile(), a = AIRCRAFT[this.view];
     if (!box || !a) return;
-    const worn = equippedSkin(p?.skins, a.key);
+    const worn = equippedSkin(p?.skins, a.key), rank = rankIndex(p?.stats?.xp ?? 0);
     if (this.skinFor !== a.key) { this.skinFor = a.key; this.skinPick = worn; }
     const livery = [`#${LIVERY[a.key][0].toString(16).padStart(6, '0')}`, `#${LIVERY[a.key][1].toString(16).padStart(6, '0')}`];
     $('paint-note').textContent = !p ? 'Go online once to open your pilot profile.' : `for the ${a.name} · looks only, no effect on performance`;
@@ -935,15 +946,16 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
       chips.className = 'chips';
       for (const c of sk.id === 0 ? livery : sk.colors.map((h) => `#${h.toString(16).padStart(6, '0')}`)) chips.appendChild(document.createElement('i')).style.background = c;
       b.appendChild(document.createElement('span')).textContent = sk.name;
-      const tag = b.appendChild(document.createElement('small')), own = ownsSkin(p?.skins, a.key, sk.id);
-      tag.textContent = sk.id === worn ? 'Equipped' : own ? 'Owned' : `${sk.price} coins`;
+      // A rank reward is never sold: it is simply there to wear once its rank is reached.
+      const tag = b.appendChild(document.createElement('small')), own = sk.rank !== undefined ? !skinLocked(sk, rank) : ownsSkin(p?.skins, a.key, sk.id);
+      tag.textContent = sk.id === worn ? 'Equipped' : own ? (sk.rank !== undefined ? 'Rank reward' : 'Owned') : sk.rank !== undefined ? `${RANKS[sk.rank].mark} ${RANKS[sk.rank].name}` : `${sk.price} coins`;
       tag.className = sk.id === worn ? 'eq' : own ? 'own' : '';
       b.addEventListener('click', () => { this.skinPick = sk.id; this.showSkins(); this.previewSkin(); });
     }
-    const sk = SKINS[this.skinPick], own = ownsSkin(p?.skins, a.key, sk.id), go = $<HTMLButtonElement>('skin-go');
-    go.textContent = sk.id === worn ? 'Equipped' : own ? `Equip ${sk.name}` : `Buy ${sk.name} · ${sk.price} coins`;
-    go.disabled = sk.id === worn || !p || (!own && p.coins < sk.price);
-    $('skin-info').textContent = sk.id === worn ? sk.note : !p ? '' : !own && p.coins < sk.price ? `You need ${sk.price - p.coins} more coins.`
+    const sk = SKINS[this.skinPick], locked = skinLocked(sk, rank), own = sk.rank !== undefined ? !locked : ownsSkin(p?.skins, a.key, sk.id), go = $<HTMLButtonElement>('skin-go');
+    go.textContent = sk.id === worn ? 'Equipped' : own ? `Equip ${sk.name}` : locked ? `Reach ${RANKS[sk.rank!].name}` : `Buy ${sk.name} · ${sk.price} coins`;
+    go.disabled = sk.id === worn || !p || locked || (!own && p.coins < sk.price);
+    $('skin-info').textContent = sk.id === worn ? sk.note : !p ? '' : locked ? `A reward for reaching the rank of ${RANKS[sk.rank!].name}. It cannot be bought.` : !own && p.coins < sk.price ? `You need ${sk.price - p.coins} more coins.`
       : this.game.session ? `${sk.note}. Applies the next time you respawn.` : sk.note;
   }
 
@@ -972,7 +984,7 @@ Cost: ${a.price} coins (you will have ${p.coins - a.price} left). It is yours fo
   private async paint(): Promise<void> {
     const a = AIRCRAFT[this.view], sk = SKINS[this.skinPick], p = profile();
     if (!p) return;
-    if (!ownsSkin(p.skins, a.key, sk.id)
+    if (sk.rank === undefined && !ownsSkin(p.skins, a.key, sk.id)
       && !(await this.ask(`Buy the ${sk.name} paint scheme for the ${a.name}?\nIt changes how the aircraft looks, nothing else.\nCost: ${sk.price} coins (you will have ${p.coins - sk.price} left).`, `Buy for ${sk.price}`))) return;
     const r = await this.online('Painting…', { t: 'skin', a: a.id, s: sk.id }, 'profile');
     if (r?.t === 'profile') { this.game.sfx.lockOn(); this.previewSkin(); }

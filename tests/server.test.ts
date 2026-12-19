@@ -482,13 +482,13 @@ function issue(body: Record<string, unknown>): string {
   return `${b}.${createHmac('sha256', 'test-only-secret').update(b).digest('base64url')}`;
 }
 
-test('aircraft unlocks over the network: rank and coins are checked by the server, locked aircraft cannot be flown or upgraded, big saves still load', { timeout: 30_000 }, async () => {
+test('aircraft unlocks over the network: coins are checked by the server and rank is never asked for, locked aircraft cannot be flown or upgraded, big saves still load', { timeout: 30_000 }, async () => {
   const anvil = AIRCRAFT.find((x) => x.key === 'anvil')!, leviathan = AIRCRAFT.find((x) => x.key === 'leviathan')!;
-  // A new guest: no coins to speak of and no rank.
+  // A new guest: no coins to speak of.
   const poor = await new Bot('Poor', anvil.id).connect();
   assert.deepEqual(poor.profile!.air, []);
   const no = await poor.ask({ t: 'unlock', a: anvil.id }, 'profile', 'error');
-  assert.ok(no.t === 'error' && /rank/.test(no.msg), 'rank comes first');
+  assert.ok(no.t === 'error' && /coins/.test(no.msg) && !/rank/i.test(no.msg), 'only the price stands in the way');
   const up = await poor.ask({ t: 'buy', a: anvil.id, cat: 0 }, 'profile', 'error');
   assert.ok(up.t === 'error' && /Unlock/.test(up.msg), 'a locked aircraft cannot be upgraded');
   const paint = await poor.ask({ t: 'skin', a: anvil.id, s: 1 }, 'profile', 'error');
@@ -501,17 +501,20 @@ test('aircraft unlocks over the network: rank and coins are checked by the serve
   poor.send({ t: 'aircraft', id: leviathan.id });
   poor.close();
 
-  // A seasoned pilot with coins: ranked for the Anvil (Senior Airman) but not the Leviathan (Squadron Leader).
+  // A junior pilot (Senior Airman) with coins buys the Leviathan, which once needed Squadron Leader, and then the Anvil.
   const stats = { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0, pvp: 0, best: 0, xp: 900, multi: 0 };
   const rich = new Bot('Rich', anvil.id); rich.save = issue({ v: 1, id: 'richpilot0001', n: 5, c: 5000, u: {}, s: stats, k: {} });
   await rich.connect();
   const far = await rich.ask({ t: 'unlock', a: leviathan.id }, 'profile', 'error');
-  assert.ok(far.t === 'error' && /Squadron Leader/.test(far.msg));
+  assert.equal(far.t, 'profile', 'rank does not stand in the way');
+  assert.deepEqual([rich.profile!.coins, rich.profile!.air], [5000 - leviathan.price, ['leviathan']]);
+  // Event aircraft are still earned, never bought, whatever the coins.
+  for (const ev of AIRCRAFT.filter((x) => x.event)) { const r = await rich.ask({ t: 'unlock', a: ev.id }, 'profile', 'error'); assert.ok(r.t === 'error' && /earned in its event/.test(r.msg), ev.key); }
   const got = await rich.ask({ t: 'unlock', a: anvil.id }, 'profile', 'error');
   assert.equal(got.t, 'profile');
-  assert.deepEqual([rich.profile!.coins, rich.profile!.air], [5000 - anvil.price, ['anvil']]);
+  assert.deepEqual([rich.profile!.coins, [...rich.profile!.air!].sort()], [5000 - leviathan.price - anvil.price, ['anvil', 'leviathan']]);
   await rich.ask({ t: 'unlock', a: anvil.id }, 'profile', 'error');
-  assert.equal(rich.profile!.coins, 5000 - anvil.price, 'never charged twice');
+  assert.equal(rich.profile!.coins, 5000 - leviathan.price - anvil.price, 'never charged twice');
   for (const junk of [{ t: 'unlock', a: 0 }, { t: 'unlock', a: 99 }, { t: 'unlock' }, { t: 'unlock', a: 'anvil' }]) rich.send(junk);
   const bought = await rich.ask({ t: 'buy', a: anvil.id, cat: 4 }, 'profile', 'error');
   assert.equal(bought.t, 'profile', 'now it can be upgraded');
@@ -523,7 +526,7 @@ test('aircraft unlocks over the network: rank and coins are checked by the serve
   rich.close();
   const back = new Bot('Rich'); back.save = saved;
   await back.connect();
-  assert.deepEqual([back.profile!.air, back.profile!.up.anvil?.[4]], [['anvil'], 1], 'the unlock is in the signed save');
+  assert.deepEqual([[...back.profile!.air!].sort(), back.profile!.up.anvil?.[4]], [['anvil', 'leviathan'], 1], 'the unlocks are in the signed save');
   back.close();
 
   // The largest save a pilot can build up (everything bought, upgraded, painted and flown) is still accepted.
@@ -536,6 +539,40 @@ test('aircraft unlocks over the network: rank and coins are checked by the serve
   assert.equal(ace.profile!.air!.length, AIRCRAFT.filter((x) => x.price > 0).length);
   assert.ok(ace.save.length < 12_000, `re-issued save is ${ace.save.length} characters`);
   ace.close();
+});
+
+test('rank rewards over the network: worn only from their rank, kept in the save, shown on the roster, and never paid for after the fact', { timeout: 20_000 }, async () => {
+  // A Flight Sergeant from before rank rewards: the save says nothing about promotions or cosmetics.
+  const stats = { kills: 0, deaths: 0, assists: 0, targets: 0, wins: 0, matches: 0, earned: 0, pvp: 0, best: 0, xp: 3100, multi: 0 };
+  const vet = new Bot('Veteran'); vet.save = issue({ v: 1, id: 'veteranpilot01', n: 7, c: 640, u: {}, s: stats, k: {} });
+  await vet.connect();
+  assert.deepEqual([vet.profile!.coins, vet.profile!.stats.xp, vet.profile!.cos], [640, 3100, [0, 0, 0]], 'nothing reset, nothing paid for ranks already held');
+  // Title 2 (Sergeant), trail 1 (Sergeant) and banner 1 (Flight Sergeant) are theirs; title 6 (Air Commodore) is not.
+  for (const [k, id] of [['title', 2], ['trail', 1], ['banner', 1]] as const) assert.equal((await vet.ask({ t: 'wear', k, id }, 'profile', 'error')).t, 'profile', k);
+  assert.deepEqual(vet.profile!.cos, [2, 1, 1]);
+  const high = await vet.ask({ t: 'wear', k: 'title', id: 6 }, 'profile', 'error');
+  assert.ok(high.t === 'error' && /higher rank/.test(high.msg));
+  for (const junk of [{ t: 'wear', k: 'trail', id: 99 }, { t: 'wear', k: 'trail', id: '1' }, { t: 'wear', k: 'banner', id: -1 }, { t: 'wear', k: 'title' }]) assert.equal((await vet.ask(junk, 'profile', 'error')).t, 'error', JSON.stringify(junk));
+  for (const junk of [{ t: 'wear' }, { t: 'wear', k: 'hat', id: 1 }]) vet.send(junk);
+  // Rank paint: Cadet Stripes (Senior Airman) is free to wear; Squadron Crimson (Squadron Leader) is refused, whatever the coins.
+  assert.equal((await vet.ask({ t: 'skin', a: 0, s: 11 }, 'profile', 'error')).t, 'profile');
+  assert.deepEqual([vet.profile!.skins!.skylance, vet.profile!.coins], [[1 | (1 << 11), 11], 640]);
+  const crimson = await vet.ask({ t: 'skin', a: 0, s: 13 }, 'profile', 'error');
+  assert.ok(crimson.t === 'error' && /Squadron Leader/.test(crimson.msg));
+  assert.deepEqual([vet.profile!.cos, vet.profile!.coins], [[2, 1, 1], 640], 'the junk changed nothing');
+  // In a match the others see the badge, the title and the trail.
+  await vet.enter({ t: 'create', mode: 'ffa', name: 'Dressed', pub: false });
+  await until(() => !!vet.me(), 3000, 'roster');
+  assert.deepEqual(vet.me()!.slice(11), [4, '', 2 | (1 << 5)]);
+  // Taking the title off mid-match shows at once.
+  await vet.ask({ t: 'wear', k: 'title', id: 0 }, 'profile', 'error');
+  await until(() => vet.me()![13] === 1 << 5, 3000, 'roster without the title');
+  const saved = vet.save;
+  vet.close();
+  const back = new Bot('Veteran'); back.save = saved;
+  await back.connect();
+  assert.deepEqual([back.profile!.cos, back.profile!.coins, back.profile!.skins!.skylance[1]], [[0, 1, 1], 640, 11], 'it is all in the signed save');
+  back.close();
 });
 
 test('daily missions over the network: listed with progress, claimed once, replay-proof, rolled over by the server clock', async () => {

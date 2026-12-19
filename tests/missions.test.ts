@@ -121,7 +121,10 @@ test('rewards are written into a profile once: Ground War victories and objectiv
   credit(p, 90, 'complex', 0, day, tdm); credit(p, 60, 'win', 0, day, tdm); credit(p, 50, 'kill', 1, day, tdm); credit(p, 0, 'death', 0, day, tdm);
   assert.deepEqual([p.stats.gw, p.stats.obj, p.stats.wins, p.stats.matches, p.stats.targets, p.stats.kills, p.stats.pvp, p.stats.deaths], [1, 1, 2, 1, 1, 1, 1, 1]);
   assert.deepEqual([p.d!.gw, p.d!.obj, p.w!.gw, p.w!.obj, p.d!.wins], [1, 1, 1, 1, 2], 'today\'s and this week\'s boards count them too');
-  assert.equal(p.coins, 200 + 30 + 90 + 70 + 100 + 90 + 60 + 50);
+  // What was earned, plus the promotion bonuses of the ranks that XP reached (paid once each, and not counted as earnings).
+  const { promoCoins, rankIndex } = await import('../src/shared/ranks.ts');
+  assert.ok(rankIndex(p.stats.xp) >= 1);
+  assert.equal(p.coins, 200 + 30 + 90 + 70 + 100 + 90 + 60 + 50 + promoCoins(0, rankIndex(p.stats.xp)));
   assert.equal(p.stats.earned, 490);
   assert.deepEqual([p.pa.ironhide.slice(0, 3), p.pa.nightshade.slice(0, 3)], [[0, 0, 1], [1, 1, 0]]);
   assert.equal(p.pa.ironhide[3] + p.pa.nightshade[3], p.stats.xp, 'every XP point belongs to the aircraft that earned it');

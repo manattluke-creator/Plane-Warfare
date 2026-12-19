@@ -1,6 +1,7 @@
 /** The Account and Leaderboards panels of the main menu, and the rank shown beside the coin balance. */
 import { BOARDS, BOARD_PAGE, KD_MIN_MATCHES, SPANS, type BoardDef, type BoardPage, type BoardRow, type PilotCard, type Span } from '../../shared/boards.ts';
-import { nextRank, rankOf } from '../../shared/ranks.ts';
+import { rankOf } from '../../shared/ranks.ts';
+import { RankBar, nameplate } from './rank.ts';
 import * as acct from '../account.ts';
 import { onProfile, profile } from '../profile.ts';
 
@@ -21,6 +22,8 @@ export interface AccountHost {
   ask(text: string, yes: string): Promise<boolean>;
   /** The guest callsign from settings, shown again after logging out. */
   callsign(): string;
+  /** Opens the Ranks & Rewards panel. */
+  openRanks(): void;
 }
 
 type Tab = 'login' | 'register' | 'recover';
@@ -39,6 +42,7 @@ export class AccountPanels {
   private page = 1;
   private req = 0;
   private warned = false;
+  private bar: RankBar; private cardBar: RankBar;
 
   constructor(host: AccountHost) {
     this.host = host;
@@ -67,6 +71,9 @@ export class AccountPanels {
     $('lb-prev').addEventListener('click', () => { this.page--; void this.showBoard(); });
     $('lb-next').addEventListener('click', () => { this.page++; void this.showBoard(); });
     $('lb-card-close').addEventListener('click', () => { $('lb-card').hidden = true; });
+    this.bar = new RankBar($('acct-bar'));
+    this.cardBar = new RankBar($('lb-card-bar'));
+    $('acct-ranks').addEventListener('click', () => this.host.openRanks());
 
     onProfile(() => this.chrome());
     acct.onSession((why) => {
@@ -109,9 +116,12 @@ export class AccountPanels {
     const call = !s && p?.call && name.value.trim().toLowerCase() === p.call.replace(/-(guest|G)$/, '').toLowerCase() ? p.call : '';
     $('name-note').hidden = !call;
     $('name-note').textContent = call ? `That name belongs to a registered pilot. Online you fly as ${call}. Log in if it is yours.` : '';
-    const xp = p?.stats?.xp ?? 0, r = rankOf(xp);
-    $('rank-line').textContent = p ? `${r.mark} ${r.name}` : '';
-    $('rank-line').title = p ? `${num(xp)} XP${nextRank(xp) ? ` · ${num(nextRank(xp)!.xp - xp)} XP to ${nextRank(xp)!.name}` : ''}` : '';
+    // The pilot's own profile: banner, title and rank progress, for guests and accounts alike.
+    $('acct-profile').hidden = !p;
+    if (p) {
+      nameplate($('acct-plate'), s ? s.name : this.host.callsign(), p.cos, rankOf(p.stats?.xp ?? 0).mark);
+      this.bar.set(p.stats?.xp ?? 0);
+    }
   }
 
   // ---- account ------------------------------------------------------------------------------
@@ -270,11 +280,9 @@ export class AccountPanels {
   private async showPilot(name: string): Promise<void> {
     let c: PilotCard;
     try { c = await acct.pilot(name); } catch (e) { this.host.alert(message(e)); return; }
-    const s = c.stats, rank = rankOf(s.xp), next = nextRank(s.xp);
-    $('lb-card-name').textContent = c.name;
-    $('lb-card-rank').textContent = `${rank.mark} ${rank.name}`;
-    $('lb-card-xp').textContent = next ? `${num(s.xp)} XP · ${num(next.xp - s.xp)} XP to ${next.name}` : `${num(s.xp)} XP · highest rank`;
-    $('lb-card-bar').style.width = `${next ? Math.round(((s.xp - rank.xp) / (next.xp - rank.xp)) * 100) : 100}%`;
+    const s = c.stats;
+    nameplate($('lb-card-name'), c.name, c.cos, rankOf(s.xp).mark);
+    this.cardBar.set(s.xp, false);
     const rows: [string, string][] = [
       ['Eliminations', num(s.kills)], ['Against real pilots', num(s.pvp)], ['Against AI and others', num(s.kills - s.pvp)],
       ['Shot down', num(s.deaths)], ['Kill/death ratio', (s.kills / Math.max(s.deaths, 1)).toFixed(2)], ['Assists', num(s.assists)],

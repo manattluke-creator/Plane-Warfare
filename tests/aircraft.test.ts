@@ -4,7 +4,6 @@ import test from 'node:test';
 import { AIRCRAFT, CLASSES, PLANES, boostedDef, cleanOwned, flaresOf, ownsAircraft, upgradedDef } from '../src/shared/aircraft.ts';
 import { botAircraft } from '../src/shared/bots.ts';
 import { BTN_BOOST, NO_TARGET, PF_BOOST, decodeSnapshot, encodeInput, type InputPacket, type Snapshot } from '../src/shared/protocol.ts';
-import { RANKS } from '../src/shared/ranks.ts';
 import { DT, GameRoom, type Player } from '../src/shared/room.ts';
 import { SKINS } from '../src/shared/skins.ts';
 import { LIVERY } from '../src/client/render/models.ts';
@@ -13,7 +12,7 @@ import { mergeGuest, profileBody, profileFrom } from '../server/profile.ts';
 test('roster: fifteen aircraft in five classes, every one distinct, the original five free for everybody', () => {
   assert.ok(AIRCRAFT.length >= 15);
   assert.deepEqual(AIRCRAFT.slice(0, 5).map((a) => a.key), ['skylance', 'razorwing', 'ironhide', 'nightshade', 'stormcrow'], 'the original aircraft keep their ids');
-  for (const a of AIRCRAFT.slice(0, 5)) assert.deepEqual([a.price, a.rank], [0, 0], `${a.name} stays free`);
+  for (const a of AIRCRAFT.slice(0, 5)) assert.equal(a.price, 0, `${a.name} stays free`);
   AIRCRAFT.forEach((a, i) => assert.equal(a.id, i));
   assert.equal(new Set(AIRCRAFT.map((a) => a.key)).size, AIRCRAFT.length);
   assert.equal(new Set(AIRCRAFT.map((a) => a.name)).size, AIRCRAFT.length);
@@ -27,8 +26,8 @@ test('roster: fifteen aircraft in five classes, every one distinct, the original
     assert.ok(a.pylons.length >= 1 && a.pylons.length <= 4, 'pylons fit the four-bit wire format');
     if (a.ship) { const full = upgradedDef(a, [5, 5, 5, 5, 5, 5, 5, 5, 5]); assert.ok(full.missiles <= 255 && full.bombs <= 255 && full.gun.ammo <= 65535 && full.hp <= 65535, 'a warship\'s stores fit the wire format when fully upgraded'); }
     else assert.ok(a.missiles + 3 <= 15 && a.bombs + 3 <= 31, 'stores fit the wire format when fully upgraded');
-    assert.ok(a.rank >= 0 && a.rank < RANKS.length);
-    if (a.price > 0) assert.ok(a.price >= 500 && a.price <= (a.ship ? 5000 : 3500) && a.rank >= 1, `${a.name}: priced and ranked within reach`);
+    assert.ok(!('rank' in a), `${a.name}: rank never limits what may be bought`);
+    if (a.price > 0) assert.ok(a.price >= 500 && a.price <= (a.ship ? 5000 : 3500), `${a.name}: priced within reach`);
   }
   assert.ok(SKINS.length >= 10, 'ten paint schemes apply to every aircraft');
 });

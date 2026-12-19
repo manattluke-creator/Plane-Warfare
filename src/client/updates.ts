@@ -22,6 +22,22 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '3.2', date: '2026-12-18', title: 'Rank Rewards',
+    summary: 'Rank no longer locks anything away. It now earns you coins, looks and bragging rights.',
+    features: [
+      'Buy any aircraft or warship at any rank: if you have the coins, it is yours. Prices have not changed. Event aircraft are still earned in their events.',
+      'Every promotion now pays a coin bonus, from 100 coins for Airman up to 3,500 for Air Chief Marshal.',
+      'Promotions open rewards to wear: five rank-only paint schemes for aircraft and warships (Hangar, Paint), pilot titles, coloured flight trails and profile banners. They are looks only and change nothing about how you fly or fight.',
+      'A rank progress bar on the main menu, your profile and the results screen shows your badge, your XP against the next rank, the percentage done, the XP still to go and what the next promotion brings. It counts up as you gain XP, and a promotion is announced the moment it happens.',
+      'Ranks & Rewards: click the rank bar on the main menu to see all 15 ranks, what each one takes and gives, and to choose your title, trail and banner.',
+      'A small rank bar sits in the corner of the flight HUD. Settings can switch it off.',
+    ],
+    improvements: [
+      'Rank badges and titles show beside pilots\' names on the scoreboard, and banners and titles on leaderboard pilot cards.',
+      'Pilots who already hold a rank have its paint, titles, trails and banners straight away. Nobody\'s XP, coins, aircraft or upgrades were changed; coin bonuses are paid from your next promotion on.',
+    ],
+  },
+  {
     version: '3.1', date: '2026-12-18', title: 'Multiplayer Chat',
     summary: 'Talk to the other pilots in your match, or just to your team.',
     features: [

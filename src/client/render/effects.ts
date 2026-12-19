@@ -7,6 +7,7 @@ import {
 } from 'three';
 import { BOMB_GRAVITY, FLARE_LIFE, stepFlare } from '../../shared/weapons.ts';
 import { terrainHeight } from '../../shared/map.ts';
+import { TRAILS } from '../../shared/ranks.ts';
 
 const MAX_BOMBS = 48;
 /** Burning fragments thrown out when an aircraft is destroyed. */
@@ -98,6 +99,8 @@ const rand = (a: number): number => (Math.random() - 0.5) * 2 * a;
 
 const TRACERS = 360;
 const TRACER_LEN = 14;
+
+const TRAIL_COLOURS = TRAILS.map((t) => (t.colors ? [new Color(t.colors[0]), new Color(t.colors[1])] : null));
 
 export class Effects {
   readonly group = new Group();
@@ -290,6 +293,14 @@ export class Effects {
   heal(p: Vector3, vel: Vector3): void {
     for (let i = 0; i < Math.ceil(9 * this.budget); i++) { const c = HEAL[i & 1]; this.smoke.spawn(p, vel.x + rand(9), vel.y + 3 + Math.random() * 9, vel.z + rand(9), 0.8 + Math.random() * 0.5, 1.2, 2.6, c, c); }
   }
+
+  /** One puff of a rank flight trail (an index into TRAILS): thin, coloured, and gone in about a second. Looks only. */
+  trail(p: Vector3, id: number): void {
+    const c = TRAIL_COLOURS[id];
+    if (c) this.smoke.spawn(p, rand(0.5), rand(0.5), rand(0.5), 0.75 + Math.random() * 0.2, 0.7, 2.2, c[0], c[1]);
+  }
+  /** Seconds between puffs of a flight trail: fewer on low-budget machines. */
+  trailInterval(): number { return Math.max(0.03, 0.035 / this.budget); }
 
   missileTrail(p: Vector3): void {
     this.smoke.spawn(p, rand(1.5), rand(1.5), rand(1.5), 1.1 + Math.random() * 0.5, 0.8, 3.6, SMOKE_LIGHT, SMOKE_LIGHT);

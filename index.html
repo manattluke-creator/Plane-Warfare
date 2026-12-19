@@ -12,7 +12,7 @@
     <div id="hud" hidden></div>
     <div id="tutor" hidden><div id="tutor-title"></div><div id="tutor-text"></div><div id="tutor-foot"><span id="tutor-dots"></span><span id="tutor-keys"></span></div></div>
 
-    <div id="achieve" role="status" hidden><div class="ach-kicker">★ SECRET ACHIEVEMENT ★</div><div class="ach-title" id="achieve-title"></div><div class="ach-sub" id="achieve-sub"></div></div>
+    <div id="achieve" role="status" hidden><div class="ach-kicker" id="achieve-kicker">★ SECRET ACHIEVEMENT ★</div><div class="ach-title" id="achieve-title"></div><div class="ach-sub" id="achieve-sub"></div></div>
     <div id="xmas-result" role="dialog" aria-labelledby="xr-title" hidden>
       <div class="xr-sky" aria-hidden="true"><span class="xr-team">🦌🦌🛷</span><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div class="xr-box">
@@ -40,7 +40,8 @@
           <input id="name" maxlength="16" autocomplete="off" spellcheck="false" />
           <small id="name-note" class="name-note" hidden></small>
         </label>
-        <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins <span id="rank-line" class="rank-line"></span></p>
+        <p class="coins" id="coins" title="Coins are earned in online matches and spent in the Hangar"><i></i><b id="coin-count">–</b> coins</p>
+        <button id="menu-rank" class="rank-card" title="Ranks &amp; Rewards: every rank and what it brings" hidden></button>
         <div class="field steer">Steer with
           <div class="seg" id="steer"><button data-v="keyboard">WASD</button><button data-v="arrows">Arrow keys</button><button data-v="pointer">Trackpad / mouse</button></div>
         </div>
@@ -156,8 +157,20 @@
           </div>
         </section>
 
+        <section class="panel" id="panel-ranks" hidden>
+          <header><h2>Ranks &amp; Rewards</h2><span class="muted">15 ranks · rank never limits what you can buy</span></header>
+          <div id="ranks-plate"></div>
+          <div id="ranks-bar" class="rank-box"></div>
+          <h3 class="sub">Wear your rewards</h3>
+          <div id="ranks-wear" class="ranks-wear"></div>
+          <p id="ranks-note" class="muted"></p>
+          <h3 class="sub">Every rank</h3>
+          <div id="ranks-list" class="ranks-list"></div>
+        </section>
+
         <section class="panel" id="panel-account" hidden>
           <header><h2>Account</h2><span id="acct-state" class="muted"></span></header>
+          <div id="acct-profile" class="stack" hidden><div id="acct-plate"></div><div id="acct-bar" class="rank-box"></div><div class="row"><button id="acct-ranks" class="small" type="button">Ranks &amp; Rewards</button></div></div>
           <div id="acct-out" class="stack">
             <p class="muted">Accounts are optional: you can always play as a guest. An account keeps your coins, upgrades, paint and records on the server, so you can log in on any computer, and it puts you on the leaderboards. It needs only a username and a password. Do not use your real name.</p>
             <div class="seg" id="acct-tab"><button data-v="login">Log in</button><button data-v="register">Create account</button><button data-v="recover">Forgot password</button></div>
@@ -219,9 +232,8 @@
           <div class="row" id="lb-pager" hidden><button id="lb-prev" class="small">Previous</button><span id="lb-page" class="muted"></span><button id="lb-next" class="small">Next</button></div>
           <p id="lb-me" class="lb-me"></p>
           <div id="lb-card" class="lb-card" hidden>
-            <header><h3><span id="lb-card-rank" class="lb-mark"></span> <span id="lb-card-name"></span></h3><button id="lb-card-close" class="small">Close</button></header>
-            <p id="lb-card-xp" class="muted"></p>
-            <div class="xp-bar"><i id="lb-card-bar"></i></div>
+            <header><h3 id="lb-card-name"></h3><button id="lb-card-close" class="small">Close</button></header>
+            <div id="lb-card-bar" class="rank-box"></div>
             <div id="lb-card-stats" class="lb-stats"></div>
           </div>
           <p class="muted">Only online matches count. Practice Mode and warm-ups never do. Boards refresh about once a minute.</p>
@@ -266,6 +278,7 @@
           <label class="check"><input id="set-autolevel" type="checkbox" /> Level the wings automatically when no turn key is held</label>
           <label class="check"><input id="set-minimap" type="checkbox" /> Show the minimap (M changes its zoom)</label>
           <label class="check"><input id="set-fps" type="checkbox" /> Show performance counter</label>
+          <label class="check"><input id="set-rankbar" type="checkbox" /> Show rank progress in the flight HUD</label>
           <label class="check"><input id="set-chat" type="checkbox" /> Text chat in online matches (Enter opens it, Enter sends, Esc closes)</label>
           <label class="field">Chat window opacity <input id="set-chatopacity" type="range" min="0.1" max="1" step="0.05" /><span id="set-chatopacity-v" class="muted"></span></label>
           <label class="field">Chat text size <input id="set-chatsize" type="range" min="11" max="20" step="1" /><span id="set-chatsize-v" class="muted"></span></label>

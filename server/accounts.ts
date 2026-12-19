@@ -7,6 +7,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { BOARD_SIZE, KD_MIN_MATCHES, type BoardId, type BoardRow, type PilotCard, type Span } from '../src/shared/boards.ts';
 import { BOT_NAMES } from '../src/shared/bots.ts';
 import { sanitizeName } from '../src/shared/protocol.ts';
+import { cleanWorn, rankIndex } from '../src/shared/ranks.ts';
 import type { Sql } from './db.ts';
 import { weekOf } from './profile.ts';
 
@@ -393,11 +394,12 @@ export class Accounts {
   async pilot(rawName: unknown): Promise<PilotCard | null> {
     const uname = (typeof rawName === 'string' ? rawName.trim() : '').toLowerCase().slice(0, 32), hit = this.pilots.get(uname);
     if (hit && Date.now() - hit.at < BOARD_CACHE_MS) return hit.card;
-    const row = (await this.sql.query(`SELECT username, created, profile->'s' AS s FROM accounts WHERE uname = $1`, [uname])).rows[0];
+    const row = (await this.sql.query(`SELECT username, created, profile->'s' AS s, profile->'cos' AS cos FROM accounts WHERE uname = $1`, [uname])).rows[0];
     const s = (row?.s ?? {}) as Record<string, unknown>, n = (k: string): number => Math.max(0, Math.floor(Number(s[k]) || 0));
     const card: PilotCard | null = row ? {
       name: String(row.username), joined: Number(row.created),
       stats: { xp: n('xp'), kills: n('kills'), pvp: n('pvp'), deaths: n('deaths'), assists: n('assists'), targets: n('targets'), wins: n('wins'), matches: n('matches'), best: n('best'), earned: n('earned'), multi: n('multi'), gw: n('gw'), obj: n('obj') },
+      cos: cleanWorn(row.cos, rankIndex(n('xp'))),
     } : null;
     if (this.pilots.size > 500) this.pilots.clear();
     this.pilots.set(uname, { at: Date.now(), card });

@@ -23,7 +23,7 @@ import * as N from './ship.ts';
 import { PARTY_TILT } from './social.ts';
 import { BOT_FILL, BOT_FILL_GW, BOT_NAMES, ROLE_DEFEND, ROLE_ESCORT, ROLE_HUNT, ROLE_RAID, ROLE_STRIKE, botAircraft, botThink, newBot, type BotState, type BotWorld } from './bots.ts';
 import { WAVE_AT, XMAS, pathAt, raidDelay, raiderSlots, santaHp, santaPath, santaSeconds, waveFor, type SantaPath } from './xmas.ts';
-import { SKINS, equippedSkin, type SkinState } from './skins.ts';
+import { SHOP_SKINS, equippedSkin, type SkinState } from './skins.ts';
 
 export const TICK_RATE = 30;
 export const DT = 1 / TICK_RATE;
@@ -96,6 +96,8 @@ export class Player {
   skin = 0; skins: SkinState | null = null;
   /** Index into RANKS, for display only (-1 = none: AI pilots and drones). */
   rank = -1;
+  /** Title and flight trail worn (packWorn): shown to others, never read by the simulation. */
+  worn = 0;
   /** AI pilot state for online bots (null for people and for practice drones). */
   bot: BotState | null = null;
   connected = true; token = ''; leftAt = 0; ping = 0;
@@ -397,6 +399,13 @@ export class GameRoom {
     this.rosterDirty = true;
   }
 
+  setWorn(id: number, worn: number): void {
+    const p = this.players.get(id);
+    if (!p || p.drone || p.worn === worn) return;
+    p.worn = clamp(Math.round(worn), 0, 1023);
+    this.rosterDirty = true;
+  }
+
   setRank(id: number, rank: number): void {
     const p = this.players.get(id);
     if (!p || p.drone || p.rank === rank) return;
@@ -591,7 +600,8 @@ export class GameRoom {
     for (const p of this.players.values()) {
       const row: RosterRow = [p.id, p.name, p.team, p.aircraft, p.kills, p.deaths, p.assists, p.score, p.ping,
         (p.drone ? RF_DRONE : 0) | (p.connected ? 0 : RF_OFFLINE) | (p.santa ? RF_VIP : 0), p.skin, p.rank];
-      if (p.tag) row.push(p.tag);
+      if (p.tag || p.worn) row.push(p.tag);
+      if (p.worn) row.push(p.worn);
       rows.push(row);
     }
     return rows;
@@ -685,7 +695,7 @@ export class GameRoom {
         p.aircraft = p.nextAircraft = botAircraft(this.rng(), 'gw', strikes * 2 <= mates.length);
       }
       // A little variety on the flight line: some AI wear a paint scheme (cosmetic only).
-      if (this.rng() < 0.5) { const sk = 1 + Math.floor(this.rng() * (SKINS.length - 1)); p.skins = { [aircraftDef(p.aircraft).key]: [1 | (1 << sk), sk] }; }
+      if (this.rng() < 0.5) { const sk = 1 + Math.floor(this.rng() * SHOP_SKINS); p.skins = { [aircraftDef(p.aircraft).key]: [1 | (1 << sk), sk] }; }
       this.assignRole(p);
       p.respawnAt = this.time + 600 + bots.length * 700;
       bots.push(p);

@@ -4,7 +4,7 @@
  */
 import type { ServerMessage } from '../shared/protocol.ts';
 import { GameRoom, TICK_MS } from '../shared/room.ts';
-import { rankIndex } from '../shared/ranks.ts';
+import { cleanWorn, packWorn, rankIndex } from '../shared/ranks.ts';
 import { serverNotice, sessionToken } from './account.ts';
 import { profile, savedToken, setProfile } from './profile.ts';
 
@@ -68,6 +68,10 @@ type SocialNote = Extract<ServerMessage, { t: 'follow' | 'social' }>;
 let socialHook: ((m: SocialNote) => void) | null = null;
 /** Party and friend notices arrive on whichever connection is open, in the menu or in a match. */
 export function onSocial(fn: (m: SocialNote) => void): void { socialHook = fn; }
+type Promotion = Extract<ServerMessage, { t: 'promoted' }>;
+let promoHook: ((m: Promotion) => void) | null = null;
+/** Promotions are announced wherever the pilot is: in a match or on the menu. */
+export function onPromoted(fn: (m: Promotion) => void): void { promoHook = fn; }
 
 export class WsLink implements Link {
   readonly online = true;
@@ -147,6 +151,7 @@ export class WsLink implements Link {
     if (m.t === 'profile') setProfile(m);
     if (m.t === 'acct') { serverNotice(m.state); return; }
     if (m.t === 'follow' || m.t === 'social') { socialHook?.(m); return; }
+    if (m.t === 'promoted') { promoHook?.(m); return; }
     if (m.t === 'welcome') {
       this.token = m.token;
       if (this.resuming) { this.resuming = false; this.onStatus?.('open'); }
@@ -254,6 +259,7 @@ export class LocalLink implements Link {
     this.room.setUpgrades(this.playerId, profile()?.up ?? null);
     this.room.setSkins(this.playerId, profile()?.skins ?? null);
     this.room.setRank(this.playerId, rankIndex(profile()?.stats?.xp ?? 0));
+    this.room.setWorn(this.playerId, packWorn(cleanWorn(profile()?.cos, rankIndex(profile()?.stats?.xp ?? 0))));
   }
 
   sendJson(o: Record<string, unknown>): void {

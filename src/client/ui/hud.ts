@@ -10,6 +10,8 @@ import { Minimap } from './minimap.ts';
 import { streakRank } from '../../shared/weapons.ts';
 import { RF_DRONE, RF_OFFLINE, type MatchInfo, type RosterRow, MODE_NAME, isTeamMode } from '../../shared/protocol.ts';
 import { tagged } from '../../shared/social.ts';
+import { RANKS, wornTitle } from '../../shared/ranks.ts';
+import { RankBar } from './rank.ts';
 import { SIDE_NAME, relation, sideOrder } from '../sides.ts';
 
 export interface HudStatus {
@@ -121,6 +123,7 @@ export class Hud {
   private burn: HTMLElement; private burnRow: HTMLElement;
   private bmb: HTMLElement; private flr: HTMLElement; private coinEl: HTMLElement; private coinRow: HTMLElement; private streakEl: HTMLElement; private streakRow: HTMLElement; private targetEl: HTMLElement; private help: HTMLElement; private specEl: HTMLElement; private specText: HTMLElement; private specKeys: HTMLElement; private supplyEl: HTMLElement; private supplyText: HTMLElement; private supplyBar: HTMLElement; private toasts: HTMLElement;
   readonly map: Minimap;
+  private rankEl: HTMLElement; private rankBar: RankBar; private boardXp: HTMLElement; private boardBar: RankBar; private xpShown = false;
 
   constructor(root: HTMLElement, camera: PerspectiveCamera) {
     this.root = root;
@@ -150,6 +153,10 @@ export class Hud {
     this.thrBar = el('div', 'hud-fill', el('div', 'hud-bar', left));
     this.burn = this.row(left, 'BURN', '');
     this.burnRow = this.burn.parentElement!;
+    // The small rank bar rides on top of the flight panel, whatever that panel's height, clear of everything else.
+    this.rankEl = el('div', 'hud-rank', left);
+    this.rankBar = new RankBar(this.rankEl, 'mini');
+    this.rankEl.hidden = true;
     const right = el('div', 'hud-panel hud-right', root);
     this.hp = this.row(right, 'HULL', '');
     this.hpBar = el('div', 'hud-fill', el('div', 'hud-bar', right));
@@ -175,6 +182,9 @@ export class Hud {
     this.supplyEl.hidden = true;
     this.help = el('div', 'hud-help', root);
     this.board = el('div', 'hud-board', root);
+    this.boardXp = document.createElement('div');
+    this.boardXp.className = 'hud-board-xp rank-box';
+    this.boardBar = new RankBar(this.boardXp);
     this.voteEl = el('div', 'hud-vote', root);
     this.voteEl.hidden = true;
     this.board.hidden = true;
@@ -729,10 +739,19 @@ export class Hud {
     this.warn.classList.toggle('soft', warn === 'SPAWN SHIELD' || warn.startsWith('RESPAWN'));
   }
 
-  /** Scoreboard / results table. `title` is shown above it (for example the match result). */
-  scoreboard(visible: boolean, rows: RosterRow[], match: MatchInfo | null, myId: number, title = '', footer = ''): void {
+  /** The small rank bar in the flight HUD: `xp` below zero hides it. */
+  setRank(xp: number): void {
+    if (this.rankEl.hidden !== xp < 0) this.rankEl.hidden = xp < 0;
+    if (xp >= 0) this.rankBar.set(xp);
+  }
+
+  /**
+   * Scoreboard / results table. `title` is shown above it (for example the match result). `xp` adds the
+   * pilot's rank progress beneath it, counting up from where they stood when the match began.
+   */
+  scoreboard(visible: boolean, rows: RosterRow[], match: MatchInfo | null, myId: number, title = '', footer = '', xp: { from: number; to: number } | null = null): void {
     this.board.hidden = !visible;
-    if (!visible) return;
+    if (!visible) { this.xpShown = false; return; }
     this.board.replaceChildren();
     if (title) el('div', 'hud-board-title', this.board, title);
     if (match) {
@@ -750,12 +769,21 @@ export class Hud {
       for (const h of ['Pilot', 'Aircraft', 'Score', 'K', 'D', 'A', 'Ping']) el('th', '', head, h);
       for (const r of list) {
         const tr = el('tr', r[0] === myId ? 'me' : '', table);
-        el('td', '', tr, tagged(r[1], r[12]) + (r[9] & RF_OFFLINE ? ' (reconnecting)' : ''));
+        // Rank badge, name, then the title the pilot wears (AI pilots have neither badge nor title).
+        const who = el('td', '', tr), rank = r[9] & RF_DRONE ? undefined : RANKS[r[11]], worn = wornTitle(r[13]);
+        if (rank) el('span', 'hud-badge', who, rank.mark).title = rank.name;
+        who.append(tagged(r[1], r[12]) + (r[9] & RF_OFFLINE ? ' (reconnecting)' : ''));
+        if (worn) el('small', 'hud-title', who, worn);
         el('td', '', tr, `${AIRCRAFT[r[3]]?.ship ? '⚓ ' : ''}${AIRCRAFT[r[3]]?.name ?? ''}`);
         for (const n of [r[7], r[4], r[5], r[6]]) el('td', '', tr, String(n));
         el('td', '', tr, r[9] & RF_DRONE ? 'AI' : String(r[8]));
       }
     }
     if (footer) el('div', 'hud-board-foot', this.board, footer);
+    if (xp) {
+      // The same element every time the table is rebuilt, so the count-up is never cut short.
+      this.board.append(this.boardXp);
+      if (this.xpShown) this.boardBar.set(xp.to); else { this.xpShown = true; this.boardBar.play(xp.from, xp.to); }
+    } else this.xpShown = false;
   }
 }

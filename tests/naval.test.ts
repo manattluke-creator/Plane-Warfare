@@ -92,7 +92,7 @@ test('warships: three classes with far more hull and firepower than any aircraft
   // Progression: the first is free for everyone, the others are bought and ranked like aircraft.
   assert.ok(ownsAircraft(BOAT, []) && !ownsAircraft(DESTROYER, []) && !ownsAircraft(BATTLESHIP, []));
   assert.ok(ownsAircraft(DESTROYER, ['destroyer']));
-  assert.ok(DESTROYER.price > 0 && BATTLESHIP.price > DESTROYER.price && BATTLESHIP.rank > DESTROYER.rank && DESTROYER.rank > 0);
+  assert.ok(DESTROYER.price > 0 && BATTLESHIP.price > DESTROYER.price);
 });
 
 test('ship upgrades: six categories, each one does something, and the rest are refused for a ship', () => {

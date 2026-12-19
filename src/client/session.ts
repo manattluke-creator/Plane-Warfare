@@ -51,7 +51,7 @@ interface PlaneView {
   id: number; model: PlaneModel; track: Track; aircraft: number; accent: number;
   pos: Vector3; quat: Quaternion; vel: Vector3;
   hp: number; flags: number; throttle: number; pitch: number; yaw: number; roll: number;
-  seen: number; shown: boolean; gunT: number; gunIdx: number; smokeT: number; sparkT: number;
+  seen: number; shown: boolean; gunT: number; gunIdx: number; smokeT: number; sparkT: number; trailT: number;
 }
 interface MissileView { mesh: Mesh; track: Track; pos: Vector3; vel: Vector3; target: number; seen: number; trailT: number }
 
@@ -116,7 +116,7 @@ export class Session {
   private glManual = false; private glRefX = 0; private glRefY = 0; private glRefAim = new Vector3(); private glTickT = 0;
   private impact = new Vector3(); private impactOk = false; private impactT = 0;
   private targetSel = -1; private targetLine = '';
-  private earned = 0; private balance = -1; private helpUntil = performance.now() + 45_000;
+  private earned = 0; private balance = -1; private xpStart = profile()?.stats?.xp ?? 0; private xpSeen = -1; private helpUntil = performance.now() + 45_000;
   private gunT = 0; private gunIdx = 0; private gunSoundT = 0;
   /** Warships: the engine order (-1 full astern to 1 full ahead), the rudder, how long the aim keys have been held, and where the mounts point. */
   private shipOrder = 0; private shipRudder = 0; private aimRamp = 0; private aimQ = new Quaternion();
@@ -366,7 +366,7 @@ export class Session {
         v = {
           id: p.id, model, track: v?.track ?? new Track(), aircraft: p.aircraft, accent,
           pos: v?.pos ?? new Vector3(), quat: v?.quat ?? new Quaternion(), vel: v?.vel ?? new Vector3(),
-          hp: 1, flags: 0, throttle: 0, pitch: 0, yaw: 0, roll: 0, seen: v?.seen ?? -1, shown: false, gunT: 0, gunIdx: 0, smokeT: 0, sparkT: 0,
+          hp: 1, flags: 0, throttle: 0, pitch: 0, yaw: 0, roll: 0, seen: v?.seen ?? -1, shown: false, gunT: 0, gunIdx: 0, smokeT: 0, sparkT: 0, trailT: 0,
         };
         this.planes.set(p.id, v);
       }
@@ -494,6 +494,7 @@ export class Session {
         case 'start':
           this.streak = 0;
           this.earned = 0;
+          this.xpStart = profile()?.stats?.xp ?? 0;
           if (this.match?.mode === 'xmas') { hud.center('OPERATION: SAVE SANTA', 'Escort the sleigh to Yulestad · shoot down the raiders before they turn on it', 5200); g.sfx.bells(4); break; }
           hud.center('MATCH START', this.match?.mode === 'gw' ? `Ground War · ${MAP.name} · destroy the enemy's bases` : `${MODE_NAME[this.match?.mode ?? 'ffa']} · ${MAP.name}`, this.match?.mode === 'gw' ? 4200 : 2500);
           break;
@@ -855,6 +856,12 @@ export class Session {
         // A ship burns amidships, and from more than one place once she is badly hurt.
         if (hull) g.fx.damageTrail(vb.set((Math.random() - 0.5) * hull.beam * 0.5, hull.top * 0.5, (Math.random() - 0.5) * hull.len * (stage > 1 ? 0.6 : 0.15)).applyQuaternion(v.quat).add(v.pos), stage, 0);
         else g.fx.damageTrail(vb.set(0, 0.3, 5).applyQuaternion(v.quat).add(v.pos), stage, v.model.def.fx ?? 0);
+      }
+      // A rank flight trail: a thin coloured wake behind an aircraft in flight. Looks only; nothing reads it.
+      const trail = hull ? 0 : ((this.roster.get(v.id)?.[13] ?? 0) >> 5) & 31;
+      if (trail && near && (v.trailT -= dt) <= 0) {
+        v.trailT = g.fx.trailInterval();
+        if (v.vel.lengthSq() > 900) g.fx.trail(vb.set(0, 0.2, 5.5).applyQuaternion(v.quat).add(v.pos), trail);
       }
       // Under way: a wake astern and a bow wave, scaled to the hull and its speed.
       if (hull && near && (v.sparkT -= dt) <= 0) {
@@ -1476,12 +1483,13 @@ export class Session {
 
     const ended = m?.phase === 'ended';
     const show = ended || (g.input.enabled && g.input.act('scoreboard'));
-    const balance = profile()?.coins ?? 0;
-    if (balance !== this.balance) { this.balance = balance; this.rosterDirty = true; }
+    const balance = profile()?.coins ?? 0, xp = profile()?.stats?.xp ?? -1;
+    if (balance !== this.balance || xp !== this.xpSeen) { this.balance = balance; this.xpSeen = xp; this.rosterDirty = true; }
+    g.hud.setRank(g.settings.rankBar && !this.training ? xp : -1);
     if (show !== this.boardShown || (show && this.rosterDirty)) {
       const footer = practice ? 'Practice Mode · coins are only earned in online matches'
         : `Coins earned this match: +${this.earned}   ·   Balance: ${balance}`;
-      g.hud.scoreboard(show, this.rows, m, this.myId, ended ? this.resultTitle() : '', footer);
+      g.hud.scoreboard(show, this.rows, m, this.myId, ended ? this.resultTitle() : '', footer, ended && !practice && xp >= 0 ? { from: Math.min(this.xpStart, xp), to: xp } : null);
       this.boardShown = show;
       this.rosterDirty = false;
     }

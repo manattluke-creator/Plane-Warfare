@@ -4,6 +4,15 @@ Live game: https://manattluke-creator.github.io/Plane-Warfare/ (GitHub Pages). M
 
 ## Completed
 
+### Rank rewards (protocol still v11, old pages keep working)
+
+- **No rank gates.** `AircraftDef.rank` is gone and the server's `unlock` asks only for coins. Prices are unchanged; event aircraft are still refused (`earned in its event`). Upgrades and coin paint never had a rank gate.
+- **Rewards** (`src/shared/ranks.ts`): `PROMO_COINS` (100 to 3,500, rising), `TITLES`, `TRAILS`, `BANNERS`, and five rank paint schemes in `SKINS` (ids 11 to 15, `rank` set, never sold). `rankRewards(rank)` lists what a promotion brings; `rankProgress(xp)` is everything a progress bar shows.
+- **Profile** (`server/profile.ts`): `rp` (highest rank whose bonus is settled) and `cos` ([title, trail, banner]), both written only when set, so a Recruit's old save is byte-identical. `promote()` runs inside `credit()` and `mergeGuest()` and pays each rank once. **A save without `rp` starts at the rank it already holds: existing players are not paid for past ranks**, they are paid from their next promotion on. Their rank's cosmetics need no grant: they follow from XP.
+- **Server**: `{ t: 'wear', k, id }` (refused above the pilot's rank), rank paint refused below its rank in `paint`, `{ t: 'promoted', rank, coins }` sent with a fresh profile the moment a reward promotes, `cos` in the profile message and on pilot cards. The roster row gains an optional 14th value (`packWorn`: title and trail), sent only when something is worn.
+- **Client**: `ui/rank.ts` (`RankBar` full and mini with count-up, `RankPanel`, `nameplate`, promotion notice through the achievement banner). Bar on the main menu (opens Ranks & Rewards), Account panel, pilot cards, results screen (counts up from the XP held when the match began) and the HUD (riding on top of the bottom-left flight panel; setting `rankBar`, on by default). Scoreboard rows show rank badge and title. Trails are one smoke-pool particle per nearby aircraft every 35 ms divided by the particle budget (70 ms on Low); ships have none.
+- **Tests**: `tests/ranks.test.ts` (9), unlock test in `tests/server.test.ts` rewritten for no rank gate.
+
 ### Multiplayer text chat (protocol still v11, old pages keep working)
 
 - **Rules** (`src/shared/chat.ts`, enforced in `server/index.ts`): `tidy` (one line, no control or invisible characters, 250 characters), `maskSlurs` (word skeletons with digits, symbols and look-alike letters mapped back; words split across two tokens or spaced out letter by letter; "snigger" and "niggard" spared; Niger allowed as written), `isThreat` (real-world markers only: irl, your house, your school, doxxing, self-harm), `hasPrivateInfo` (phone, email, IP, street address, "real name is"), `ChatLimiter` (five in hand, one per 2.5 s, 500 ms apart, no repeat within 10 s, four refusals in a row pause for 15 s), `maskProfanity` (client-side display preference).

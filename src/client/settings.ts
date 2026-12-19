@@ -123,6 +123,8 @@ export interface Settings {
    *  arrows at the edge of the screen for objectives out of view, and markers on sites already destroyed. */
   objNames: boolean; objDist: boolean; objHealth: boolean; objBars: boolean; objArrows: boolean; objWrecks: boolean;
   /** Text chat in online matches: on or off, how solid its window is (0.1 to 1), text size in pixels, how many seconds messages stay, and whether swear words are hidden. */
+  /** The small rank progress bar in the flight HUD. */
+  rankBar: boolean;
   chat: boolean; chatOpacity: number; chatSize: number; chatSecs: number; chatClean: boolean;
 }
 export type ObjectiveLabels = 'all' | 'enemy' | 'major' | 'off';
@@ -147,6 +149,7 @@ const DEFAULTS: Settings = {
   v: 2, name: '', aircraft: 0, quality: 'auto', control: 'keyboard', keys: defaultKeys(), arrowKeys: defaultArrowKeys(), autoLevel: true, sensitivity: 1, invertY: false,
   fov: 70, volume: 0.6, sfxVol: 1, engineOn: true, engineVol: 0.7, aimAssist: true, minimap: true, mapZoom: 1, showFps: true, camera: 0, quickMode: 'any', practiceMap: 0,
   festive: true, festiveVol: 0.8, gunLock: true, objLabels: 'all', objRange: 2, objNames: true, objDist: true, objHealth: true, objBars: true, objArrows: true, objWrecks: true,
+  rankBar: true,
   chat: true, chatOpacity: 0.45, chatSize: 13, chatSecs: 15, chatClean: false,
 };
 
@@ -166,6 +169,7 @@ export function loadSettings(): Settings {
   for (const k of [...OBJ_TOGGLES, 'gunLock', 'festive'] as const) if (typeof s[k] !== 'boolean') s[k] = true;
   if (!(s.festiveVol >= 0 && s.festiveVol <= 1)) s.festiveVol = 0.8;
   if (typeof s.chat !== 'boolean') s.chat = true;
+  if (typeof s.rankBar !== 'boolean') s.rankBar = true;
   if (typeof s.chatClean !== 'boolean') s.chatClean = false;
   if (!(s.chatOpacity >= 0.1 && s.chatOpacity <= 1)) s.chatOpacity = 0.45;
   if (!(s.chatSize >= 11 && s.chatSize <= 20)) s.chatSize = 13;

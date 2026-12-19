@@ -38,5 +38,7 @@ export interface BoardPage {
 }
 export interface PilotCard {
   name: string; joined: number;
+  /** Rank cosmetics worn: [title, trail, banner]. */
+  cos?: number[];
   stats: { xp: number; kills: number; pvp: number; deaths: number; assists: number; targets: number; wins: number; matches: number; best: number; earned: number; multi: number; gw: number; obj: number };
 }
