@@ -106,7 +106,7 @@ test('live mode counts, and a Developer Panel opened by the access code alone, n
 
   // ---- Wrong codes: counted for this browser whichever account is signed in, four and then 30 minutes. ----
   const s0 = (await dev('status', {})).body as { ready: boolean; left: number; until: number; device: string };
-  assert.deepEqual([s0.ready, s0.left, s0.until], [true, 4, 0]);
+  assert.deepEqual([s0.ready, s0.left, s0.until, (s0 as { setup?: string }).setup], [true, 4, 0, '']);
   const browser = s0.device;
   for (const [left, acct] of [[3, ''], [2, devTok], [1, otherTok]] as const) {
     const r = (await dev('unlock', { device: browser, code: 'not-the-code' }, acct)).body;
@@ -151,9 +151,16 @@ test('live mode counts, and a Developer Panel opened by the access code alone, n
 
   // ---- No code configured: the panel cannot be opened at all. ----
   server = await start(null);
-  assert.equal((await dev('status', {})).body.ready, false);
+  assert.deepEqual([(await dev('status', {})).body.ready, (await dev('status', {})).body.setup], [false, 'unset']);
   const off = await dev('unlock', { code: CODE });
   assert.deepEqual([off.status, off.body.token], [503, undefined]);
   assert.equal((await dev('overview', { token: again.token, device: mine.device })).status, 401);
+  await stop(server);
+
+  // ---- A code too short to use: the panel says why, and the code still opens nothing. ----
+  server = await start('abc1234');
+  const short = (await dev('status', {})).body;
+  assert.deepEqual([short.ready, short.setup], [false, 'short']);
+  assert.equal((await dev('unlock', { code: 'abc1234' })).status, 503);
   await stop(server);
 });

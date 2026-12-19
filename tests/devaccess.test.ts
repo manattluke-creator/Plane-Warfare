@@ -13,14 +13,15 @@ async function setup(code: string | null = CODE) {
 }
 
 test('dev gate: no code, or too short a one, keeps the panel locked for everybody', async () => {
-  for (const code of [null, '', '   ', 'short7!']) {
+  for (const [code, problem] of [[null, 'unset'], ['', 'unset'], ['   ', 'unset'], ['short7!', 'short'], [' 1234567 ', 'short'], ['x'.repeat(129), 'long']] as const) {
     const { gate, sql } = await setup(code);
     assert.equal(gate.ready, false);
+    assert.equal(gate.problem, problem, JSON.stringify(code));
     const r = await gate.unlock('', '1.1.1.1', code ?? '');
     assert.equal(r.token, '', `${JSON.stringify(code)} opens nothing`);
     await sql.close();
   }
-  assert.equal((await setup('eight-ch')).gate.ready, true);
+  for (const ok of ['eight-ch', '  eight-ch  ', 'x'.repeat(128)]) { const { gate } = await setup(ok); assert.deepEqual([gate.ready, gate.problem], [true, '']); }
 });
 
 test('dev gate: four wrong codes lock this browser for 30 minutes; the right code then still waits; afterwards it opens', async () => {

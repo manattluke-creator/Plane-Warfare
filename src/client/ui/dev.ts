@@ -24,6 +24,12 @@ const KIND: Record<string, string> = { connect: 'Connected', reconnect: 'Reconne
 const HOW: Record<string, string> = { left: 'Normal', timeout: 'Timed out', lost: 'Lost connection', restart: 'Server restarted', switch: 'Signed in or out' };
 const METRIC: Record<Metric, string> = { sessions: 'Sessions', players: 'Unique players', peak: 'Peak online at once' };
 const MODES = ['tdm', 'ffa', 'gw', 'xmas'];
+/** Why the server cannot open the panel (it never says anything about a code that works). */
+const SETUP: Record<string, string> = {
+  unset: 'The Developer Panel is not set up on this server.',
+  short: 'The access code set on the server is too short: it needs at least 8 characters. Set a longer one and redeploy the server.',
+  long: 'The access code set on the server is too long: it can have at most 128 characters. Set a shorter one and redeploy the server.',
+};
 
 const CSS = `
 #dev { position: fixed; inset: 0; z-index: 60; overflow: auto; background: #0c1620; color: #e8eef4; font: 14px/1.35 system-ui, sans-serif; padding: 1rem 1.25rem 2rem; }
@@ -106,7 +112,7 @@ export function openDevPanel(): void {
   else { token = ''; showGate(''); }
 }
 
-interface Gate { ready?: boolean; left: number; until: number; why: string; now: number; token?: string; wrong?: boolean }
+interface Gate { ready?: boolean; setup?: string; left: number; until: number; why: string; now: number; token?: string; wrong?: boolean }
 
 /** The access-code window: four tries, then a 30-minute lockout counted by the server. */
 function showGate(note: string): void {
@@ -144,7 +150,7 @@ function showGate(note: string): void {
   const check = async (): Promise<void> => {
     try {
       const g = await post<Gate>('status', {});
-      if (g.ready === false) { show(g, 'The Developer Panel is not set up on this server.'); return; }
+      if (g.ready === false) { show(g, SETUP[g.setup ?? ''] ?? SETUP.unset); return; }
       show(g, note || (g.left < 4 ? plural(g.left) : ''));
     } catch (e) { msg.textContent = (e as Error).message; }
   };

@@ -23,7 +23,7 @@ import { COSMETIC_KINDS, RANKS, canWear, packWorn, promoCoins, rankIndex, type C
 import { countModes } from '../src/shared/popularity.ts';
 import { Accounts, ApiError, type Session } from './accounts.ts';
 import { Activity, type EndHow } from './activity.ts';
-import { CODE_MIN, DevGate, IDLE_MS } from './devaccess.ts';
+import { CODE_MAX, CODE_MIN, DevGate, IDLE_MS } from './devaccess.ts';
 import { migrate, openDb, type Sql } from './db.ts';
 import { Parties } from './party.ts';
 import { Social, type Who } from './social.ts';
@@ -344,7 +344,8 @@ async function startAccounts(): Promise<void> {
     so.onTags = retag;
     social = so;
     gate = new DevGate(db, SECRET, process.env.DEV_ACCESS_CODE);
-    if (!gate.ready) console.log(process.env.DEV_ACCESS_CODE ? `DEV_ACCESS_CODE is shorter than ${CODE_MIN} characters: the Developer Panel stays locked.` : 'No DEV_ACCESS_CODE is set: the Developer Panel stays locked.');
+    const why = { unset: 'No DEV_ACCESS_CODE is set', short: `DEV_ACCESS_CODE is shorter than ${CODE_MIN} characters`, long: `DEV_ACCESS_CODE is longer than ${CODE_MAX} characters`, '': '' }[gate.problem];
+    console.log(why ? `${why}: the Developer Panel stays locked.` : 'DEV_ACCESS_CODE is set: the Developer Panel can be opened with it.');
     await activity.use(db);
     accounts = a;
     console.log('Accounts and leaderboards are on.');
@@ -720,7 +721,8 @@ async function devApi(req: IncomingMessage, path: string): Promise<Record<string
   const g = gate;
   if (!g || req.method !== 'POST') throw new ApiError(404, 'Not found.');
   const b = await readJson(req);
-  if (path === 'dev/status') return { ready: g.ready, ...await g.status(b.device, netOf(req)) };
+  // `setup` says only why an unusable code cannot be used (missing, too short, too long), never anything about a usable one.
+  if (path === 'dev/status') return { ready: g.ready, setup: g.problem, ...await g.status(b.device, netOf(req)) };
   if (path === 'dev/unlock') {
     if (!g.ready) throw new ApiError(503, 'The Developer Panel is not set up on this server.');
     const r = await g.unlock(b.device, netOf(req), b.code);

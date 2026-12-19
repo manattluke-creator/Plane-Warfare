@@ -32,6 +32,8 @@ const sha = (s: string): Buffer => createHash('sha256').update(s).digest();
 export class DevGate {
   private sql: Sql;
   private code: Buffer | null;
+  /** Why the panel cannot be opened, when it cannot: no code set, or one too short or too long to use. Never the code. */
+  readonly problem: '' | 'unset' | 'short' | 'long';
   private key: Buffer;
   private now: () => number;
   /** Tokens by their hash: the browser they were given to and when they were last used by a person. */
@@ -41,7 +43,8 @@ export class DevGate {
   constructor(sql: Sql, secret: string, code: string | undefined, now: () => number = Date.now) {
     this.sql = sql; this.now = now;
     const c = (code ?? '').trim();
-    this.code = c.length >= CODE_MIN ? sha(c) : null;
+    this.problem = !c ? 'unset' : c.length < CODE_MIN ? 'short' : c.length > CODE_MAX ? 'long' : '';
+    this.code = this.problem ? null : sha(c);
     this.key = createHmac('sha256', secret).update('plane-warfare developer panel').digest();
   }
 
