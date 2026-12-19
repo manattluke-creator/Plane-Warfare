@@ -3,7 +3,7 @@ import { AIRCRAFT, CLASSES, SHIP_UPGRADE_INFO, UPGRADE_CATS, UPGRADE_INFO, upgra
 import { RANKS, rankIndex } from '../../shared/ranks.ts';
 import { RankBar, RankPanel, announcePromotion } from './rank.ts';
 import { MODE_NAME, PROTOCOL_VERSION, type GameMode, type RoomInfo, type ServerMessage } from '../../shared/protocol.ts';
-import { POPULARITY_MS, rankModes, type Popularity } from '../../shared/popularity.ts';
+import { liveRetryMs, liveView, rankModes, type Popularity } from '../../shared/popularity.ts';
 import { BATTLE_MAPS, MAP_INFO, battleMap, hasSea, validMap } from '../../shared/map.ts';
 import type { Game } from '../game.ts';
 import { LocalLink, WsLink, modeCounts, onPromoted, onSocial, probeServer, serverUrl } from '../net.ts';
@@ -261,8 +261,9 @@ export class Menu {
     // Live popularity: asked for as the game loads, then every 15 seconds while the main menu is on screen.
     $('nav-dev').addEventListener('click', () => void this.act('dev'));
     $('live-list').addEventListener('click', (e) => { const m = (e.target as HTMLElement).closest('button')?.dataset.mode; if (m) void this.joinMode(m as GameMode); });
+    $('live-retry').addEventListener('click', () => void this.refreshLive(true));
     document.addEventListener('visibilitychange', () => void this.refreshLive());
-    setInterval(() => void this.refreshLive(), POPULARITY_MS);
+    addEventListener('online', () => void this.refreshLive(true));
     void this.refreshLive();
     this.stayOnline();
     this.game.onSessionEnd = (reason) => this.showMain(reason);
@@ -313,6 +314,7 @@ export class Menu {
     this.previewSkin();
     if (message) this.alert(message);
     this.stayOnline();
+    void this.refreshLive();
   }
 
   showPause(): void {
@@ -456,16 +458,44 @@ export class Menu {
 
   // ---- live popularity ----------------------------------------------------------------------
 
-  private liveAt = 0;
+  /** The last counts the server gave and when; failed asks in a row; the ask under way; the next ask. */
+  private live: Popularity | null = null; private liveAt = 0; private liveFails = 0;
+  private liveAsk: AbortController | null = null; private liveTimer = 0;
 
-  /** Asks the server how many people are flying each mode. Nothing is asked while the menu is not being looked at. */
-  private async refreshLive(): Promise<void> {
+  /**
+   * Asks the server how many people are flying each mode: at once, then every 15 seconds while the main menu is on
+   * screen, and sooner (2, 4, 8 seconds) after a failed ask. The card is up from the start and says what it is waiting
+   * for; nothing is asked while the menu is not being looked at. `now`: the Retry button, which also cuts short an ask
+   * that is still waiting.
+   */
+  private async refreshLive(now = false): Promise<void> {
     const url = serverUrl();
+    $('live').hidden = !url;
     if (!url || this.root.hidden || this.game.session || document.visibilityState !== 'visible') return;
-    const p = await modeCounts(url);
-    if (p) { this.liveAt = Date.now(); this.showLive(p); }
-    // Counts are only shown while they are current: a server that stops answering takes the card away.
-    else if (Date.now() - this.liveAt > 3 * POPULARITY_MS) $('live').hidden = true;
+    if (this.liveAsk) { if (!now) return; this.liveAsk.abort(); }
+    clearTimeout(this.liveTimer);
+    const ask = this.liveAsk = new AbortController();
+    this.paintLive();
+    // A server asleep on the free plan answers its first request only once it has woken (up to a minute or so), so
+    // the first ask waits longer; one that never answered within 8 seconds is not counted on.
+    const p = await modeCounts(url, this.live ? 8000 : 25_000, ask.signal);
+    if (this.liveAsk !== ask) return;
+    this.liveAsk = null;
+    if (p) { this.live = p; this.liveAt = Date.now(); this.liveFails = 0; this.showLive(p); }
+    else this.liveFails++;
+    this.paintLive();
+    this.liveTimer = window.setTimeout(() => void this.refreshLive(), liveRetryMs(this.liveFails));
+  }
+
+  /** The card's state: connecting, current counts, or the last counts dimmed and marked as outdated. */
+  private paintLive(): void {
+    const v = liveView(this.live, this.liveAt, this.liveFails, !!this.liveAsk, Date.now());
+    $('live').classList.toggle('stale', v.state === 'stale');
+    $('live').classList.toggle('waiting', v.state === 'waiting');
+    $('live-online').textContent = v.online;
+    $('live-msg').textContent = v.msg;
+    $('live-note').hidden = !v.msg;
+    $('live-retry').hidden = !v.retry;
   }
 
   private showLive(p: Popularity): void {
@@ -481,8 +511,6 @@ export class Menu {
       rows.push(row);
     }
     $('live-list').replaceChildren(...rows);
-    $('live-online').textContent = `${p.online} online`;
-    $('live').hidden = false;
   }
 
   /** Straight into a public match of the chosen mode. */

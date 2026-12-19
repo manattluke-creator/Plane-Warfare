@@ -60,15 +60,18 @@ export async function probeServer(url: string, timeoutMs = 8000): Promise<Server
 }
 
 /** The live count of people in each game mode, for the main menu. One small request; null when the server cannot be asked. */
-export async function modeCounts(url: string, timeoutMs = 8000): Promise<Popularity | null> {
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
+export async function modeCounts(url: string, timeoutMs = 8000, signal?: AbortSignal): Promise<Popularity | null> {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs), stop = (): void => ctl.abort();
+  signal?.addEventListener('abort', stop);
   try {
+    if (signal?.aborted) return null;
     const r = await fetch(`${url.replace(/^ws/, 'http')}/modes`, { cache: 'no-store', signal: ctl.signal });
     return r.ok ? readPopularity(await r.json()) : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
 }
 

@@ -41,3 +41,24 @@ export function readPopularity(raw: unknown): Popularity | null {
   }
   return { online: n(d.online), modes };
 }
+
+/** What the Live Now card says. */
+export interface LiveView { state: 'waiting' | 'fresh' | 'stale'; online: string; msg: string; retry: boolean }
+
+/**
+ * The Live Now card from what the menu knows: the last counts the server gave (`have`, at time `at`), how many asks
+ * in a row have failed, and whether one is under way. It never shows a count the server did not give: before the
+ * first answer it only says it is connecting, and counts the server can no longer confirm are marked as outdated.
+ */
+export function liveView(have: Popularity | null, at: number, fails: number, asking: boolean, now: number): LiveView {
+  if (!have) return { state: 'waiting', online: '', retry: fails > 0, msg: fails > 0 ? 'Connecting to server… It may be waking up, which can take up to a minute.' : 'Connecting to server…' };
+  if (fails === 0 && now - at <= 2 * POPULARITY_MS + 10_000) return { state: 'fresh', online: `${have.online} online`, msg: '', retry: false };
+  const mins = Math.floor(Math.max(0, now - at) / 60_000);
+  const ago = mins < 1 ? 'under a minute' : mins === 1 ? '1 minute' : `${mins} minutes`;
+  return { state: 'stale', online: 'Outdated', retry: fails > 0, msg: `${asking ? 'Reconnecting…' : 'Server not answering.'} Counts from ${ago} ago.` };
+}
+
+/** When to ask again: every 15 seconds while the server answers, sooner (2, 4, 8 seconds) after a failed ask. */
+export function liveRetryMs(fails: number): number {
+  return fails <= 0 ? POPULARITY_MS : Math.min(POPULARITY_MS, 2000 * 2 ** Math.min(fails - 1, 3));
+}

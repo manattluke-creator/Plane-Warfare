@@ -33,9 +33,10 @@
       <div class="festive-lights" aria-hidden="true"></div>
       <div class="festive-snow" aria-hidden="true"></div>
       <button id="event-banner" class="event-banner" hidden><b>CHRISTMAS EVENT</b><span>Escort Santa home and win the exclusive <u>Santa Sleigh</u></span><small id="event-banner-ends"></small></button>
-      <aside id="live" class="live" hidden>
+      <aside id="live" class="live" aria-live="polite">
         <header><h3>Live now</h3><span id="live-online" class="muted"></span></header>
         <div id="live-list"></div>
+        <p id="live-note" class="live-note"><span id="live-msg">Connecting to server…</span><button id="live-retry" type="button" hidden>Retry</button></p>
       </aside>
       <div class="menu-col">
         <button id="nav-dev" class="dev-btn" type="button">Developer Panel</button>

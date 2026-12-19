@@ -22,6 +22,21 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '3.5', date: '2026-12-19', title: 'Chat & Live Now Fixes',
+    summary: 'The chat window stays on screen for the whole match, and the Live Now card shows up straight away.',
+    improvements: [
+      'Live Now appears as soon as the main menu opens and says "Connecting to server…" until the player counts arrive. It asks again every 15 seconds, retries by itself after a failed try, and has a Retry button.',
+      'If the server stops answering, Live Now keeps the last counts, dimmed and marked Outdated, instead of disappearing or showing zero players.',
+      'Live Now now fits on smaller screens, including most Chromebook windows and half-screen windows.',
+      'The chat window has a ✕ button to close the message box without sending.',
+    ],
+    fixes: [
+      'The whole chat window, Chat button included, faded out after a few quiet seconds, which could make chat look like it had disappeared (most noticeable on Chromebooks). Now only old messages fade, each on its own; the tabs and the Chat button always stay visible.',
+      'The message box stays open until you send, press Escape or click ✕. Clicking the game while typing no longer closes it, and Enter puts you back in the box if something else took the keyboard.',
+      'During the end-of-round vote on a small screen, the chat window moves beside the vote instead of being pushed off the bottom of the screen.',
+    ],
+  },
+  {
     version: '3.4', date: '2026-12-19', title: 'Chat Fixes',
     summary: 'Match chat now works the same on every keyboard, Chromebooks included.',
     improvements: [

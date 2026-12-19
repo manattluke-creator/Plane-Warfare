@@ -327,9 +327,24 @@ body.xmas .nav > button.primary { border-left-color: #3ed06a; }
 .live-row em { font-style: normal; font-size: 0.6rem; letter-spacing: 0.06em; text-transform: uppercase; color: #10202e; background: #ffd27a; padding: 0.05rem 0.3rem; margin-left: 0.4rem; vertical-align: 0.1em; white-space: nowrap; }
 .live-row button { grid-column: 2; grid-row: 1 / span 2; font: inherit; font-size: 0.78rem; font-weight: 700; color: #fff; cursor: pointer; padding: 0.3rem 0.7rem; background: rgb(77 163 255 / 0.2); border: 1px solid rgb(77 163 255 / 0.7); }
 .live-row button:hover { background: rgb(77 163 255 / 0.45); }
+.live-note { display: flex; align-items: center; gap: 0.5rem; font-size: 0.78rem; line-height: 1.3; color: #c9d6e0; }
+.live-note[hidden] { display: none; }
+.live-note span { flex: 1; min-width: 0; }
+.live-note button { flex: none; font: inherit; font-weight: 700; color: #fff; cursor: pointer; padding: 0.25rem 0.65rem; background: rgb(77 163 255 / 0.2); border: 1px solid rgb(77 163 255 / 0.7); }
+.live-note button:hover { background: rgb(77 163 255 / 0.45); }
+.live.waiting h3::before { background: #8a98a3; animation: blink 1.2s steps(2) infinite; }
+.live.stale h3::before { background: #e0a040; }
+.live.stale #live-list { opacity: 0.55; }
 #menu.paused .live { display: none; }
 @media (max-width: 1500px) { #menu:has(.panel:not([hidden])) .live { display: none; } }
-@media (max-width: 760px), (max-height: 600px) { .live { display: none; } }
+/* Small windows (many Chromebooks): tighter, and pinned under the event banner without covering the menu. */
+@media (max-height: 720px) {
+  .live { gap: 0.2rem; padding: 0.4rem 0.6rem 0.45rem; }
+  .live-row { padding: 0.18rem 0 0.18rem 0.4rem; }
+}
+/* A half-screen window: beside the menu column instead of over it (the event banner is not shown there). */
+@media (max-width: 760px) { .live { position: static; order: 2; flex: 0 1 15rem; min-width: 12rem; align-self: flex-start; } }
+@media (max-width: 520px) { .live { display: none; } }
 .event-panel { border-top-color: #ff5a4d; }
 .event-lead { font-size: 0.98rem; line-height: 1.35; }
 .event-list { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.88rem; line-height: 1.3; } .event-list b { color: #ffd27a; }
@@ -397,12 +412,16 @@ body.xmas .nav > button.primary { border-left-color: #3ed06a; }
 .chat { position: absolute; right: 12px; top: 132px; width: min(300px, 36vw); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 13px; color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / 0.9); pointer-events: none; --chat-a: 0.45; }
 .chat-head { display: flex; align-items: center; gap: 3px; padding: 2px 4px; background: rgb(4 14 22 / var(--chat-a)); font-size: 11px; letter-spacing: 0.05em; transition: opacity 0.6s; }
 .chat-head button { pointer-events: auto; cursor: pointer; padding: 1px 7px; border: 1px solid rgb(255 255 255 / 0.25); background: none; color: #d6dfe5; font-size: 11px; line-height: 1.4; text-shadow: none; }
-.chat-head .chat-open { border-color: #5ac8ff; color: #fff; }
+.chat-head .chat-open { border-color: #5ac8ff; background: rgb(32 104 150 / 0.9); color: #fff; font-weight: 700; padding: 1px 10px; }
 .chat-head button.on { background: #ffd27a; border-color: #ffd27a; color: #10202c; font-weight: 700; }
 .chat-hint { flex: 1; min-width: 0; text-align: right; color: #c3ced6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-log { max-height: min(7.9em, var(--chat-room, 100vh)); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: 2px 6px; background: rgb(4 14 22 / var(--chat-a)); line-height: 1.3; transition: opacity 0.6s; }
 .chat-log:empty { display: none; }
-.chat-line { overflow-wrap: anywhere; flex: none; }
+.chat-line { overflow-wrap: anywhere; flex: none; transition: opacity 0.6s; }
+.chat-line.fading { opacity: 0; }
+.chat:not(.live) .chat-line.old { display: none; }
+.chat.quiet:not(.live) .chat-log { display: none; }
+.chat.live .chat-line { opacity: 1; }
 .chat-tag { margin-right: 4px; padding: 0 3px; background: rgb(255 210 122 / 0.9); color: #10202c; font-size: 0.78em; font-weight: 700; text-shadow: none; }
 .chat-rank { margin-right: 3px; color: #ffd27a; }
 .chat-who { padding: 0; border: 0; background: none; font-weight: 700; color: #fff; text-shadow: inherit; cursor: default; }
@@ -411,7 +430,6 @@ body.xmas .nav > button.primary { border-left-color: #3ed06a; }
 .chat.live { pointer-events: auto; }
 .chat.live .chat-log { display: block; max-height: min(15em, 32vh, var(--chat-room, 100vh)); overflow-y: auto; background: rgb(4 14 22 / max(var(--chat-a), 0.7)); }
 .chat.live .chat-who:not(.me) { cursor: pointer; text-decoration: underline dotted; }
-.chat.idle .chat-log { opacity: 0; } .chat.idle .chat-head { opacity: 0.45; }
 .chat-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 6px; background: rgb(6 16 24 / 0.95); border-top: 1px solid rgb(255 255 255 / 0.25); text-shadow: none; }
 .chat-menu b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-menu button { cursor: pointer; padding: 2px 8px; border: 1px solid rgb(255 255 255 / 0.35); background: rgb(255 255 255 / 0.08); color: #fff; font-size: 0.9em; }
@@ -419,6 +437,7 @@ body.xmas .nav > button.primary { border-left-color: #3ed06a; }
 .chat-row span { padding: 3px 6px; background: rgb(255 255 255 / 0.16); font-size: 0.8em; font-weight: 700; letter-spacing: 0.05em; text-shadow: none; }
 .chat-row span.team { background: #ffd27a; color: #10202c; }
 .chat-row input { flex: 1; min-width: 0; padding: 3px 6px; border: 0; outline: 0; background: transparent; color: #fff; }
+.chat-row .chat-close { cursor: pointer; padding: 3px 8px; border: 0; border-left: 1px solid rgb(255 255 255 / 0.4); background: rgb(255 255 255 / 0.12); color: #fff; font: inherit; font-size: 0.85em; text-shadow: none; }
 .chat-row .chat-send { cursor: pointer; padding: 3px 9px; border: 0; border-left: 1px solid rgb(255 255 255 / 0.4); background: #ffd27a; color: #10202c; font: inherit; font-size: 0.85em; font-weight: 700; text-shadow: none; }
 
 /* ---- rank: progress bar, Ranks & Rewards panel, banners ---- */
